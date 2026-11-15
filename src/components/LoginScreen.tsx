@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { cleanDigits, toEn } from '../utils/arabicNumbers';
 import { useBackHandler } from '../utils/navigationManager';
+import officeBgUrl from '../assets/images/office_background_hd_1794709053954.jpg';
 
 // Keyboard layout translations
 const enToArMap: { [key: string]: string } = {
@@ -252,10 +253,16 @@ export default function LoginScreen({ users, onLoginSuccess, isInstalledApp = fa
   return (
     <div className="min-h-screen bg-[#0d121f] flex flex-col items-center justify-center p-4 relative overflow-hidden font-sans select-none text-right" dir="rtl">
       
-      {/* Premium background decorations */}
-      <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden bg-gradient-to-b from-[#0b0e17] via-[#0f1524] to-[#0c0f1a]" />
-      <div className="absolute top-[15%] left-[25%] w-[450px] h-[450px] bg-amber-500/[0.04] rounded-full blur-[110px] pointer-events-none" />
-      <div className="absolute bottom-[25%] right-[5%] w-[550px] h-[550px] bg-sky-500/[0.03] rounded-full blur-[140px] pointer-events-none" />
+      {/* High-Resolution Firm Reception Background */}
+      <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden">
+        <img
+          src={officeBgUrl}
+          alt="مؤسسة رميح لأعمال المحاماة والاستشارات القانونية"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#070d18]/52 via-[#0a1324]/38 to-[#070c17]/72" />
+      </div>
 
       {/* Brand Header */}
       <div className="flex flex-col items-center justify-center mb-8 relative z-10 animate-fadeIn">
@@ -287,7 +294,7 @@ export default function LoginScreen({ users, onLoginSuccess, isInstalledApp = fa
       </div>
 
       {/* Main Form Container */}
-      <div className="w-full max-w-lg bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200 shadow-2xl p-6 sm:p-8 relative z-10 transition-all duration-300">
+      <div className="w-full max-w-lg bg-white/90 backdrop-blur-md rounded-2xl border border-amber-200/40 shadow-2xl p-6 sm:p-8 relative z-10 transition-all duration-300">
         
         {/* Error Notification Banner */}
         {error && (

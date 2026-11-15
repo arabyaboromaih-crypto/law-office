@@ -31,6 +31,7 @@ import TasksPanel from './components/TasksPanel';
 import SettingsPanel from './components/SettingsPanel';
 import RealEstatePanel from './components/RealEstatePanel';
 import InstallModal from './components/InstallModal';
+import officeBgUrl from './assets/images/office_background_hd_1794709053954.jpg';
 import { 
   extractHearingDate, 
   generateExpectedAutoSessionsForCase, 
@@ -2182,9 +2183,16 @@ export default function App() {
   if (showDirectInstallOverlay) {
     return (
       <div className="fixed inset-0 bg-[#0d121f] flex flex-col items-center justify-center p-6 z-[9999] text-center font-sans relative overflow-hidden" dir="rtl">
-        {/* Decorative background spots */}
-        <div className="absolute top-[10%] left-[20%] w-[450px] h-[450px] bg-amber-500/[0.06] rounded-full blur-[110px]" />
-        <div className="absolute bottom-[10%] right-[10%] w-[450px] h-[450px] bg-blue-500/[0.05] rounded-full blur-[110px]" />
+        {/* High-Resolution Office Background */}
+        <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden">
+          <img
+            src={officeBgUrl}
+            alt="مؤسسة رميح لأعمال المحاماة والاستشارات القانونية"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#080f1d]/72 via-[#0b1526]/60 to-[#070c17]/80" />
+        </div>
 
         <div className="max-w-md w-full bg-[#121b2e] border-2 border-amber-500/30 rounded-[2.5rem] p-8 sm:p-10 shadow-2xl space-y-8 relative z-10 overflow-hidden">
           {/* Inner dashed line for visual flair */}
@@ -2275,10 +2283,17 @@ export default function App() {
   if (!isUsersLoaded || !officeSettings || (sessionUser && !currentUser)) {
     return (
       <div className="min-h-screen bg-[#0a1931] flex flex-col items-center justify-center font-sans text-slate-100 relative overflow-hidden" dir="rtl">
-        {/* Spotlights */}
-        <div className="absolute top-[15%] left-[25%] w-[450px] h-[450px] bg-amber-500/5 rounded-full blur-[110px]" />
-        <div className="absolute top-[40%] right-[20%] w-[500px] h-[500px] bg-blue-500/5 rounded-full blur-[130px]" />
-        <div className="flex flex-col items-center space-y-6">
+        {/* High-Resolution Office Background */}
+        <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden">
+          <img
+            src={officeBgUrl}
+            alt="مؤسسة رميح لأعمال المحاماة والاستشارات القانونية"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#080f1d]/70 via-[#0b1526]/58 to-[#070c17]/78" />
+        </div>
+        <div className="flex flex-col items-center space-y-6 relative z-10">
           <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500 shadow-lg">
             <Scale className="w-8 h-8 text-amber-500 animate-pulse" />
           </div>
@@ -2495,146 +2510,16 @@ export default function App() {
   return (
     <div className="h-screen min-h-screen overflow-hidden bg-[#0d121f] flex flex-col font-sans text-slate-100 selection:bg-amber-500 selection:text-slate-950 overflow-x-clip relative" dir="rtl">
       
-      {/* Background decoration layer with name of firm and aesthetic legal motifs */}
-      <div className="fixed inset-0 pointer-events-none select-none z-0 overflow-hidden bg-gradient-to-b from-[#0b0e17] via-[#0f1524] to-[#0c0f1a]">
-        
-        {/* Soft elegant glowing atmospheric spotlights (coordinated with amber/gold/blue accents) */}
-        {/* Amber/Gold Spotlights behind cards for high-end Apple/Stripe glow */}
-        <div className="absolute top-[15%] left-[25%] w-[450px] h-[450px] bg-amber-500/[0.04] rounded-full blur-[110px] pointer-events-none" />
-        <div className="absolute top-[40%] right-[20%] w-[500px] h-[500px] bg-blue-500/[0.04] rounded-full blur-[130px] pointer-events-none" />
-        <div className="absolute bottom-[10%] left-[10%] w-[600px] h-[600px] bg-[#F5B041]/[0.03] rounded-full blur-[150px] pointer-events-none" />
-        <div className="absolute bottom-[25%] right-[5%] w-[550px] h-[550px] bg-sky-500/[0.03] rounded-full blur-[140px] pointer-events-none" />
-
-        {/* Apple/Linear style gold grid lines (6-8% Opacity & 30px Blur) */}
-        <div className="absolute inset-0 opacity-[0.08] backdrop-blur-[30px] overflow-hidden">
-          <svg className="w-full h-full" viewBox="0 0 1440 900" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="gold-line-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#F5B041" stopOpacity="0.8" />
-                <stop offset="30%" stopColor="#FAD7A0" stopOpacity="0.4" />
-                <stop offset="70%" stopColor="#D4AC0D" stopOpacity="0.6" />
-                <stop offset="100%" stopColor="#F5B041" stopOpacity="0.1" />
-              </linearGradient>
-              <linearGradient id="blue-glow-line" x1="100%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.5" />
-                <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.0" />
-              </linearGradient>
-            </defs>
-            {/* Elegant curved abstract Stripe/Apple-like lines */}
-            <path d="M-100,200 C300,50 600,450 1100,100 C1300,-20 1500,50 1600,100" stroke="url(#gold-line-grad)" strokeWidth="1.5" />
-            <path d="M-200,400 C400,200 700,600 1200,300 C1400,150 1500,250 1700,200" stroke="url(#gold-line-grad)" strokeWidth="1" />
-            <path d="M0,600 C500,400 800,800 1300,500" stroke="url(#gold-line-grad)" strokeWidth="1" />
-            <path d="M-50,150 C450,350 850,50 1250,250" stroke="url(#blue-glow-line)" strokeWidth="2" />
-            {/* Fine background Grid */}
-            <pattern id="grid-pattern" width="60" height="60" patternUnits="userSpaceOnUse">
-              <path d="M 60 0 L 0 0 0 60" fill="none" stroke="#F5B041" strokeWidth="0.5" strokeOpacity="0.15" />
-            </pattern>
-            <rect width="100%" height="100%" fill="url(#grid-pattern)" />
-          </svg>
-        </div>
-
-        {/* Classical Marble Column Pillars on the far left & far right edges */}
-        <div className="absolute inset-y-0 left-0 w-[120px] opacity-[0.08] hidden xl:block pointer-events-none">
-          <svg className="h-full w-full" viewBox="0 0 120 800" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="column-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#1E293B" />
-                <stop offset="30%" stopColor="#E2E8F0" />
-                <stop offset="50%" stopColor="#FFFFFF" />
-                <stop offset="70%" stopColor="#CBD5E1" />
-                <stop offset="100%" stopColor="#0F172A" />
-              </linearGradient>
-              <linearGradient id="gold-cap-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#F5B041" />
-                <stop offset="100%" stopColor="#D4AC0D" />
-              </linearGradient>
-            </defs>
-            <rect x="15" y="0" width="90" height="800" fill="url(#column-grad)" />
-            <line x1="25" y1="50" x2="25" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="40" y1="50" x2="40" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="55" y1="50" x2="55" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="70" y1="50" x2="70" y2="750" stroke="#FFF" strokeOpacity="0.4" strokeWidth="2" />
-            <line x1="85" y1="50" x2="85" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="100" y1="50" x2="100" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <rect x="5" y="15" width="110" height="35" rx="3" fill="url(#gold-cap-grad)" />
-            <rect x="0" y="5" width="120" height="12" fill="#E2E8F0" />
-            <rect x="5" y="750" width="110" height="30" rx="3" fill="url(#gold-cap-grad)" />
-            <rect x="0" y="780" width="120" height="20" fill="#E2E8F0" />
-          </svg>
-        </div>
-
-        <div className="absolute inset-y-0 right-0 w-[120px] opacity-[0.08] hidden xl:block pointer-events-none">
-          <svg className="h-full w-full" viewBox="0 0 120 800" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="15" y="0" width="90" height="800" fill="url(#column-grad)" />
-            <line x1="25" y1="50" x2="25" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="40" y1="50" x2="40" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="55" y1="50" x2="55" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="70" y1="50" x2="70" y2="750" stroke="#FFF" strokeOpacity="0.4" strokeWidth="2" />
-            <line x1="85" y1="50" x2="85" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <line x1="100" y1="50" x2="100" y2="750" stroke="#000" strokeOpacity="0.25" strokeWidth="1.5" />
-            <rect x="5" y="15" width="110" height="35" rx="3" fill="url(#gold-cap-grad)" />
-            <rect x="0" y="5" width="120" height="12" fill="#E2E8F0" />
-            <rect x="5" y="750" width="110" height="30" rx="3" fill="url(#gold-cap-grad)" />
-            <rect x="0" y="780" width="120" height="20" fill="#E2E8F0" />
-          </svg>
-        </div>
-
-        {/* Elegant Law Library / Bookshelf Rows Watermark in the deep background (Opacity 8%) */}
-        <div className="absolute inset-0 opacity-[0.06] mix-blend-screen pointer-events-none overflow-hidden flex flex-col justify-around py-12 px-24">
-          <svg className="w-full h-full text-white" viewBox="0 0 1200 600" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <g stroke="#F5B041" strokeWidth="1.5" strokeOpacity="0.4">
-              <line x1="50" y1="180" x2="1150" y2="180" />
-              <line x1="50" y1="360" x2="1150" y2="360" />
-              <line x1="50" y1="540" x2="1150" y2="540" />
-              <path d="M100,60 h20 v120 h-20 z M122,50 h18 v130 h-18 z M142,80 h30 v100 h-30 z M174,70 h25 v110 h-25 z" fill="#F5B041" fillOpacity="0.1" />
-              <path d="M220,100 L240,60 L255,68 L235,108 z" fill="#F5B041" fillOpacity="0.1" />
-              <path d="M400,60 h25 v120 h-25 z M428,55 h20 v125 h-20 z M450,75 h22 v105 h-22 z" fill="#FAD7A0" fillOpacity="0.1" />
-              <path d="M900,80 h22 v100 h-22 z M924,65 h25 v115 h-25 z M951,70 h18 v110 h-18 z" fill="#D4AC0D" fillOpacity="0.1" />
-              <path d="M150,240 h25 v120 h-25 z M177,230 h20 v130 h-20 z M199,250 h22 v110 h-22 z" fill="#F5B041" fillOpacity="0.1" />
-              <path d="M500,240 h22 v120 h-22 z M524,235 h25 v125 h-25 z M551,250 h18 v110 h-18 z M571,260 h30 v100 h-30 z" fill="#D4AC0D" fillOpacity="0.1" />
-              <path d="M780,270 L800,230 L815,238 L795,278 z" fill="#F5B041" fillOpacity="0.1" />
-              <path d="M250,420 h22 v120 h-22 z M274,405 h25 v135 h-25 z M301,410 h18 v130 h-18 z" fill="#FAD7A0" fillOpacity="0.1" />
-              <path d="M600,420 h35 v120 h-35 z M638,415 h18 v125 h-18 z" fill="#F5B041" fillOpacity="0.1" />
-              <path d="M850,440 h22 v100 h-22 z M874,425 h25 v115 h-25 z M901,430 h18 v110 h-18 z" fill="#D4AC0D" fillOpacity="0.1" />
-            </g>
-          </svg>
-        </div>
-
-        {/* Large premium Official Logo watermark in center bg (Deeply layered, 16% opacity) */}
-        <div className="absolute opacity-[0.16] flex flex-col items-center justify-center transform scale-110 md:scale-125 transition-all duration-700">
-          <img 
-            src="/icon-512.png" 
-            alt="شعار مؤسسة رميح للمحاماة" 
-            className="w-[380px] h-[380px] md:w-[480px] md:h-[480px] object-contain drop-shadow-[0_10px_45px_rgba(245,176,65,0.4)]"
-            referrerPolicy="no-referrer"
-          />
-        </div>
-
-        {/* Centered large luxury gold/slate seal containing the office details in background */}
-        <div className="absolute w-[530px] h-[530px] rounded-full border border-[#F5B041]/10 flex items-center justify-center opacity-[0.12] p-6">
-          <div className="w-full h-full rounded-full border-2 border-dashed border-[#FAD7A0]/15 flex items-center justify-center">
-            <div className="w-4/5 h-4/5 rounded-full border border-[#D4AC0D]/20 flex flex-col items-center justify-center p-6 text-center">
-              <img 
-                src="/icon-192.png" 
-                alt="شعار مائي صغير" 
-                className="w-20 h-20 mb-3 object-contain drop-shadow-md"
-                referrerPolicy="no-referrer"
-              />
-              <span className="text-xl font-black tracking-widest text-amber-400 block font-sans">مؤسسة رميح للمحاماة</span>
-              <span className="text-[11px] font-extrabold text-slate-300 block mt-1.5 uppercase tracking-wider">والاستشارات القانونية</span>
-              <span className="text-[10px] font-bold text-amber-500 block mt-1">تأسست عام ١٩٩٣</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Elegant repeating background watermark text for a high-end luxury judicial feel */}
-        <div className="absolute inset-0 flex flex-wrap gap-x-24 gap-y-20 items-center justify-center opacity-[0.035] rotate-[-12deg] scale-110">
-          {Array.from({ length: 24 }).map((_, i) => (
-            <span key={i} className="text-xs md:text-sm font-extrabold tracking-widest text-amber-400 whitespace-nowrap font-sans select-none">
-              مؤسسة رميح للمحاماة والاستشارات القانونية
-            </span>
-          ))}
-        </div>
+      {/* High-Resolution Firm Reception Background Layer */}
+      <div className="fixed inset-0 pointer-events-none select-none z-0 overflow-hidden bg-[#0b0e17]">
+        <img
+          src={officeBgUrl}
+          alt="مؤسسة رميح لأعمال المحاماة والاستشارات القانونية"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center"
+        />
+        {/* Balanced atmospheric overlay for sharp clarity & effortless UI contrast */}
+        <div className="absolute inset-0 bg-gradient-to-b from-[#070d18]/50 via-[#0b1322]/42 to-[#070c17]/62" />
       </div>
       
       {/* Offline Page Overlay */}
@@ -2669,7 +2554,7 @@ export default function App() {
       )}
 
       {/* Top Professional Header Ribbon */}
-      <header className={`bg-gradient-to-r ${isScrolled ? 'from-slate-950/85 via-slate-900/85 to-slate-950/85 backdrop-blur-md border-b border-amber-500/35 shadow-lg shadow-black/40' : 'from-slate-950 via-slate-900 to-slate-950 border-b border-amber-500/20 shadow-md'} text-white px-3 md:px-5 h-14 md:h-16 flex items-center justify-between gap-3 sticky top-0 z-[100] transition-all duration-300`}>
+      <header className={`bg-gradient-to-r ${isScrolled ? 'from-slate-950/88 via-slate-900/84 to-slate-950/88 backdrop-blur-md border-b border-amber-500/35 shadow-lg shadow-black/40' : 'from-slate-950/82 via-slate-900/78 to-slate-950/82 backdrop-blur-md border-b border-amber-500/25 shadow-md'} text-white px-3 md:px-5 h-14 md:h-16 flex items-center justify-between gap-3 sticky top-0 z-[100] transition-all duration-300`}>
         <div className="flex items-center gap-2 md:gap-3 overflow-hidden">
           {/* Mobile Menu Toggle Button */}
           <button
@@ -2755,7 +2640,7 @@ export default function App() {
         )}
         <aside className={`mobile-sidebar-drawer fixed inset-y-0 right-0 z-[50] w-64 sm:w-68 max-w-[78vw] p-2.5 sm:p-3 flex flex-col space-y-2.5 transition-transform duration-300 transform lg:hidden ${isSidebarOpenMobile ? 'translate-x-0' : 'translate-x-full'} overflow-hidden select-none`}>
           {/* Glass Gradient Dark Navy Background */}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0a111e] via-[#0d1726] to-[#070e18] -z-20" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#0a111e]/82 via-[#0d1726]/78 to-[#070e18]/86 -z-20" />
           <div className="absolute inset-0 backdrop-blur-[35px] -z-10" />
 
           {/* Decorative Header Title with Golden Lines & Diamonds */}
@@ -2872,7 +2757,7 @@ export default function App() {
         {/* Navigation Sidebar Panel (Desktop Collapsible) */}
         <aside className={`desktop-sidebar-container hidden lg:flex flex-col border-l border-[#1c2e4a]/60 p-2 shrink-0 transition-all duration-300 ${isSidebarCollapsed ? 'w-16' : 'w-52 sm:w-56'} space-y-2 overflow-hidden select-none relative h-full`}>
           {/* Glass Gradient Background */}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0a111e] via-[#0d1726] to-[#070e18] -z-20" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#0a111e]/80 via-[#0d1726]/76 to-[#070e18]/84 -z-20" />
           <div className="absolute inset-0 backdrop-blur-[35px] -z-10" />
           
           {/* Header Title (if desktop expanded) */}

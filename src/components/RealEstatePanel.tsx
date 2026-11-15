@@ -2530,7 +2530,7 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
   };
 
   return (
-    <div className="w-full h-full bg-gradient-to-br from-[#08111F] via-[#0D1B2A] to-[#132238] rounded-2xl border border-[#D4A84F]/20 overflow-hidden shadow-[0_15px_40px_rgba(0,0,0,0.5)] flex flex-col lg:flex-row relative text-[#F8F9FB]" dir="rtl">
+    <div className="w-full h-full bg-gradient-to-br from-[#08111F]/80 via-[#0D1B2A]/76 to-[#132238]/82 backdrop-blur-[2px] rounded-2xl border border-[#D4A84F]/25 overflow-hidden shadow-[0_15px_40px_rgba(0,0,0,0.5)] flex flex-col lg:flex-row relative text-[#F8F9FB]" dir="rtl">
       
       {/* Tenant Save Success Toast Banner */}
       <AnimatePresence>
