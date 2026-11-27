@@ -400,6 +400,16 @@ export default function LoginScreen({ users, onLoginSuccess, isInstalledApp = fa
             <span>تسجيل الدخول للنظام القضائي الموحد</span>
           </button>
 
+          {!isInstalledApp && onInstallClick && (
+            <button
+              type="button"
+              onClick={onInstallClick}
+              className="w-full bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs py-3 px-4 rounded-xl border border-amber-500/30 transition-all cursor-pointer flex items-center justify-center gap-2 shadow-sm"
+            >
+              <Download className="w-4 h-4" />
+              <span>تثبيت التطبيق على الهاتف أو مشاركة رابط التثبيت</span>
+            </button>
+          )}
 
         </form>
 

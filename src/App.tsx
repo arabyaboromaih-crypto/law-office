@@ -30,7 +30,7 @@ import ArchivePanel from './components/ArchivePanel';
 import TasksPanel from './components/TasksPanel';
 import SettingsPanel from './components/SettingsPanel';
 import RealEstatePanel from './components/RealEstatePanel';
-import InstallModal from './components/InstallModal';
+import InstallModal, { getDirectPhoneInstallUrl } from './components/InstallModal';
 import officeBgUrl from './assets/images/office_background_hd_1794709053954.jpg';
 import { 
   extractHearingDate, 
@@ -65,7 +65,7 @@ import {
 import { reconnectFirestore } from './services/firebase';
 
 import { 
-  Gavel, Calendar, Users, Building2, CreditCard, Shield, Archive, LayoutDashboard, LayoutGrid, Wallet, Phone, Mail, User as UserIcon, LogOut, ShieldAlert, CheckCircle, Clock, ClipboardList, Settings, Menu, X, ChevronLeft, ChevronRight, Lock, ShieldCheck, Scale, Download
+  Gavel, Calendar, Users, Building2, CreditCard, Shield, Archive, LayoutDashboard, LayoutGrid, Wallet, Phone, Mail, User as UserIcon, LogOut, ShieldAlert, CheckCircle, Clock, ClipboardList, Settings, Menu, X, ChevronLeft, ChevronRight, Lock, ShieldCheck, Scale, Download, Smartphone, Copy, Check, ExternalLink
 } from 'lucide-react';
 
 export default function App() {
@@ -92,6 +92,16 @@ export default function App() {
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+
+  const casesRef = useRef(cases);
+  useEffect(() => {
+    casesRef.current = cases;
+  }, [cases]);
+
+  const usersRef = useRef(users);
+  useEffect(() => {
+    usersRef.current = users;
+  }, [users]);
 
   const defaultSettings = useMemo(() => ({
     id: 'office_settings',
@@ -186,7 +196,9 @@ export default function App() {
   }, []);
 
   // PWA states and Offline detection
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(() =>
+    typeof window !== 'undefined' ? (window as any).__deferredInstallPrompt || null : null
+  );
   const [showInstallBanner, setShowInstallBanner] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [isInstalledApp, setIsInstalledApp] = useState(false);
@@ -197,11 +209,24 @@ export default function App() {
     }
     return false;
   });
+  const [installWaitDone, setInstallWaitDone] = useState(false);
+  const [directInstallLinkCopied, setDirectInstallLinkCopied] = useState(false);
 
   // Back button handlers for App level modals
   useBackHandler(showNoPermissionModal, () => setShowNoPermissionModal(false));
   useBackHandler(showInstallModal, () => setShowInstallModal(false));
   useBackHandler(showDirectInstallOverlay, () => setShowDirectInstallOverlay(false));
+
+  useEffect(() => {
+    if (!showDirectInstallOverlay) {
+      setInstallWaitDone(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setInstallWaitDone(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [showDirectInstallOverlay]);
 
   useEffect(() => {
     // Check if running as PWA (standalone mode)
@@ -226,34 +251,25 @@ export default function App() {
     }
 
     const handleAppInstalled = () => {
+      (window as any).__deferredInstallPrompt = null;
+      setDeferredPrompt(null);
       setIsInstalledApp(true);
       setShowInstallBanner(false);
     };
     window.addEventListener('appinstalled', handleAppInstalled);
 
+    // Sync any beforeinstallprompt event captured early in index.html <head>
+    const earlyPrompt = (window as any).__deferredInstallPrompt;
+    if (earlyPrompt) {
+      setDeferredPrompt(earlyPrompt);
+      setShowInstallBanner(true);
+    }
+
     const handleBeforeInstallPrompt = (e: any) => {
       e.preventDefault();
+      (window as any).__deferredInstallPrompt = e;
       setDeferredPrompt(e);
       setShowInstallBanner(true);
-
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('triggerInstall') === 'true') {
-        // Clear search parameters instantly to avoid looping on refreshes
-        try {
-          const newUrl = window.location.pathname + window.location.hash;
-          window.history.replaceState({}, document.title, newUrl);
-        } catch (err) {}
-
-        // Trigger prompt directly after a tiny delay for high performance
-        setTimeout(() => {
-          e.prompt();
-          e.userChoice.then(({ outcome }: any) => {
-            console.log(`User response to auto install prompt: ${outcome}`);
-            setDeferredPrompt(null);
-            setShowInstallBanner(false);
-          }).catch(() => {});
-        }, 800);
-      }
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
@@ -312,14 +328,20 @@ export default function App() {
   }, []);
 
   const triggerInstall = async () => {
-    if (!deferredPrompt) {
-      // If we don't have direct prompt (e.g., on Safari), open the instructions modal
+    const promptEvent = deferredPrompt || (window as any).__deferredInstallPrompt;
+    if (!promptEvent) {
+      // If we don't have direct prompt (e.g., on Safari or inside iframe), open the instructions modal
       setShowInstallModal(true);
       return;
     }
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    console.log(`User response to install prompt: ${outcome}`);
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      console.log(`User response to install prompt: ${outcome}`);
+    } catch (err) {
+      setShowInstallModal(true);
+    }
+    (window as any).__deferredInstallPrompt = null;
     setDeferredPrompt(null);
     setShowInstallBanner(false);
   };
@@ -423,8 +445,13 @@ export default function App() {
                 password: u.password || u.phone
               } as unknown as T;
             });
+            usersRef.current = finalItems as unknown as User[];
+          } else if (collectionName === 'cases') {
+            casesRef.current = finalItems as unknown as Case[];
           } else if (collectionName === 'sessions') {
-            finalItems = deduplicateSessions(items as unknown as HearingSession[]) as unknown as T[];
+            const activeCasesForDedupe = casesRef.current.length > 0 ? casesRef.current : undefined;
+            finalItems = deduplicateSessions(items as unknown as HearingSession[], activeCasesForDedupe) as unknown as T[];
+            sessionsRef.current = finalItems as unknown as HearingSession[];
           }
           setter(finalItems);
           if (onLoaded) onLoaded();
@@ -715,26 +742,51 @@ export default function App() {
       // A. Add missing expected sessions in Firestore without overwriting or mutating IDs
       for (const [id, expectedSession] of expectedAutoSessionsMap.entries()) {
         const parentCase = casesToSync.find(c => c.id === expectedSession.caseId);
-        const existing = existingSessionsMap.get(id) || findMatchingSession(currentSessions, expectedSession, parentCase, casesToSync);
+        const expDate = normalizeHearingDate(expectedSession.date);
+
+        // Guard: Do not auto-spawn a spurious detention session on an investigation case
+        // if an explicit court hearing already exists on that date without a renewal/procedure record.
+        if (expectedSession.id.startsWith('session-detention-') && expDate && parentCase) {
+          const hasExplicitCourtOnDate = currentSessions.some(s =>
+            s.caseId === expectedSession.caseId &&
+            normalizeHearingDate(s.date) === expDate &&
+            (s.isDetentionRenewal === false || s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية')
+          );
+          const hasExplicitRenewalRecord = parentCase.detentionRenewals?.some(r =>
+            normalizeHearingDate(r.date || r.renewalDate) === expDate || normalizeHearingDate(r.nextRenewalDate) === expDate
+          );
+          const hasExplicitProcRecord = parentCase.investigationProcedures?.some(p =>
+            normalizeHearingDate(p.sessionDate) === expDate
+          );
+          if (hasExplicitCourtOnDate && !hasExplicitRenewalRecord && !hasExplicitProcRecord) {
+            continue;
+          }
+        }
+
+        const directById = existingSessionsMap.get(id);
+        const safeDirectById = directById && (!directById.caseId || directById.caseId === expectedSession.caseId) ? directById : undefined;
+        const existing = safeDirectById || findMatchingSession(currentSessions, expectedSession, parentCase, casesToSync);
         if (!existing) {
           await addFirestoreDoc('sessions', expectedSession, id);
         } else {
           // Preserve existing manual customizations (decision, custom date/time, court, circuit, status, notes, lawyer, requirements, whatHappened)
           const mergedSession = mergeSessionData(existing, expectedSession);
 
-          // Update details if case details changed (client name, opponent name, court, circuit, lawyer)
+          // Update details only if case client/opponent changed or session is missing caseId/court/circuit/lawyer
           const isChanged = 
-            existing.clientName !== mergedSession.clientName ||
-            existing.opponentName !== mergedSession.opponentName ||
-            (expectedSession.court && existing.court !== expectedSession.court) ||
-            (expectedSession.circuit && existing.circuit !== expectedSession.circuit) ||
-            (expectedSession.assignedLawyerId && existing.assignedLawyerId !== expectedSession.assignedLawyerId);
+            (!existing.caseId && expectedSession.caseId) ||
+            (mergedSession.clientName && existing.clientName !== mergedSession.clientName) ||
+            (!existing.opponentName && mergedSession.opponentName) ||
+            (!existing.court && expectedSession.court) ||
+            (!existing.circuit && expectedSession.circuit) ||
+            (!existing.assignedLawyerId && expectedSession.assignedLawyerId);
 
           if (isChanged) {
             const updated = {
               ...existing,
+              caseId: existing.caseId || expectedSession.caseId,
               clientName: mergedSession.clientName || existing.clientName,
-              opponentName: mergedSession.opponentName || existing.opponentName,
+              opponentName: existing.opponentName || mergedSession.opponentName,
               court: existing.court || expectedSession.court,
               circuit: existing.circuit || expectedSession.circuit,
               assignedLawyerId: existing.assignedLawyerId || expectedSession.assignedLawyerId
@@ -744,16 +796,13 @@ export default function App() {
         }
       }
 
-      // B. Clean up any redundant duplicate session records in Firestore (strictly matching by Case Number + Opponents + Date)
+      // B. Clean up any redundant duplicate session records in Firestore (strictly scoped per caseId + sessionKind + date)
       const seenSessions = new Map<string, HearingSession>();
       for (const s of currentSessions) {
         const normDate = normalizeHearingDate(s.date);
         if (!normDate) continue;
-        const pCase = casesToSync.find(c => 
-          (s.caseId && c.id === s.caseId) || 
-          (s.caseNumber && normalizeCaseNumber(c.caseNumberFirstInstance) === normalizeCaseNumber(s.caseNumber) && (!s.caseYear || c.caseYearFirstInstance === s.caseYear)) ||
-          (s.caseNumber && normalizeCaseNumber(c.investigationNumber) === normalizeCaseNumber(s.caseNumber))
-        );
+        // Strictly resolve parentCase ONLY by s.caseId (never fallback to caseNumber across distinct cases)
+        const pCase = s.caseId ? casesToSync.find(c => c.id === s.caseId) : undefined;
         const normCaseNum = normalizeCaseNumber(s.caseNumber || pCase?.caseNumberFirstInstance || pCase?.investigationNumber || s.caseId);
         const caseYear = s.caseYear || pCase?.caseYearFirstInstance || pCase?.investigationYear || '';
         const caseKey = `${normCaseNum}_${caseYear}`;
@@ -762,10 +811,10 @@ export default function App() {
         const isDet = isDetentionSession(s, pCase, casesToSync);
         const sessionKind = isDet ? 'detention' : isExp ? 'expert' : 'court';
         const opponentKey = isDet ? 'detention' : normalizeOpponentName(s.opponentName || pCase?.opponent?.name || '');
-        const effectiveCaseId = pCase?.id || s.caseId || caseKey;
+        const effectiveCaseId = s.caseId || pCase?.id || `orphan__${caseKey}__${opponentKey}`;
         const dedupeKey = isDet
           ? `detention__${effectiveCaseId}__${normDate}`
-          : `${caseKey}__${sessionKind}__${opponentKey}__${normDate}`;
+          : `${sessionKind}__${effectiveCaseId}__${normDate}`;
 
         if (!seenSessions.has(dedupeKey)) {
           seenSessions.set(dedupeKey, s);
@@ -773,10 +822,12 @@ export default function App() {
           const keeper = seenSessions.get(dedupeKey)!;
           const keeperHasDecision = (!!keeper.decision && keeper.decision.trim() !== '') || keeper.status === 'completed';
           const sHasDecision = (!!s.decision && s.decision.trim() !== '') || s.status === 'completed';
+          const keeperIsManual = !isAutoGeneratedSessionId(keeper.id) || keeper.id.startsWith('session-court-manual-');
+          const sIsManual = !isAutoGeneratedSessionId(s.id) || s.id.startsWith('session-court-manual-');
 
           let primary = keeper;
           let secondary = s;
-          if (sHasDecision && !keeperHasDecision) {
+          if ((sHasDecision && !keeperHasDecision) || (sHasDecision === keeperHasDecision && sIsManual && !keeperIsManual)) {
             primary = s;
             secondary = keeper;
             seenSessions.set(dedupeKey, s);
@@ -797,7 +848,7 @@ export default function App() {
       isSyncingAutoSessionsRef.current = false;
       if (pendingSyncRef.current) {
         pendingSyncRef.current = false;
-        syncAutoSessionsToFirestore(cases, users);
+        syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
       }
     }
   };
@@ -948,15 +999,24 @@ export default function App() {
         await addFirestoreDoc('opponents', opponentData, oppId);
       }
 
+      const latestSessionsSnapshot = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+      const latestCasesSnapshot = casesRef.current.length > 0 ? casesRef.current : cases;
+      const latestUsersList = usersRef.current.length > 0 ? usersRef.current : users;
+      const nextCasesList = latestCasesSnapshot.some(c => c.id === newCase.id)
+        ? latestCasesSnapshot.map(c => c.id === newCase.id ? newCase : c)
+        : [newCase, ...latestCasesSnapshot];
       const sessionsToAdd: HearingSession[] = [];
 
       if (!newCase.noUpcomingHearing && newCase.nextHearingDate) {
         const normDate = normalizeHearingDate(newCase.nextHearingDate);
-        const existingSession = findMatchingSession(sessions, {
+        const isNewCaseDet = !!(newCase.isInvestigationActive && !isCaseReferredToCourt(newCase));
+        const existingSession = findMatchingSession(latestSessionsSnapshot, {
           caseId: newCase.id,
           date: normDate,
-          type: newCase.type
-        }, newCase);
+          type: newCase.type,
+          isDetentionRenewal: isNewCaseDet,
+          sessionType: isNewCaseDet ? 'جلسة تجديد حبس' : 'جلسة عادية'
+        }, newCase, nextCasesList);
 
         if (existingSession) {
           const merged = mergeSessionData(existingSession, {
@@ -971,14 +1031,16 @@ export default function App() {
             date: normDate,
             time: newCase.nextHearingTime || '09:00',
             subject: newCase.status || 'جلسة متداولة ومتابعة',
+            isDetentionRenewal: isNewCaseDet,
+            sessionType: isNewCaseDet ? 'جلسة تجديد حبس' : 'جلسة عادية',
             assignedLawyerId: newCase.assignedLawyerId,
-            assignedLawyerName: users.find(u => u.id === newCase.assignedLawyerId)?.fullName
+            assignedLawyerName: latestUsersList.find(u => u.id === newCase.assignedLawyerId)?.fullName
           });
           sessionsToAdd.push(merged);
           await updateFirestoreDoc('sessions', existingSession.id, merged);
         } else {
           const newSession: HearingSession = {
-            id: `session-${newCase.id}-${normDate}`,
+            id: isNewCaseDet ? getDetentionSessionId(newCase.id, normDate) : `session-court-${newCase.id}-${normDate}`,
             caseId: newCase.id,
             caseNumber: newCase.caseNumberFirstInstance,
             caseYear: newCase.caseYearFirstInstance,
@@ -991,8 +1053,10 @@ export default function App() {
             time: newCase.nextHearingTime || '09:00',
             subject: newCase.status || 'جلسة متداولة ومتابعة',
             status: 'pending',
+            isDetentionRenewal: isNewCaseDet,
+            sessionType: isNewCaseDet ? 'جلسة تجديد حبس' : 'جلسة عادية',
             assignedLawyerId: newCase.assignedLawyerId,
-            assignedLawyerName: users.find(u => u.id === newCase.assignedLawyerId)?.fullName
+            assignedLawyerName: latestUsersList.find(u => u.id === newCase.assignedLawyerId)?.fullName
           };
           sessionsToAdd.push(newSession);
           await addFirestoreDoc('sessions', newSession, newSession.id);
@@ -1000,16 +1064,16 @@ export default function App() {
       }
 
       // Synchronize auto sessions for the new case (expert sessions, detention renewals, etc.)
-      const newCaseAutoSessions = generateExpectedAutoSessionsForCase(newCase, users);
+      const newCaseAutoSessions = generateExpectedAutoSessionsForCase(newCase, latestUsersList);
       for (const autoSess of newCaseAutoSessions) {
-        const existingInToAdd = findMatchingSession(sessionsToAdd, autoSess, newCase);
+        const existingInToAdd = findMatchingSession(sessionsToAdd, autoSess, newCase, nextCasesList);
         if (existingInToAdd) {
           const merged = mergeSessionData(existingInToAdd, autoSess);
           const idx = sessionsToAdd.findIndex(s => s.id === existingInToAdd.id);
           if (idx >= 0) sessionsToAdd[idx] = merged;
           await updateFirestoreDoc('sessions', existingInToAdd.id, merged);
         } else {
-          const existingInState = findMatchingSession(sessions, autoSess, newCase);
+          const existingInState = findMatchingSession(latestSessionsSnapshot, autoSess, newCase, nextCasesList);
           if (existingInState) {
             const merged = mergeSessionData(existingInState, autoSess);
             sessionsToAdd.push(merged);
@@ -1021,16 +1085,14 @@ export default function App() {
         }
       }
 
+      casesRef.current = nextCasesList;
       if (sessionsToAdd.length > 0) {
-        setSessions(prev => deduplicateSessions([...prev, ...sessionsToAdd], [...cases, newCase]));
+        const dedupedWithNewCase = deduplicateSessions([...latestSessionsSnapshot, ...sessionsToAdd], nextCasesList);
+        sessionsRef.current = dedupedWithNewCase;
+        setSessions(dedupedWithNewCase);
       }
 
-      setCases(prev => {
-        if (prev.some(c => c.id === newCase.id)) {
-          return prev.map(c => c.id === newCase.id ? newCase : c);
-        }
-        return [newCase, ...prev];
-      });
+      setCases(nextCasesList);
 
       await addAuditLog(currentUser, 'add', `تقييد دعوى جديدة برقم أول درجة: ${newCase.caseNumberFirstInstance} لسنة ${newCase.caseYearFirstInstance} أمام محكمة ${newCase.court}`);
     } catch (err) {
@@ -1040,7 +1102,8 @@ export default function App() {
   };
 
   const handleUpdateCase = async (updated: Case) => {
-    if (!currentUser) {
+    const actingUser = currentUser || currentUserRef.current || sessionUser;
+    if (!actingUser) {
       throw new Error('تعذر حفظ تعديلات القضية: يرجى تسجيل الدخول أولاً');
     }
 
@@ -1059,10 +1122,12 @@ export default function App() {
       }
 
       await updateFirestoreDoc('cases', caseToSave.id, caseToSave);
-      setCases(prev => prev.map(c => c.id === caseToSave.id ? caseToSave : c));
+      const nextCasesList = (casesRef.current.length > 0 ? casesRef.current : cases).map(c => c.id === caseToSave.id ? caseToSave : c);
+      casesRef.current = nextCasesList;
+      setCases(nextCasesList);
 
       // If referred to court: Cancel and delete all upcoming detention renewal sessions from Firestore & local state!
-      let currentSessionsSnapshot = sessions;
+      let currentSessionsSnapshot = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
       if (isReferred) {
         const cancelResult = await cancelUpcomingDetentionSessionsForCase(
           caseToSave,
@@ -1071,35 +1136,30 @@ export default function App() {
           deleteFirestoreDoc
         );
         currentSessionsSnapshot = cancelResult.remainingSessions;
+        sessionsRef.current = currentSessionsSnapshot;
         setSessions(currentSessionsSnapshot);
       }
 
       // Instant synchronization of Auto Sessions (Expert, Detention Renewals, Investigation Procedures, Files)
-      // Use latest synchronous snapshot from sessionsRef
+      // Use latest synchronous snapshot from sessionsRef, strictly scoped to this caseId
       const latestSessionsList = sessionsRef.current.length > 0 ? sessionsRef.current : currentSessionsSnapshot;
-      const currentCaseSessions = latestSessionsList.filter(s => 
-        s.caseId === caseToSave.id || 
-        (s.caseNumber && (
-          normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(caseToSave.caseNumberFirstInstance) ||
-          normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(caseToSave.investigationNumber)
-        ))
-      );
-      const newCaseAutoSessions = generateExpectedAutoSessionsForCase(caseToSave, users);
+      const currentCaseSessions = latestSessionsList.filter(s => s.caseId === caseToSave.id);
+      const newCaseAutoSessions = generateExpectedAutoSessionsForCase(caseToSave, usersRef.current.length > 0 ? usersRef.current : users);
       
       const mergedAutoSessions: HearingSession[] = [];
       for (const expected of newCaseAutoSessions) {
         const expDate = normalizeHearingDate(expected.date);
         if (!expDate) continue;
 
-        const isExpDet = isDetentionSession(expected, caseToSave, cases);
+        const isExpDet = isDetentionSession(expected, caseToSave, nextCasesList);
         const isExpExpert = expected.sessionType === 'جلسة خبراء' || expected.isExpertSession;
 
         // Strictly match existing session on this EXACT date only for this session kind!
         let existing = currentCaseSessions.find(s => {
           if (normalizeHearingDate(s.date) !== expDate) return false;
-          if (isExpDet) return isDetentionSession(s, caseToSave, cases);
+          if (isExpDet) return isDetentionSession(s, caseToSave, nextCasesList);
           if (isExpExpert) return s.sessionType === 'جلسة خبراء' || s.isExpertSession;
-          return !isDetentionSession(s, caseToSave, cases) && s.sessionType !== 'جلسة خبراء' && !s.isExpertSession;
+          return !isDetentionSession(s, caseToSave, nextCasesList) && s.sessionType !== 'جلسة خبراء' && !s.isExpertSession;
         });
 
         if (existing) {
@@ -1107,9 +1167,9 @@ export default function App() {
           // Preserve the original date on this exact day
           merged.date = expDate;
           merged.time = expected.time || existing.time || '09:00';
-          merged.court = expected.court || existing.court;
-          merged.circuit = expected.circuit || existing.circuit;
-          merged.subject = expected.subject || existing.subject;
+          merged.court = existing.court || expected.court;
+          merged.circuit = existing.circuit || expected.circuit;
+          merged.subject = existing.subject || expected.subject;
           if (expected.decision) {
             merged.decision = expected.decision;
             merged.status = 'completed';
@@ -1125,58 +1185,27 @@ export default function App() {
         }
       }
 
-      // Update local state immediately for instant UI reaction
+      // Update local state immediately for instant UI reaction — NEVER drop manually added or existing court sessions!
       const activeAutoSessionIds = new Set(mergedAutoSessions.map(s => s.id));
-      const todayStr = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`;
 
       setSessions(prev => {
-        const remaining = prev.filter(s => {
+        const baseList = prev.length >= sessionsRef.current.length ? prev : sessionsRef.current;
+        const remaining = baseList.filter(s => {
           if (s.caseId !== caseToSave.id) return true;
           if (activeAutoSessionIds.has(s.id)) return false; // Handled in mergedAutoSessions
 
           // For detention sessions: if mergedAutoSessions already covers this exact date, do NOT keep a duplicate!
           const sNormDate = normalizeHearingDate(s.date);
-          const isSDet = isDetentionSession(s, caseToSave, cases);
+          const isSDet = isDetentionSession(s, caseToSave, nextCasesList);
           if (isSDet) {
-            const hasMergedDetOnDate = mergedAutoSessions.some(m => isDetentionSession(m, caseToSave, cases) && normalizeHearingDate(m.date) === sNormDate);
+            const hasMergedDetOnDate = mergedAutoSessions.some(m => isDetentionSession(m, caseToSave, nextCasesList) && normalizeHearingDate(m.date) === sNormDate);
             if (hasMergedDetOnDate) return false;
           }
 
-          // Preserve all historical sessions, decisions, completed or postponed sessions, and recorded outcomes
-          const hasRecordedHistory = 
-            (!!s.decision && s.decision.trim() !== '') || 
-            s.status === 'completed' || 
-            s.status === 'postponed' || 
-            !!s.whatHappened || 
-            !!s.requirements || 
-            !!s.nextHearingDate ||
-            !!s.rollPhotoUrl;
-          if (hasRecordedHistory) return true;
-          
-          // NEVER remove detention renewal sessions for this case from agenda!
-          if (isDetentionSession(s, caseToSave, cases)) {
-            return true;
-          }
-
-          // Never remove past or today's sessions! Preserve them for attendance, review, and recording decisions
-          if (sNormDate && sNormDate <= todayStr) {
-            return true;
-          }
-
-          const isCourtSession = s.id.startsWith('session-court-') || (!s.isExpertSession && !s.isDetentionRenewal);
-          // If explicitly marked "no upcoming hearing", remove pending un-decided future court session from agenda
-          if (isCourtSession && (caseToSave.noUpcomingHearing || !caseToSave.nextHearingDate)) {
-            return false;
-          }
-          // If hearing date changed, only remove the old purely placeholder FUTURE un-decided court session with NO history
-          if (isCourtSession && caseToSave.nextHearingDate && sNormDate && sNormDate > todayStr && sNormDate !== normalizeHearingDate(caseToSave.nextHearingDate)) {
-            return false;
-          }
-
-          // Keep all sessions for this case (past, present, and future)
+          // Preserve all sessions for this case (past, present, and future; manual and recorded)
           return true;
         });
-        const updatedAll = deduplicateSessions([...remaining, ...mergedAutoSessions], cases.map(c => c.id === caseToSave.id ? caseToSave : c));
+        const updatedAll = deduplicateSessions([...remaining, ...mergedAutoSessions], nextCasesList);
         sessionsRef.current = updatedAll;
         return updatedAll;
       });
@@ -1202,12 +1231,14 @@ export default function App() {
 
       // Scheduled Court Hearing session:
       // When case is referred to court or not restricted to investigation only:
-      if (caseToSave.nextHearingDate && (!caseToSave.isInvestigationActive || isReferred)) {
+      if (!caseToSave.noUpcomingHearing && caseToSave.nextHearingDate && (!caseToSave.isInvestigationActive || isReferred)) {
         const normCaseDate = normalizeHearingDate(caseToSave.nextHearingDate);
+        const latestNowSessions = sessionsRef.current;
         const hasSessionOnDate = mergedAutoSessions.some(s => normalizeHearingDate(s.date) === normCaseDate) ||
-          currentSessionsSnapshot.some(s => s.caseId === caseToSave.id && normalizeHearingDate(s.date) === normCaseDate);
+          latestNowSessions.some(s => s.caseId === caseToSave.id && normalizeHearingDate(s.date) === normCaseDate);
         if (!hasSessionOnDate && normCaseDate) {
           // Strictly create a new independent upcoming court session for this date. NEVER re-date or overwrite previous sessions!
+          const activeUsers = usersRef.current.length > 0 ? usersRef.current : users;
           const newSession: HearingSession = {
             id: `session-court-${caseToSave.id}-${normCaseDate}`,
             caseId: caseToSave.id,
@@ -1223,17 +1254,19 @@ export default function App() {
             subject: caseToSave.nextHearingSubject || (isReferred ? 'جلسة محاكمة أول درجة' : (caseToSave.status || 'جلسة متداولة ومتابعة')),
             status: 'pending',
             assignedLawyerId: caseToSave.assignedLawyerId,
-            assignedLawyerName: users.find(u => u.id === caseToSave.assignedLawyerId)?.fullName,
+            assignedLawyerName: activeUsers.find(u => u.id === caseToSave.assignedLawyerId)?.fullName,
             notes: isReferred ? 'جلسة محاكمة عادية بعد إحالة القضية للمحكمة' : undefined,
             isDetentionRenewal: false,
             sessionType: 'جلسة عادية'
           };
+          const dedupedWithNew = deduplicateSessions([...latestNowSessions, newSession], nextCasesList);
+          sessionsRef.current = dedupedWithNew;
+          setSessions(dedupedWithNew);
           await addFirestoreDoc('sessions', newSession, newSession.id);
-          setSessions(prev => deduplicateSessions([...prev, newSession], cases.map(c => c.id === caseToSave.id ? caseToSave : c)));
         }
       }
 
-      await addAuditLog(currentUser, 'edit', `تحديث بيانات ومستندات القضية رقم: ${caseToSave.caseNumberFirstInstance} لصالح الموكل: ${caseToSave.clientName}`);
+      await addAuditLog(actingUser, 'edit', `تحديث بيانات ومستندات القضية رقم: ${caseToSave.caseNumberFirstInstance} لصالح الموكل: ${caseToSave.clientName}`);
     } catch (err) {
       console.error("Failed to update case:", err);
       throw err;
@@ -1280,42 +1313,58 @@ export default function App() {
 
   // Session/Agenda updates
   const handleAddSession = async (session: HearingSession) => {
-    if (!currentUser) return;
-    try {
-      const normDate = normalizeHearingDate(session.date);
-      const parentCase = cases.find(c => c.id === session.caseId || (c.caseNumberFirstInstance === session.caseNumber && (!session.caseYear || c.caseYearFirstInstance === session.caseYear)));
-      const isDet = isDetentionSession(session, parentCase, cases);
+    const effectiveUser = currentUser || currentUserRef.current || sessionUser || (() => {
+      try {
+        const saved = localStorage.getItem('romeih_current_user');
+        return saved ? JSON.parse(saved) : null;
+      } catch { return null; }
+    })();
+    if (!effectiveUser) return;
 
-      let existingSession = findMatchingSession(sessions, { ...session, date: normDate }, parentCase, cases);
+    try {
+      const latestCases = casesRef.current.length > 0 ? casesRef.current : cases;
+      const latestSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+      const normDate = normalizeHearingDate(session.date) || session.date;
+      const parentCase = session.caseId
+        ? latestCases.find(c => c.id === session.caseId)
+        : latestCases.find(c =>
+            (session.caseNumber && normalizeCaseNumber(c.caseNumberFirstInstance) === normalizeCaseNumber(session.caseNumber) && (!session.caseYear || c.caseYearFirstInstance === session.caseYear)) ||
+            (session.caseNumber && normalizeCaseNumber(c.investigationNumber) === normalizeCaseNumber(session.caseNumber))
+          );
+      const isDet = isDetentionSession(session, parentCase, latestCases);
+
+      let existingSession = findMatchingSession(latestSessions, { ...session, date: normDate }, parentCase, latestCases);
       if (!existingSession && isDet && parentCase) {
-        existingSession = sessions.find(s => 
+        existingSession = latestSessions.find(s => 
           normalizeHearingDate(s.date) === normDate &&
-          isDetentionSession(s, parentCase, cases) &&
-          (s.caseId === parentCase.id || (s.caseNumber && normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase.caseNumberFirstInstance || parentCase.investigationNumber)))
+          isDetentionSession(s, parentCase, latestCases) &&
+          s.caseId === parentCase.id
         );
       }
 
-      let nextSessions: HearingSession[];
+      let dedupedNextSessions: HearingSession[];
       if (existingSession) {
         const merged = mergeSessionData(existingSession, {
           ...session,
           date: normDate
         });
 
-        // Clean up any other duplicate detention sessions on this date for this case
-        const duplicates = isDet ? sessions.filter(s => 
+        // Clean up any other duplicate detention sessions on this date exclusively for this caseId
+        const duplicates = (isDet && parentCase) ? latestSessions.filter(s => 
           s.id !== existingSession!.id &&
           normalizeHearingDate(s.date) === normDate &&
-          isDetentionSession(s, parentCase, cases) &&
-          (s.caseId === parentCase?.id || (s.caseNumber && normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase?.caseNumberFirstInstance || parentCase?.investigationNumber)))
+          isDetentionSession(s, parentCase, latestCases) &&
+          s.caseId === parentCase.id
         ) : [];
         for (const dup of duplicates) {
           await deleteFirestoreDoc('sessions', dup.id);
         }
         const dupIds = new Set(duplicates.map(d => d.id));
 
-        nextSessions = sessions.filter(s => !dupIds.has(s.id)).map(s => s.id === existingSession!.id ? merged : s);
-        setSessions(deduplicateSessions(nextSessions, cases));
+        const nextSessions = latestSessions.filter(s => !dupIds.has(s.id)).map(s => s.id === existingSession!.id ? merged : s);
+        dedupedNextSessions = deduplicateSessions(nextSessions, latestCases);
+        sessionsRef.current = dedupedNextSessions;
+        setSessions(dedupedNextSessions);
         await updateFirestoreDoc('sessions', existingSession.id, merged);
       } else {
         const canonicalId = isDet && parentCase ? getDetentionSessionId(parentCase.id, normDate) : session.id;
@@ -1324,67 +1373,87 @@ export default function App() {
           id: canonicalId,
           date: normDate
         };
-        nextSessions = [...sessions.filter(s => s.id !== cleanSession.id), cleanSession];
-        setSessions(deduplicateSessions(nextSessions, cases));
+        const nextSessions = [...latestSessions.filter(s => s.id !== cleanSession.id), cleanSession];
+        dedupedNextSessions = deduplicateSessions(nextSessions, latestCases);
+        sessionsRef.current = dedupedNextSessions;
+        setSessions(dedupedNextSessions);
         await addFirestoreDoc('sessions', cleanSession, cleanSession.id);
       }
 
-      // Synchronize detention renewal record into parent case to prevent divergence
-      if (isDet && parentCase) {
-        const existingRenewals = parentCase.detentionRenewals || [];
-        const renIdx = existingRenewals.findIndex(r => normalizeHearingDate(r.date || r.renewalDate) === normDate);
-        let updatedRenewals: DetentionRenewalRecord[];
-        if (renIdx >= 0) {
-          updatedRenewals = [...existingRenewals];
-          updatedRenewals[renIdx] = {
-            ...updatedRenewals[renIdx],
-            date: normDate,
-            renewalDate: normDate,
-            authority: session.detentionAuthority || session.court || updatedRenewals[renIdx].authority || 'النيابة العامة',
-            durationDays: session.detentionDurationDays || updatedRenewals[renIdx].durationDays || 15,
-            notes: session.subject || updatedRenewals[renIdx].notes || 'جلسة تجديد حبس'
-          };
-        } else {
-          updatedRenewals = [
-            ...existingRenewals,
-            {
-              id: session.detentionRenewalId || `ren-${parentCase.id}-${normDate}`,
+      // Synchronize parent case atomically (detention renewals, expert referral, and closest upcoming hearing)
+      if (parentCase) {
+        let workingCase: Case = { ...parentCase };
+        let caseChanged = false;
+
+        if (isDet) {
+          const existingRenewals = workingCase.detentionRenewals || [];
+          const renIdx = existingRenewals.findIndex(r => normalizeHearingDate(r.date || r.renewalDate) === normDate);
+          let updatedRenewals: DetentionRenewalRecord[];
+          if (renIdx >= 0) {
+            updatedRenewals = [...existingRenewals];
+            updatedRenewals[renIdx] = {
+              ...updatedRenewals[renIdx],
               date: normDate,
               renewalDate: normDate,
-              nextRenewalDate: '',
-              authority: session.detentionAuthority || session.court || 'النيابة العامة',
-              durationDays: session.detentionDurationDays || 15,
-              notes: session.subject || 'جلسة تجديد حبس مضافة من الأجندة'
-            }
-          ];
+              authority: session.detentionAuthority || session.court || updatedRenewals[renIdx].authority || 'النيابة العامة',
+              durationDays: session.detentionDurationDays || updatedRenewals[renIdx].durationDays || 15,
+              notes: session.subject || updatedRenewals[renIdx].notes || 'جلسة تجديد حبس'
+            };
+          } else {
+            updatedRenewals = [
+              ...existingRenewals,
+              {
+                id: session.detentionRenewalId || `ren-${workingCase.id}-${normDate}`,
+                date: normDate,
+                renewalDate: normDate,
+                nextRenewalDate: '',
+                authority: session.detentionAuthority || session.court || 'النيابة العامة',
+                durationDays: session.detentionDurationDays || 15,
+                notes: session.subject || 'جلسة تجديد حبس مضافة من الأجندة'
+              }
+            ];
+          }
+          workingCase = {
+            ...workingCase,
+            isInvestigationActive: true,
+            detentionRenewals: updatedRenewals,
+            nextHearingDate: workingCase.nextHearingDate || normDate
+          };
+          caseChanged = true;
         }
-        const updatedCase: Case = {
-          ...parentCase,
-          isInvestigationActive: true,
-          detentionRenewals: updatedRenewals,
-          nextHearingDate: parentCase.nextHearingDate || normDate
-        };
-        setCases(prev => prev.map(c => c.id === parentCase.id ? updatedCase : c));
-        await updateFirestoreDoc('cases', parentCase.id, updatedCase);
-      }
 
-      // 2. Synchronize parent case's nextHearingDate & nextHearingTime from the agenda
-      if (parentCase) {
-        const upcoming = getClosestUpcomingSession(parentCase, nextSessions);
+        const isSessionPending = session.status !== 'completed' && (!session.decision || session.decision.trim() === '');
+        const upcoming = getClosestUpcomingSession(
+          isSessionPending ? { ...workingCase, noUpcomingHearing: false } : workingCase,
+          dedupedNextSessions
+        );
         const newDate = upcoming.hasUpcoming ? (upcoming.date || '') : '';
         const newTime = upcoming.hasUpcoming ? (upcoming.time || '09:00') : '';
-        if (parentCase.nextHearingDate !== newDate || parentCase.nextHearingTime !== newTime) {
-          const updatedCase: Case = {
-            ...parentCase,
+        const nextNoUpcoming = upcoming.hasUpcoming ? false : workingCase.noUpcomingHearing;
+
+        if (
+          workingCase.nextHearingDate !== (newDate || undefined) ||
+          workingCase.nextHearingTime !== (newTime || undefined) ||
+          workingCase.noUpcomingHearing !== nextNoUpcoming
+        ) {
+          workingCase = {
+            ...workingCase,
             nextHearingDate: newDate || undefined,
-            nextHearingTime: newTime || undefined
+            nextHearingTime: newTime || undefined,
+            noUpcomingHearing: nextNoUpcoming
           };
-          setCases(prev => prev.map(c => c.id === parentCase.id ? updatedCase : c));
-          await updateFirestoreDoc('cases', parentCase.id, updatedCase);
+          caseChanged = true;
+        }
+
+        if (caseChanged) {
+          const updatedCases = latestCases.map(c => c.id === workingCase.id ? workingCase : c);
+          casesRef.current = updatedCases;
+          setCases(updatedCases);
+          await updateFirestoreDoc('cases', workingCase.id, workingCase);
         }
       }
 
-      await addAuditLog(currentUser, 'add', `تسجيل جلسة دفاع جديدة بتاريخ ${session.date} لصالح القضية رقم ${session.caseNumber}`);
+      await addAuditLog(effectiveUser, 'add', `تسجيل جلسة دفاع جديدة بتاريخ ${normDate} لصالح القضية رقم ${session.caseNumber}`);
     } catch (err) {
       console.error("Failed to add session:", err);
       throw err;
@@ -1392,19 +1461,24 @@ export default function App() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    if (!currentUser) return;
-    const targetSess = sessions.find(s => s.id === sessionId);
+    const actingUser = currentUser || currentUserRef.current || sessionUser;
+    if (!actingUser) return;
+    const latestSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+    const latestCases = casesRef.current.length > 0 ? casesRef.current : cases;
+    const targetSess = latestSessions.find(s => s.id === sessionId);
     if (!targetSess) return;
 
     try {
       // 1. Immediately update local state so all components re-render with zero delay
-      const nextSessions = sessions.filter(s => s.id !== sessionId);
+      const nextSessions = latestSessions.filter(s => s.id !== sessionId);
       sessionsRef.current = nextSessions;
       setSessions(nextSessions);
       await deleteFirestoreDoc('sessions', sessionId);
 
-      // 2. Synchronize parent case's nextHearingDate, detentionRenewals & expertReferral
-      const parentCase = cases.find(c => c.id === targetSess.caseId || (c.caseNumberFirstInstance === targetSess.caseNumber && (!targetSess.caseYear || c.caseYearFirstInstance === targetSess.caseYear)));
+      // 2. Synchronize parent case's nextHearingDate, detentionRenewals & expertReferral (strictly by caseId)
+      const parentCase = targetSess.caseId
+        ? latestCases.find(c => c.id === targetSess.caseId)
+        : latestCases.find(c => c.caseNumberFirstInstance === targetSess.caseNumber && (!targetSess.caseYear || c.caseYearFirstInstance === targetSess.caseYear));
       if (parentCase) {
         const normTargetDate = normalizeHearingDate(targetSess.date);
 
@@ -1428,7 +1502,7 @@ export default function App() {
           });
         }
 
-        const upcoming = getClosestUpcomingSession(parentCase, nextSessions);
+        const upcoming = getClosestUpcomingSession({ ...parentCase, noUpcomingHearing: false }, nextSessions);
         const newDate = upcoming.hasUpcoming ? (upcoming.date || '') : '';
         const newTime = upcoming.hasUpcoming ? (upcoming.time || '09:00') : '';
 
@@ -1440,11 +1514,13 @@ export default function App() {
           nextHearingTime: newTime || undefined,
           noUpcomingHearing: !upcoming.hasUpcoming
         };
-        setCases(prev => prev.map(c => c.id === parentCase.id ? updatedCase : c));
+        const nextCasesList = latestCases.map(c => c.id === parentCase.id ? updatedCase : c);
+        casesRef.current = nextCasesList;
+        setCases(nextCasesList);
         await updateFirestoreDoc('cases', parentCase.id, updatedCase);
       }
 
-      await addAuditLog(currentUser, 'delete', `حذف جلسة محاكمة بتاريخ ${targetSess.date} للقضية رقم ${targetSess.caseNumber || parentCase?.caseNumberFirstInstance || targetSess.caseId}`);
+      await addAuditLog(actingUser, 'delete', `حذف جلسة محاكمة بتاريخ ${targetSess.date} للقضية رقم ${targetSess.caseNumber || parentCase?.caseNumberFirstInstance || targetSess.caseId}`);
     } catch (err) {
       console.error("Failed to delete session:", err);
     }
@@ -1481,37 +1557,38 @@ export default function App() {
       };
 
       // 1. Immediately update local state for the updated session
-      let nextSessions = sessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
-      if (!sessions.some(s => s.id === cleanUpdated.id)) {
+      const baseSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+      let nextSessions = baseSessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
+      if (!baseSessions.some(s => s.id === cleanUpdated.id)) {
         nextSessions.push(cleanUpdated);
       }
       sessionsRef.current = nextSessions;
       setSessions(nextSessions);
       await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
 
-      const parentCase = cases.find(c => c.id === cleanUpdated.caseId || (c.caseNumberFirstInstance === cleanUpdated.caseNumber && (!cleanUpdated.caseYear || c.caseYearFirstInstance === cleanUpdated.caseYear)));
+      const activeCases = casesRef.current.length > 0 ? casesRef.current : cases;
+      const activeUsers = usersRef.current.length > 0 ? usersRef.current : users;
+      const parentCase = cleanUpdated.caseId
+        ? activeCases.find(c => c.id === cleanUpdated.caseId)
+        : activeCases.find(c => c.caseNumberFirstInstance === cleanUpdated.caseNumber && (!cleanUpdated.caseYear || c.caseYearFirstInstance === cleanUpdated.caseYear));
       if (parentCase) {
         // Only run deduplication cleanup when NOT explicitly recording a decision (strictly preserve past sessions)
         if (!hasDecisionText && normUpdatedDate) {
-          const isCleanUpdatedDet = isDetentionSession(cleanUpdated, parentCase, cases);
+          const isCleanUpdatedDet = isDetentionSession(cleanUpdated, parentCase, activeCases);
           const isCleanUpdatedExp = !isCleanUpdatedDet && (cleanUpdated.sessionType === 'جلسة خبراء' || cleanUpdated.isExpertSession);
 
           const duplicates = nextSessions.filter(s => {
             if (s.id === cleanUpdated.id) return false;
             if (normalizeHearingDate(s.date) !== normUpdatedDate) return false;
-            const isSameCase = s.caseId === parentCase.id || (s.caseNumber && (
-              normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase.caseNumberFirstInstance) ||
-              normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase.investigationNumber)
-            ));
-            if (!isSameCase) return false;
+            if (s.caseId !== parentCase.id) return false;
 
             if (isCleanUpdatedDet) {
-              return isDetentionSession(s, parentCase, cases);
+              return isDetentionSession(s, parentCase, activeCases);
             }
             if (isCleanUpdatedExp) {
               return s.sessionType === 'جلسة خبراء' || s.isExpertSession;
             }
-            return !isDetentionSession(s, parentCase, cases) && s.sessionType !== 'جلسة خبراء' && !s.isExpertSession;
+            return !isDetentionSession(s, parentCase, activeCases) && s.sessionType !== 'جلسة خبراء' && !s.isExpertSession;
           });
 
           for (const dup of duplicates) {
@@ -1521,6 +1598,7 @@ export default function App() {
           if (duplicates.length > 0) {
             const dupIds = new Set(duplicates.map(d => d.id));
             nextSessions = nextSessions.filter(s => !dupIds.has(s.id)).map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
+            sessionsRef.current = nextSessions;
             setSessions(nextSessions);
             await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
           }
@@ -1537,7 +1615,7 @@ export default function App() {
             uploadDate: new Date().toISOString().split('T')[0],
             size: '1.5 MB',
             fileUrl: cleanUpdated.rollPhotoUrl,
-            uploadedBy: currentUser.fullName
+            uploadedBy: effectiveUser.fullName
           });
         }
 
@@ -1765,25 +1843,26 @@ export default function App() {
               subject: cleanUpdated.nextHearingSubject || 'جلسة محاكمة أول درجة',
               status: 'pending',
               assignedLawyerId: cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId,
-              assignedLawyerName: cleanUpdated.assignedLawyerName || users.find(u => u.id === (cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId))?.fullName,
+              assignedLawyerName: cleanUpdated.assignedLawyerName || activeUsers.find(u => u.id === (cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId))?.fullName,
               requirements: cleanUpdated.requirements,
               notes: `جلسة محاكمة عادية بعد إحالة القضية للمحكمة. قرار الجلسة السابقة: ${cleanUpdated.decision || 'إحالة للمحكمة'}`,
               isDetentionRenewal: false,
               sessionType: 'جلسة عادية'
             };
             nextSessions = [...nextSessions.filter(s => s.id !== courtSession.id), courtSession];
+            sessionsRef.current = nextSessions;
             await addFirestoreDoc('sessions', courtSession, courtSession.id);
           } else {
             const nextSessionCategory = isDetention ? 'detention' : isExpert ? 'expert' : (cleanUpdated.type || parentCase.type || 'court');
             
-            // Check for existing session matching (case + date + sessionType)
+            // Check for existing session matching strictly (caseId + date + sessionType)
             const existingNext = findMatchingSession(nextSessions, {
               caseId: parentCase.id,
               date: normNextDate,
               type: nextSessionCategory,
               isDetentionRenewal: isDetention,
               isExpertSession: isExpert
-            }, parentCase, cases);
+            }, parentCase, activeCases);
 
             if (existingNext && existingNext.id !== cleanUpdated.id) {
               const updatedExistingNext = mergeSessionData(existingNext, {
@@ -1807,15 +1886,12 @@ export default function App() {
                 notes: existingNext.notes || `جلسة مؤجلة من جلسة ${normUpdatedDate}. قرار الجلسة السابقة: ${cleanUpdated.decision || 'تأجيل'}`
               });
 
-              // Clean up any other duplicate detention sessions on this date for this case
+              // Clean up any other duplicate detention sessions on this date exclusively for this caseId
               const nextDuplicates = isDetention ? nextSessions.filter(s => 
                 s.id !== existingNext.id && s.id !== cleanUpdated.id &&
                 normalizeHearingDate(s.date) === normNextDate &&
-                isDetentionSession(s, parentCase, cases) &&
-                (s.caseId === parentCase.id || (s.caseNumber && (
-                  normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase.caseNumberFirstInstance) ||
-                  normalizeCaseNumber(s.caseNumber) === normalizeCaseNumber(parentCase.investigationNumber)
-                )))
+                isDetentionSession(s, parentCase, activeCases) &&
+                s.caseId === parentCase.id
               ) : [];
               for (const dup of nextDuplicates) {
                 await deleteFirestoreDoc('sessions', dup.id);
@@ -1854,7 +1930,7 @@ export default function App() {
                   : (cleanUpdated.requirements ? `مطلوب: ${cleanUpdated.requirements}` : (cleanUpdated.decision ? `تأجيل لـ: ${cleanUpdated.decision}` : 'جلسة دفاع ومتابعة')),
                 status: 'pending',
                 assignedLawyerId: cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId,
-                assignedLawyerName: cleanUpdated.assignedLawyerName || users.find(u => u.id === (cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId))?.fullName,
+                assignedLawyerName: cleanUpdated.assignedLawyerName || activeUsers.find(u => u.id === (cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId))?.fullName,
                 requirements: cleanUpdated.requirements,
                 notes: `جلسة مؤجلة من جلسة ${normUpdatedDate}. قرار الجلسة السابقة: ${cleanUpdated.decision || 'تأجيل'}`,
                 isDetentionRenewal: isDetention,
@@ -1924,13 +2000,14 @@ export default function App() {
         };
 
         await updateFirestoreDoc('cases', parentCase.id, updatedCase);
-        const updatedCasesList = cases.map(c => c.id === parentCase.id ? updatedCase : c);
+        const updatedCasesList = (casesRef.current.length > 0 ? casesRef.current : cases).map(c => c.id === parentCase.id ? updatedCase : c);
+        casesRef.current = updatedCasesList;
         setCases(updatedCasesList);
 
         // 5. For Detention & Expert, safely merge auto-generated sessions without creating duplicates (skipped when recording decision or referred to court)
         if (!hasDecisionText && (isDetention || isExpert) && !isReferralToCourt) {
           const currentCaseSessions = nextSessions.filter(s => s.caseId === updatedCase.id);
-          const newCaseAutoSessions = generateExpectedAutoSessionsForCase(updatedCase, users);
+          const newCaseAutoSessions = generateExpectedAutoSessionsForCase(updatedCase, activeUsers);
           
           for (const expected of newCaseAutoSessions) {
             const existing = findMatchingSession(currentCaseSessions, expected, updatedCase, updatedCasesList);
@@ -2181,97 +2258,207 @@ export default function App() {
 
   // If we have a direct install query param, render a premium direct installation overlay
   if (showDirectInstallOverlay) {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+    const isIOS = /iphone|ipad|ipod/.test(ua);
+    const isAndroid = /android/.test(ua);
+    const isInAppBrowser = /whatsapp|fbav|fban|instagram|telegram|micromessenger|line|snapchat|; wv\)/.test(ua);
+    const directInstallUrl = getDirectPhoneInstallUrl();
+    let chromeIntentUrl = directInstallUrl;
+    try {
+      const parsed = new URL(directInstallUrl);
+      chromeIntentUrl = `intent://${parsed.host}/?triggerInstall=true#Intent;scheme=https;package=com.android.chrome;end`;
+    } catch {}
+
+    const closeInstallOverlay = () => {
+      setShowDirectInstallOverlay(false);
+      try {
+        const newUrl = window.location.pathname + window.location.hash;
+        window.history.replaceState({}, document.title, newUrl);
+      } catch (e) {}
+    };
+
+    const handleCopyDirectUrl = async () => {
+      try {
+        await navigator.clipboard.writeText(directInstallUrl);
+        setDirectInstallLinkCopied(true);
+        setTimeout(() => setDirectInstallLinkCopied(false), 2500);
+      } catch {
+        const el = document.createElement('textarea');
+        el.value = directInstallUrl;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setDirectInstallLinkCopied(true);
+        setTimeout(() => setDirectInstallLinkCopied(false), 2500);
+      }
+    };
+
+    const activePrompt = deferredPrompt || (typeof window !== 'undefined' ? (window as any).__deferredInstallPrompt : null);
+
     return (
-      <div className="fixed inset-0 bg-[#0d121f] flex flex-col items-center justify-center p-6 z-[9999] text-center font-sans relative overflow-hidden" dir="rtl">
+      <div className="fixed inset-0 bg-[#0d121f] flex flex-col items-center justify-center p-4 sm:p-6 z-[9999] text-center font-sans relative overflow-y-auto" dir="rtl">
         {/* High-Resolution Office Background */}
-        <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden">
+        <div className="fixed inset-0 pointer-events-none select-none z-0 overflow-hidden">
           <img
             src={officeBgUrl}
             alt="مؤسسة رميح لأعمال المحاماة والاستشارات القانونية"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover object-center"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#080f1d]/72 via-[#0b1526]/60 to-[#070c17]/80" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#080f1d]/75 via-[#0b1526]/65 to-[#070c17]/85" />
         </div>
 
-        <div className="max-w-md w-full bg-[#121b2e] border-2 border-amber-500/30 rounded-[2.5rem] p-8 sm:p-10 shadow-2xl space-y-8 relative z-10 overflow-hidden">
-          {/* Inner dashed line for visual flair */}
-          <div className="absolute inset-2.5 rounded-[2rem] border border-dashed border-amber-500/15 pointer-events-none" />
+        <div className="max-w-md w-full bg-[#121b2e]/95 backdrop-blur-md border-2 border-amber-500/35 rounded-[2rem] p-6 sm:p-8 shadow-2xl space-y-6 relative z-10 overflow-hidden my-auto">
+          <div className="absolute inset-2.5 rounded-[1.5rem] border border-dashed border-amber-500/15 pointer-events-none" />
 
-          <div className="w-20 h-20 bg-amber-500/10 border-2 border-amber-500/30 rounded-3xl flex items-center justify-center text-amber-500 mx-auto shadow-lg shadow-amber-950/20 animate-bounce">
-            <Download className="w-10 h-10 text-amber-500" />
+          <div className="w-20 h-20 bg-[#0b1526] border-2 border-amber-500/40 rounded-3xl flex items-center justify-center mx-auto shadow-xl shadow-amber-950/30 overflow-hidden p-1.5">
+            <img src="/icon-192.png" alt="شعار مؤسسة رميح" className="w-full h-full object-contain rounded-2xl" referrerPolicy="no-referrer" />
           </div>
           
-          <div className="space-y-3 relative z-10">
-            <h3 className="text-xl font-black text-white tracking-tight">بوابة تثبيت التطبيق المباشر</h3>
+          <div className="space-y-2 relative z-10">
+            <h3 className="text-lg sm:text-xl font-black text-white tracking-tight">تثبيت تطبيق مؤسسة رميح للمحاماة</h3>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-semibold">
-              لقد تم فتح التطبيق في نافذة خارجية معتمدة بنجاح للبدء بالتثبيت وتفادي قيود الحظر المطبقة داخل النوافذ المعزولة (iFrames).
+              نظام إدارة القضايا والاستشارات القانونية — يعمل كتطبيق مستقل كامل على شاشة الهاتف.
             </p>
           </div>
 
           <div className="space-y-4 relative z-10">
-            {deferredPrompt ? (
+            {isInstalledApp ? (
+              <div className="space-y-4">
+                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex items-center justify-center gap-2 text-emerald-300 text-xs sm:text-sm font-black">
+                  <CheckCircle className="w-5 h-5 shrink-0" />
+                  <span>التطبيق مثبت ويعمل بالفعل</span>
+                </div>
+                <button
+                  onClick={closeInstallOverlay}
+                  className="w-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 font-black text-sm py-3.5 px-6 rounded-2xl transition-all shadow-xl shadow-amber-500/20 cursor-pointer"
+                >
+                  الدخول إلى بوابة المكتب
+                </button>
+              </div>
+            ) : activePrompt ? (
               <div className="space-y-3">
-                <p className="text-[11px] text-amber-300 font-bold bg-amber-500/5 py-1.5 px-3 rounded-lg border border-amber-500/15 inline-block">
-                  ✓ محرك التثبيت الفوري جاهز الآن للتشغيل بنقرة واحدة
+                <p className="text-[11px] text-amber-300 font-bold bg-amber-500/10 py-1.5 px-3 rounded-lg border border-amber-500/20 inline-block">
+                  ✓ محرك التثبيت الفوري جاهز للتشغيل بنقرة واحدة
                 </p>
                 <button
                   onClick={async () => {
                     try {
-                      await deferredPrompt.prompt();
-                      const { outcome } = await deferredPrompt.userChoice;
+                      await activePrompt.prompt();
+                      const { outcome } = await activePrompt.userChoice;
                       console.log(`User response to prompt: ${outcome}`);
                     } catch (err) {
                       console.error(err);
                     }
+                    (window as any).__deferredInstallPrompt = null;
                     setDeferredPrompt(null);
-                    setShowDirectInstallOverlay(false);
-                    try {
-                      const newUrl = window.location.pathname + window.location.hash;
-                      window.history.replaceState({}, document.title, newUrl);
-                    } catch (e) {}
+                    closeInstallOverlay();
                   }}
-                  className="w-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 font-black text-sm py-4 px-6 rounded-2xl transition-all duration-150 shadow-xl shadow-amber-500/20 hover:shadow-amber-500/35 hover:scale-[1.02] active:scale-95 cursor-pointer flex items-center justify-center gap-3 animate-pulse"
+                  className="w-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 font-black text-sm py-4 px-6 rounded-2xl transition-all duration-150 shadow-xl shadow-amber-500/25 hover:scale-[1.02] active:scale-95 cursor-pointer flex items-center justify-center gap-2.5"
                 >
                   <Download className="w-5 h-5 text-slate-950" />
-                  <span>تثبيت التطبيق الآن مباشرة على جهازك</span>
+                  <span>تثبيت التطبيق الآن على الهاتف بنقرة واحدة</span>
                 </button>
               </div>
+            ) : isInAppBrowser ? (
+              <div className="space-y-4">
+                <div className="bg-amber-500/10 border border-amber-500/25 rounded-2xl p-4 text-right space-y-2">
+                  <p className="text-xs font-black text-amber-400 flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 shrink-0" />
+                    تم فتح الرابط داخل متصفح تطبيق مراسلة (واتساب / تواصل)
+                  </p>
+                  <p className="text-[11px] text-slate-300 leading-relaxed font-medium">
+                    لتثبيت التطبيق على شاشة هاتفك، افتح الرابط في المتصفح الرئيسي (Chrome على أندرويد أو Safari على آيفون).
+                  </p>
+                </div>
+
+                {isAndroid && (
+                  <a
+                    href={chromeIntentUrl}
+                    className="w-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 font-black text-xs sm:text-sm py-3.5 px-5 rounded-2xl transition-all shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                    <span>فتح في متصفح Chrome للتثبيت المباشر</span>
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCopyDirectUrl}
+                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-bold text-xs py-3 px-4 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {directInstallLinkCopied ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-400" />
+                      <span className="text-emerald-300">تم نسخ رابط التثبيت بنجاح</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4 text-amber-400" />
+                      <span>نسخ رابط التثبيت لفتحه في المتصفح</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : isIOS ? (
+              <div className="bg-slate-900/85 border border-slate-800 p-4 rounded-2xl text-right space-y-3">
+                <p className="text-xs font-bold text-amber-400 flex items-center gap-1.5 justify-start">
+                  <Scale className="w-4 h-4 shrink-0" />
+                  خطوات التثبيت على هواتف آيفون و آيباد (Safari):
+                </p>
+                <ol className="text-[11px] text-slate-300 space-y-2 list-decimal pr-4 font-medium leading-relaxed">
+                  <li>تأكد من فتح الرابط في متصفح <strong>Safari</strong> الرسمي.</li>
+                  <li>اضغط على أيقونة <strong>المشاركة (Share ⎋)</strong> في أسفل المتصفح.</li>
+                  <li>اختر <strong>إضافة إلى الصفحة الرئيسية (Add to Home Screen ➕)</strong> ثم اضغط <strong>إضافة (Add)</strong>.</li>
+                </ol>
+              </div>
+            ) : !installWaitDone ? (
+              <div className="flex flex-col items-center justify-center space-y-3 py-4">
+                <div className="w-7 h-7 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                <p className="text-xs text-amber-300 font-bold leading-relaxed animate-pulse">
+                  جاري تجهيز محرك التثبيت الفوري...
+                </p>
+              </div>
             ) : (
-              <div className="space-y-5">
-                <div className="flex flex-col items-center justify-center space-y-2 py-2">
-                  <div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-                  <p className="text-[11px] text-amber-300 font-bold leading-relaxed animate-pulse">
-                    جاري الاتصال بـ Service Worker وتحميل محرك التثبيت الفوري...
-                  </p>
-                </div>
-                
-                {/* Safari instructions as a robust backup */}
-                <div className="bg-slate-900/80 border border-slate-800 p-4 rounded-2xl text-right space-y-3">
+              <div className="space-y-4">
+                <div className="bg-slate-900/85 border border-slate-800 p-4 rounded-2xl text-right space-y-3">
                   <p className="text-xs font-bold text-amber-400 flex items-center gap-1.5 justify-start">
-                    <Scale className="w-4 h-4" />
-                    تثبيت يدوي لأجهزة آبل (iOS / Safari / macOS):
+                    <Smartphone className="w-4 h-4 shrink-0" />
+                    خطوات التثبيت السريع عبر متصفح Chrome:
                   </p>
-                  <ul className="text-[11px] text-slate-300 space-y-2 list-disc pr-4 font-medium leading-relaxed">
-                    <li>اضغط على زر <strong>المشاركة (Share ⎋)</strong> في أسفل أو أعلى المتصفح.</li>
-                    <li>من قائمة الخيارات، اختر <strong>إضافة إلى الصفحة الرئيسية (Add to Home Screen ➕)</strong>.</li>
-                    <li>اضغط على <strong>إضافة (Add)</strong> لتثبيت التطبيق كبرنامج مستقل بالكامل.</li>
-                  </ul>
+                  <ol className="text-[11px] text-slate-300 space-y-2 list-decimal pr-4 font-medium leading-relaxed">
+                    <li>اضغط على قائمة النقاط الثلاث <strong>(⋮)</strong> في أعلى زاوية المتصفح.</li>
+                    <li>اختر <strong>تثبيت التطبيق (Install app)</strong> أو <strong>الإضافة إلى الشاشة الرئيسية</strong>.</li>
+                    <li>اضغط <strong>تثبيت (Install)</strong> ليظهر التطبيق على شاشة هاتفك فوراً.</li>
+                  </ol>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyDirectUrl}
+                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-bold text-xs py-3 px-4 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {directInstallLinkCopied ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-400" />
+                      <span className="text-emerald-300">تم نسخ رابط التثبيت بنجاح</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4 text-amber-400" />
+                      <span>نسخ رابط التثبيت المباشر</span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
 
             <button
-              onClick={() => {
-                setShowDirectInstallOverlay(false);
-                try {
-                  const newUrl = window.location.pathname + window.location.hash;
-                  window.history.replaceState({}, document.title, newUrl);
-                } catch (e) {}
-              }}
+              onClick={closeInstallOverlay}
               className="w-full text-xs text-slate-400 hover:text-white transition-colors cursor-pointer text-center py-2 underline"
             >
-              تخطي التثبيت مؤقتاً والدخول كمتصفح عادي
+              تخطي التثبيت والدخول إلى البوابة
             </button>
           </div>
         </div>
@@ -2318,15 +2505,7 @@ export default function App() {
           isInstalledApp={isInstalledApp}
           onInstallClick={() => {
             const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
-            if (isInIframe) {
-              const targetUrl = window.location.origin + window.location.pathname + '?triggerInstall=true' + window.location.hash;
-              const newWin = window.open(targetUrl, '_blank');
-              if (newWin) {
-                newWin.focus();
-              } else {
-                setShowInstallModal(true);
-              }
-            } else if (deferredPrompt) {
+            if (!isInIframe && deferredPrompt) {
               triggerInstall();
             } else {
               setShowInstallModal(true);
@@ -2615,6 +2794,24 @@ export default function App() {
               {(currentUser?.fullName || 'م').charAt(0)}
             </div>
           </div>
+
+          {!isInstalledApp && (
+            <button
+              onClick={() => {
+                const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+                if (!isInIframe && deferredPrompt) {
+                  triggerInstall();
+                } else {
+                  setShowInstallModal(true);
+                }
+              }}
+              className="bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/50 text-amber-300 hover:text-amber-200 font-black text-[10px] md:text-xs w-10 h-10 md:w-auto md:h-auto p-0 md:py-2 md:px-3.5 rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 duration-150 cursor-pointer shadow-lg shadow-amber-950/20 shrink-0"
+              title="تثبيت التطبيق على الهاتف أو نسخ رابط التثبيت"
+            >
+              <Download className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-400" />
+              <span className="hidden md:inline">تثبيت التطبيق</span>
+            </button>
+          )}
 
           {/* Premium Dedicated Logout Button on the absolute top-left */}
           <button

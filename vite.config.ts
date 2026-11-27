@@ -15,10 +15,11 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon-192.png', 'icon-512.png'],
+        includeAssets: ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png'],
         manifest: {
+          id: '/',
           name: 'مؤسسة رميح للمحاماة والاستشارات القانونية',
-          short_name: 'رميح للمحاماة',
+          short_name: 'مؤسسة رميح',
           description: 'نظام متكامل لإدارة القضايا والموكلين والشركات وأجندة الجلسات والماليات والأرشيف وسجل العمليات متوافق بالكامل مع سير العمل في المحاكم المصرية.',
           theme_color: '#1e293b',
           background_color: '#0f172a',
@@ -30,12 +31,14 @@ export default defineConfig(() => {
             {
               src: 'icon-192.png',
               sizes: '192x192',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
             },
             {
               src: 'icon-512.png',
               sizes: '512x512',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
             },
             {
               src: 'icon-192-maskable.png',

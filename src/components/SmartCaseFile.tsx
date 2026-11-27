@@ -24,7 +24,7 @@ import WhatsAppShareButton from './WhatsAppShareButton';
 import SearchableClientDropdown from './SearchableClientDropdown';
 import { isExpertSession, isDetentionSession } from './SessionCard';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
-import { deduplicateSessions, normalizeCaseNumber, normalizeHearingDate, getTodayDateString } from '../utils/hearingSync';
+import { deduplicateSessions, normalizeHearingDate, getTodayDateString } from '../utils/hearingSync';
 import { buildCaseShareText, copyTextToClipboard } from '../utils/caseShareUtils';
 import PartyRoleSelect, { capacityOptions, SearchableDropdown } from './PartyRoleSelect';
 
@@ -80,29 +80,23 @@ export default function SmartCaseFile({
     setLocalCase(caseData);
   }, [caseData]);
 
-  // Filter sessions related to this case (matching by caseId or caseNumber)
+  // Filter sessions strictly belonging to this case exclusively by caseId
   const caseSessions = useMemo(() => {
     const matched = sessions.filter(s => {
-      if (!s) return false;
-      if (s.caseId && localCase.id && s.caseId === localCase.id) return true;
-      if (s.caseNumber) {
-        const normSessionNum = normalizeCaseNumber(s.caseNumber);
-        if (localCase.caseNumberFirstInstance && normalizeCaseNumber(localCase.caseNumberFirstInstance) === normSessionNum) {
-          if (!s.caseYear || !localCase.caseYearFirstInstance || s.caseYear.trim() === localCase.caseYearFirstInstance.trim()) {
-            return true;
-          }
-        }
-        if (localCase.investigationNumber && normalizeCaseNumber(localCase.investigationNumber) === normSessionNum) {
-          return true;
-        }
-      }
-      return false;
+      if (!s || !localCase.id) return false;
+      return s.caseId === localCase.id;
     });
     return deduplicateSessions(matched, [localCase])
       .sort((a, b) => (normalizeHearingDate(a.date) || a.date || '').localeCompare(normalizeHearingDate(b.date) || b.date || ''));
   }, [sessions, localCase]);
 
-  // 1. Audit Log/Timeline Helper (Safely preserves latest case state to prevent overwriting notes/files)
+  const handleUpdateCaseSynced = async (updated: Case) => {
+    latestCaseRef.current = updated;
+    setLocalCase(updated);
+    await onUpdateCase(updated);
+  };
+
+  // 1. Audit Log/Timeline Helper (Safely preserves latest case state to prevent overwriting notes/files/sessions)
   const logAction = async (action: string, details: string, caseOverride?: Case) => {
     const logEntry = {
       username: currentUser.username || currentUser.fullName,
@@ -305,10 +299,7 @@ export default function SmartCaseFile({
                   users={users} 
                   currentUser={currentUser}
                   clients={clients}
-                  onUpdate={async (val) => {
-                    setLocalCase(val);
-                    await onUpdateCase(val);
-                  }}
+                  onUpdate={handleUpdateCaseSynced}
                   onNavigateTab={(t) => setActiveTab(t)}
                   logAction={logAction}
                   onOpenDetentionModal={() => {
@@ -320,14 +311,25 @@ export default function SmartCaseFile({
               {activeTab === 'sessions' && (
                 <SessionsTab 
                   localCase={localCase} 
-                  setLocalCase={setLocalCase}
+                  setLocalCase={(val) => {
+                    if (typeof val === 'function') {
+                      setLocalCase(prev => {
+                        const next = val(prev);
+                        latestCaseRef.current = next;
+                        return next;
+                      });
+                    } else {
+                      latestCaseRef.current = val;
+                      setLocalCase(val);
+                    }
+                  }}
                   caseSessions={caseSessions}
                   users={users}
                   currentUser={currentUser}
                   onAddSession={onAddSession}
                   onUpdateSession={onUpdateSession}
                   onDeleteSession={onDeleteSession}
-                  onUpdateCase={onUpdateCase}
+                  onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
                   onOpenDetentionModal={() => {
                     if (localCase.isInvestigationActive) setShowDetentionModal(true);
@@ -339,10 +341,7 @@ export default function SmartCaseFile({
                   localCase={localCase}
                   currentUser={currentUser}
                   users={users}
-                  onUpdateCase={async (val) => {
-                    setLocalCase(val);
-                    await onUpdateCase(val);
-                  }}
+                  onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
                 />
               )}
@@ -350,7 +349,7 @@ export default function SmartCaseFile({
                 <DocumentsTab 
                   localCase={localCase}
                   currentUser={currentUser}
-                  onUpdateCase={onUpdateCase}
+                  onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
                   onOpenAttachModal={() => setShowDocsModal(true)}
                 />
@@ -358,7 +357,7 @@ export default function SmartCaseFile({
               {activeTab === 'financials' && (
                 <FinancialsTab 
                   localCase={localCase}
-                  onUpdateCase={onUpdateCase}
+                  onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
                 />
               )}
@@ -391,10 +390,7 @@ export default function SmartCaseFile({
           isOpen={showDetentionModal && !!localCase.isInvestigationActive}
           onClose={() => setShowDetentionModal(false)}
           caseData={localCase}
-          onUpdateCase={async (updated) => {
-            await onUpdateCase(updated);
-            setLocalCase(updated);
-          }}
+          onUpdateCase={handleUpdateCaseSynced}
           currentUser={currentUser}
         />
       )}
@@ -2857,6 +2853,7 @@ function SessionsTab({
     if (!sessDate || !sessSubject) return;
 
     const eff = getEffectiveStageInfo(localCase);
+    const normDate = normalizeHearingDate(sessDate) || sessDate;
 
     const newSess: HearingSession = {
       id: `session-${Date.now()}`,
@@ -2868,29 +2865,32 @@ function SessionsTab({
       court: eff.court || localCase.court,
       circuit: eff.circuit || localCase.circuit,
       type: localCase.type,
-      date: sessDate,
+      date: normDate,
       time: sessTime,
       subject: sessSubject,
       status: 'pending',
+      sessionType: 'جلسة محكمة',
+      isDetentionRenewal: false,
       assignedLawyerId,
       assignedLawyerName: users.find(u => u.id === assignedLawyerId)?.fullName || ''
     };
 
     await onAddSession(newSess);
-    // Auto update nextHearingDate in Case object if missing, marked as no upcoming, or newer
+    let updatedCaseSnapshot = localCase;
     if (!localCase.nextHearingDate || localCase.noUpcomingHearing) {
-      await onUpdateCase({
+      updatedCaseSnapshot = {
         ...localCase,
-        nextHearingDate: sessDate,
+        nextHearingDate: normDate,
         nextHearingTime: sessTime,
         noUpcomingHearing: false
-      });
+      };
+      await onUpdateCase(updatedCaseSnapshot);
     }
 
     setShowAddForm(false);
     setSessDate('');
     setSessSubject('');
-    await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${sessDate}`);
+    await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${normDate}`, updatedCaseSnapshot);
   };
 
   const handleSaveDecision = async () => {
@@ -2994,30 +2994,46 @@ function SessionsTab({
         users={users}
         onAddSession={async (newSess, detentionMeta) => {
           await onAddSession(newSess);
-          const renId = detentionMeta?.renewalId || newSess.detentionRenewalId || `ren-${Date.now()}`;
+          const normNewDate = normalizeHearingDate(newSess.date) || newSess.date;
+          const todayStr = getTodayDateString();
+          const renId = detentionMeta?.renewalId || newSess.detentionRenewalId || `ren-${localCase.id}-${normNewDate}`;
           const existingRenewals = localCase.detentionRenewals || [];
-          const updatedRenewals = (detentionMeta?.isDetention && localCase.isInvestigationActive) ? [
-            ...existingRenewals.filter(r => r.id !== renId),
+          const isDetAndInv = !!(detentionMeta?.isDetention && localCase.isInvestigationActive);
+          const updatedRenewals = isDetAndInv ? [
+            ...existingRenewals.filter(r => r.id !== renId && normalizeHearingDate(r.date || r.renewalDate) !== normNewDate),
             {
               id: renId,
-              renewalDate: newSess.date,
-              date: newSess.date,
+              renewalDate: normNewDate,
+              date: normNewDate,
               nextRenewalDate: '',
-              authority: detentionMeta.authority || 'النيابة العامة',
-              durationDays: detentionMeta.duration || 15,
+              authority: detentionMeta?.authority || 'النيابة العامة',
+              durationDays: detentionMeta?.duration || 15,
               notes: newSess.subject || 'جلسة تجديد حبس مضافة من ملف القضية'
             }
           ] : existingRenewals;
 
-          await onUpdateCase({
+          const currentNext = normalizeHearingDate(localCase.nextHearingDate);
+          const shouldUpdateNext =
+            !currentNext ||
+            !!localCase.noUpcomingHearing ||
+            (normNewDate >= todayStr && (currentNext < todayStr || normNewDate < currentNext));
+
+          const nextCaseState: Case = {
             ...localCase,
             isInvestigationActive: localCase.isInvestigationActive,
-            nextHearingDate: newSess.date,
-            nextHearingTime: newSess.time,
-            detentionRenewals: (detentionMeta?.isDetention && localCase.isInvestigationActive) ? updatedRenewals : localCase.detentionRenewals
-          });
+            nextHearingDate: shouldUpdateNext ? normNewDate : localCase.nextHearingDate,
+            nextHearingTime: shouldUpdateNext ? newSess.time : localCase.nextHearingTime,
+            noUpcomingHearing: (normNewDate >= todayStr || !localCase.noUpcomingHearing) ? false : localCase.noUpcomingHearing,
+            detentionRenewals: isDetAndInv ? updatedRenewals : localCase.detentionRenewals
+          };
+
+          if (isDetAndInv || shouldUpdateNext || localCase.noUpcomingHearing) {
+            await onUpdateCase(nextCaseState);
+          } else {
+            setLocalCase?.(nextCaseState);
+          }
           setShowAddForm(false);
-          await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${newSess.date}`);
+          await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${normNewDate}`, nextCaseState);
         }}
       />
 

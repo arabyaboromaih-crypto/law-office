@@ -91,7 +91,7 @@ interface CasesPanelProps {
   onAddAuditLog?: (user: User, action: 'add' | 'edit' | 'delete' | 'archive', details: string) => void;
   onAddTask?: (task: LegalTask) => void;
   sessions?: HearingSession[];
-  onAddSession?: (session: HearingSession) => void;
+  onAddSession?: (session: HearingSession) => Promise<void> | void;
   onUpdateSession?: (session: HearingSession) => void;
   onDeleteSession?: (sessionId: string) => void;
   tasks?: LegalTask[];
@@ -164,7 +164,7 @@ export default function CasesPanel({
         setDocViewerTab('docs');
       }
     } else if (externalSearchQuery && cases.length > 0) {
-      const targetCase = cases.find(c => c.id === externalSearchQuery || c.caseNumberFirstInstance === externalSearchQuery);
+      const targetCase = cases.find(c => c.id === externalSearchQuery) || cases.find(c => c.caseNumberFirstInstance === externalSearchQuery);
       if (targetCase) {
         setShowDocViewer(targetCase);
         setDocViewerTab('docs');
@@ -1899,7 +1899,7 @@ export default function CasesPanel({
     }
   };
 
-  const handleAddSessionFromViewer = (c: Case) => {
+  const handleAddSessionFromViewer = async (c: Case) => {
     if (!onAddSession) return;
     if (!newSessDate) {
       alert('يرجى تحديد تاريخ الجلسة أولاً.');
@@ -1932,7 +1932,7 @@ export default function CasesPanel({
       notes: 'تمت إضافتها يدوياً من داخل ملف القضايا (رول القضايا)'
     };
 
-    onAddSession(newSession);
+    await onAddSession(newSession);
     
     // Reset form states
     setNewSessDate('');
@@ -5725,27 +5725,30 @@ export default function CasesPanel({
       </BaseModal>
 
       {/* Case Document Viewer Modal / Smart Case File Page */}
-      {showDocViewer && (
-        <SmartCaseFile
-          caseData={showDocViewer}
-          currentUser={currentUser}
-          users={users}
-          sessions={sessions}
-          clients={clients}
-          onUpdateCase={async (updated) => {
-            await onUpdateCase(updated);
-            setShowDocViewer(updated);
-          }}
-          onAddSession={onAddSession}
-          onUpdateSession={onUpdateSession}
-          onDeleteSession={onDeleteSession}
-          onClose={() => {
-            setShowDocViewer(null);
-            if (onClearSelectedCaseId) onClearSelectedCaseId();
-            if (onClearExternalSearch) onClearExternalSearch();
-          }}
-        />
-      )}
+      {showDocViewer && (() => {
+        const liveViewerCase = cases.find(c => c.id === showDocViewer.id) || showDocViewer;
+        return (
+          <SmartCaseFile
+            caseData={liveViewerCase}
+            currentUser={currentUser}
+            users={users}
+            sessions={sessions}
+            clients={clients}
+            onUpdateCase={async (updated) => {
+              await onUpdateCase(updated);
+              setShowDocViewer(updated);
+            }}
+            onAddSession={onAddSession}
+            onUpdateSession={onUpdateSession}
+            onDeleteSession={onDeleteSession}
+            onClose={() => {
+              setShowDocViewer(null);
+              if (onClearSelectedCaseId) onClearSelectedCaseId();
+              if (onClearExternalSearch) onClearExternalSearch();
+            }}
+          />
+        );
+      })()}
 
       {/* Structured Detention Renewals Modal */}
       {detentionModalCase && detentionModalCase.isInvestigationActive && (

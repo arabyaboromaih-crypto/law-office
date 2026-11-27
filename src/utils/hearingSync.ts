@@ -247,40 +247,56 @@ export function normalizeOpponentName(name?: string): string {
  * Checks if two opponent names match or one contains the other.
  */
 export function isOpponentMatch(opp1?: string, opp2?: string): boolean {
+  const placeholders = new Set(['غيرمحدد', 'غيرمحده', 'الخصم', 'لايوجد']);
   const n1 = normalizeOpponentName(opp1);
   const n2 = normalizeOpponentName(opp2);
-  if (!n1 || !n2) return true; // If one is unspecified, do not block match
+  if (!n1 || !n2 || placeholders.has(n1) || placeholders.has(n2)) return true; // If unspecified or placeholder, do not block match
   return n1 === n2 || n1.includes(n2) || n2.includes(n1);
 }
 
 /**
  * Checks if two sessions represent the exact same session based strictly on
- * (Case Number + Opponents + Session Date).
+ * (caseId + Session Date + Session Kind).
  */
 export function isSameSession(s1: Partial<HearingSession>, s2: Partial<HearingSession>, cases?: Case[]): boolean {
   if (!s1 || !s2) return false;
   if (s1.id && s2.id && s1.id === s2.id) return true;
 
-  // 1. Session Date matching
+  // 1. Strict caseId exclusivity: if either session has a caseId, they must match by caseId
+  if (s1.caseId && s2.caseId) {
+    if (s1.caseId !== s2.caseId) return false;
+  } else if (s1.caseId || s2.caseId) {
+    return false;
+  }
+
+  // 2. Session Date matching
   const date1 = normalizeHearingDate(s1.date);
   const date2 = normalizeHearingDate(s2.date);
   if (!date1 || !date2 || date1 !== date2) return false;
 
-  const c1 = cases?.find(c => c.id === s1.caseId);
-  const c2 = cases?.find(c => c.id === s2.caseId);
+  const c1 = s1.caseId ? cases?.find(c => c.id === s1.caseId) : undefined;
+  const c2 = s2.caseId ? cases?.find(c => c.id === s2.caseId) : undefined;
 
-  // 2. Case Number matching
-  const num1 = normalizeCaseNumber(s1.caseNumber || c1?.caseNumberFirstInstance || c1?.investigationNumber);
-  const num2 = normalizeCaseNumber(s2.caseNumber || c2?.caseNumberFirstInstance || c2?.investigationNumber);
-  const isCaseIdMatch = !!(s1.caseId && s2.caseId && s1.caseId === s2.caseId) || !!(c1 && c2 && c1.id === c2.id);
-  const isCaseNumMatch = !!(num1 && num2 && num1 === num2);
+  // 3. Fallback identity matching ONLY when neither session carries a caseId
+  if (!s1.caseId && !s2.caseId) {
+    const num1 = normalizeCaseNumber(s1.caseNumber);
+    const num2 = normalizeCaseNumber(s2.caseNumber);
+    const isCaseNumMatch = !!(num1 && num2 && num1 === num2);
+    if (!isCaseNumMatch) return false;
 
-  if (!isCaseIdMatch && !isCaseNumMatch) return false;
+    if (!isOpponentMatch(s1.opponentName, s2.opponentName)) return false;
+  }
 
-  // 3. Opponents matching
-  const opp1 = s1.opponentName || c1?.opponent?.name;
-  const opp2 = s2.opponentName || c2?.opponent?.name;
-  if (!isOpponentMatch(opp1, opp2)) return false;
+  // 4. Session kind matching (detention vs expert vs court)
+  const isDet1 = isDetentionSession(s1, c1, cases);
+  const isDet2 = isDetentionSession(s2, c2, cases);
+  if (isDet1 !== isDet2) return false;
+
+  const isCourt1 = s1.sessionType === 'جلسة محكمة' || s1.sessionType === 'جلسة عادية';
+  const isCourt2 = s2.sessionType === 'جلسة محكمة' || s2.sessionType === 'جلسة عادية';
+  const isExp1 = !isCourt1 && (s1.sessionType === 'جلسة خبراء' || s1.isExpertSession === true || (s1.id && s1.id.includes('expert')));
+  const isExp2 = !isCourt2 && (s2.sessionType === 'جلسة خبراء' || s2.isExpertSession === true || (s2.id && s2.id.includes('expert')));
+  if (isExp1 !== isExp2) return false;
 
   return true;
 }
@@ -298,11 +314,17 @@ export function findMatchingSession(
   cases?: Case[]
 ): HearingSession | undefined {
   if (!target) return undefined;
+
+  const pCase = parentCase || (target.caseId ? cases?.find(c => c.id === target.caseId) : undefined);
+  const targetCaseId = target.caseId || pCase?.id;
   
-  // 1. Direct ID match - ONLY if dates match
+  // 1. Direct ID match - ONLY if dates AND caseId match
   if (target.id) {
     const direct = existingSessions.find(s => s.id === target.id);
     if (direct) {
+      if (targetCaseId && direct.caseId && direct.caseId !== targetCaseId) {
+        return undefined; // Never cross-match across distinct caseIds!
+      }
       const targetDate = normalizeHearingDate(target.date);
       const directDate = normalizeHearingDate(direct.date);
       if (targetDate && directDate) {
@@ -316,8 +338,6 @@ export function findMatchingSession(
   const targetDate = normalizeHearingDate(target.date);
   if (!targetDate) return undefined;
 
-  const pCase = parentCase || cases?.find(c => c.id === target.caseId);
-  const targetCaseId = target.caseId || pCase?.id;
   const targetCaseNum = normalizeCaseNumber(target.caseNumber || pCase?.caseNumberFirstInstance || pCase?.investigationNumber);
   const targetCaseYear = target.caseYear || pCase?.caseYearFirstInstance || pCase?.investigationYear;
   const targetOpponent = target.opponentName || pCase?.opponent?.name;
@@ -326,18 +346,21 @@ export function findMatchingSession(
     // 1. Check Date (must match exactly)
     if (normalizeHearingDate(s.date) !== targetDate) return false;
 
-    // 2. Check Case Number (Case ID OR normalized Case Number + Year)
+    // 2. Strict Case Ownership (exclusively by caseId when targetCaseId is known)
+    if (targetCaseId) {
+      if (!s.caseId || s.caseId !== targetCaseId) return false;
+    } else {
+      if (s.caseId) return false;
+      const sCaseNum = normalizeCaseNumber(s.caseNumber);
+      const sCaseYear = s.caseYear;
+      const isSameNum = !!(targetCaseNum && sCaseNum && targetCaseNum === sCaseNum && (!targetCaseYear || !sCaseYear || targetCaseYear === sCaseYear));
+      if (!isSameNum) return false;
+      if (!isOpponentMatch(targetOpponent, s.opponentName)) return false;
+    }
+
     const sCase = (targetCaseId && s.caseId === targetCaseId)
       ? pCase
-      : cases?.find(c => c.id === s.caseId);
-
-    const sCaseNum = normalizeCaseNumber(s.caseNumber || sCase?.caseNumberFirstInstance || sCase?.investigationNumber);
-    const sCaseYear = s.caseYear || sCase?.caseYearFirstInstance || sCase?.investigationYear;
-
-    const isSameCase = 
-      (targetCaseId && s.caseId && s.caseId === targetCaseId) ||
-      (targetCaseNum && sCaseNum && targetCaseNum === sCaseNum && (!targetCaseYear || !sCaseYear || targetCaseYear === sCaseYear));
-    if (!isSameCase) return false;
+      : (s.caseId ? cases?.find(c => c.id === s.caseId) : undefined);
 
     // For detention renewal sessions:
     // Strictly enforce ONE detention session per case per date!
@@ -358,10 +381,6 @@ export function findMatchingSession(
     // In case of expert referral, the case can have a regular court session + an expert session at the same time!
     // They are independent and must NOT match each other!
     if (isTargetExp !== isSExp) return false;
-
-    // 3. Check Opponents (opponentName)
-    const sOpponent = s.opponentName || sCase?.opponent?.name;
-    if (!isOpponentMatch(targetOpponent, sOpponent)) return false;
 
     return true;
   });
@@ -448,11 +467,7 @@ export function deduplicateSessions(sessions: HearingSession[], cases?: Case[]):
     const normDate = normalizeHearingDate(s.date);
     if (!normDate) continue;
 
-    const parentCase = cases?.find(c => 
-      (s.caseId && c.id === s.caseId) || 
-      (s.caseNumber && normalizeCaseNumber(c.caseNumberFirstInstance) === normalizeCaseNumber(s.caseNumber) && (!s.caseYear || c.caseYearFirstInstance === s.caseYear)) ||
-      (s.caseNumber && normalizeCaseNumber(c.investigationNumber) === normalizeCaseNumber(s.caseNumber))
-    );
+    const parentCase = s.caseId ? cases?.find(c => c.id === s.caseId) : undefined;
 
     const normCaseNum = normalizeCaseNumber(s.caseNumber || parentCase?.caseNumberFirstInstance || parentCase?.investigationNumber || s.caseId);
     const caseYear = s.caseYear || parentCase?.caseYearFirstInstance || parentCase?.investigationYear || '';
@@ -463,11 +478,11 @@ export function deduplicateSessions(sessions: HearingSession[], cases?: Case[]):
     const sessionKind = isDet ? 'detention' : isExp ? 'expert' : 'court';
     const opponentKey = isDet ? 'detention' : normalizeOpponentName(s.opponentName || parentCase?.opponent?.name || '');
     
-    // For detention sessions: strictly enforce ONE session per case per date!
-    const effectiveCaseId = parentCase?.id || s.caseId || caseKey;
+    // Strictly scope deduplication by s.caseId (never fallback to caseNumber across distinct cases)
+    const effectiveCaseId = s.caseId || parentCase?.id || `orphan__${caseKey}__${opponentKey}`;
     const dedupeKey = isDet
       ? `detention__${effectiveCaseId}__${normDate}`
-      : `${caseKey}__${sessionKind}__${opponentKey}__${normDate}`;
+      : `${sessionKind}__${effectiveCaseId}__${normDate}`;
 
     const existing = map.get(dedupeKey);
     if (!existing) {
@@ -547,6 +562,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
         time: '10:00',
         subject: `جلسة خبراء أولى - ${c.expertReferral.expertOffice || 'مكتب الخبراء'} (الخبير: ${c.expertReferral.expertName || 'غير محدد'})`,
         status: 'pending',
+        sessionType: 'جلسة خبراء',
         decision: undefined,
         assignedLawyerId: c.assignedLawyerId || undefined,
         assignedLawyerName,
@@ -615,6 +631,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
               time: '10:00',
               subject: `جلسة خبرة ومباشرة قادمة (${expSess.sessionType || 'متابعة'}) - ${expSess.location || c.expertReferral?.expertOffice || 'مكتب الخبراء'}`,
               status: 'pending',
+              sessionType: 'جلسة خبراء',
               decision: undefined,
               assignedLawyerId: c.assignedLawyerId || undefined,
               assignedLawyerName,
@@ -782,6 +799,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
           time: '09:00',
           subject: `جلسة ${proc.actionType || 'تجديد حبس احتياطي'} - ${proc.authority || 'النيابة العامة'}`,
           status: proc.decision ? 'completed' : 'pending',
+          sessionType: isDetention ? 'جلسة تجديد حبس' : 'جلسة عادية',
           decision: proc.decision ? proc.decision.trim() : undefined,
           assignedLawyerId: c.assignedLawyerId || undefined,
           assignedLawyerName,
@@ -967,16 +985,10 @@ export function getClosestUpcomingSession(
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
-  // 1. Filter sessions for this case
+  // 1. Filter sessions strictly for this case by exclusive caseId
   const caseSessions = (sessions || []).filter(s => {
-    if (!s) return false;
-    if (s.caseId && c.id && s.caseId === c.id) return true;
-    if (s.caseNumber && c.caseNumberFirstInstance && s.caseNumber.trim() === c.caseNumberFirstInstance.trim()) {
-      if (!s.caseYear || !c.caseYearFirstInstance || s.caseYear.trim() === c.caseYearFirstInstance.trim()) {
-        return true;
-      }
-    }
-    return false;
+    if (!s || !c.id) return false;
+    return s.caseId === c.id;
   });
 
   // Helper to determine if a session is a genuine detention renewal session
@@ -1168,6 +1180,7 @@ export function isDetentionSession(s: Partial<HearingSession>, parentCase?: Case
   const isCourtType = s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية';
   const effectiveCase = parentCase || (allCases && s.caseId ? allCases.find(c => c.id === s.caseId) : null);
   if (isCourtType) {
+    if (s.isDetentionRenewal === false) return false;
     if (effectiveCase && effectiveCase.isInvestigationActive && !isCaseReferredToCourt(effectiveCase)) {
       return true;
     }
@@ -1212,9 +1225,8 @@ export async function cancelUpcomingDetentionSessionsForCase(
   const toKeep: HearingSession[] = [];
 
   for (const s of allSessions) {
-    // If not for this case, always keep
-    const isThisCase = (s.caseId && targetCase.id && s.caseId === targetCase.id) ||
-      (s.caseNumber && targetCase.caseNumberFirstInstance && s.caseNumber.trim() === targetCase.caseNumberFirstInstance.trim());
+    // If not for this case (exclusively by caseId), always keep
+    const isThisCase = !!(s.caseId && targetCase.id && s.caseId === targetCase.id);
     if (!isThisCase) {
       toKeep.push(s);
       continue;

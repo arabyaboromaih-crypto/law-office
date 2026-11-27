@@ -33,13 +33,13 @@ interface AgendaPanelProps {
   cases: Case[];
   users: User[];
   currentUser: User;
-  onAddSession: (s: HearingSession) => void;
+  onAddSession: (s: HearingSession) => Promise<void> | void;
   onUpdateSession: (s: HearingSession) => Promise<void> | void;
   onDeleteSession?: (sessionId: string) => void;
   onNavigateToTab?: (tabName: string) => void;
   onSearchCase?: (query: string) => void;
   onOpenCaseFile?: (caseId: string) => void;
-  onUpdateCase?: (c: Case) => void;
+  onUpdateCase?: (c: Case) => Promise<void> | void;
 }
 
 export default function AgendaPanel({ 
@@ -306,7 +306,7 @@ export default function AgendaPanel({
     }
   });
 
-  const handleAddSingleDiscoveredSession = (item: typeof discoveredSessions[0]) => {
+  const handleAddSingleDiscoveredSession = async (item: typeof discoveredSessions[0]) => {
     const eff = getEffectiveStageInfo(item.caseObj);
     const newSession: HearingSession = {
       id: `session-sync-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
@@ -326,7 +326,7 @@ export default function AgendaPanel({
       assignedLawyerName: users.find(u => u.id === item.caseObj.assignedLawyerId)?.fullName || undefined,
       notes: `تمت الإضافة والضم يدوياً للأجندة من واقع الملف المؤرخ: ${item.file?.name || ''}`
     };
-    onAddSession(newSession);
+    await onAddSession(newSession);
     alert(`تم ضم الجلسة المحددة المؤرخة في ${item.fileDate} لأجندة رصد الجلسات بنجاح!`);
   };
 
@@ -614,7 +614,9 @@ export default function AgendaPanel({
 
     try {
       setIsSubmittingOutcome(true);
-      const parentCase = cases.find(c => c.id === outcomeSession.caseId || (c.caseNumberFirstInstance === outcomeSession.caseNumber && (!outcomeSession.caseYear || c.caseYearFirstInstance === outcomeSession.caseYear)));
+      const parentCase = outcomeSession.caseId
+        ? cases.find(c => c.id === outcomeSession.caseId)
+        : cases.find(c => c.caseNumberFirstInstance === outcomeSession.caseNumber && (!outcomeSession.caseYear || c.caseYearFirstInstance === outcomeSession.caseYear));
       const isDet = isDetentionSession(outcomeSession, parentCase, cases);
       const isExp = isExpertSession(outcomeSession);
       const isRegular = !isDet && !isExp;
@@ -3242,7 +3244,7 @@ export default function AgendaPanel({
         cases={cases}
         users={users}
         onAddSession={async (newSess, detentionMeta) => {
-          onAddSession(newSess);
+          await onAddSession(newSess);
           if (detentionMeta?.isDetention && onUpdateCase) {
             const targetCase = cases.find(c => c.id === newSess.caseId);
             if (targetCase) {
@@ -3257,8 +3259,8 @@ export default function AgendaPanel({
                 updatedRenewals = [...existingRenewals];
                 updatedRenewals[matchedRenIdx] = {
                   ...updatedRenewals[matchedRenIdx],
-                  renewalDate: newSess.date,
-                  date: newSess.date,
+                  renewalDate: normNewDate,
+                  date: normNewDate,
                   authority: detentionMeta.authority || updatedRenewals[matchedRenIdx].authority || 'النيابة العامة',
                   durationDays: detentionMeta.duration || updatedRenewals[matchedRenIdx].durationDays || 15,
                   notes: newSess.subject || updatedRenewals[matchedRenIdx].notes || 'جلسة تجديد حبس'
@@ -3268,8 +3270,8 @@ export default function AgendaPanel({
                   ...existingRenewals,
                   {
                     id: renId,
-                    renewalDate: newSess.date,
-                    date: newSess.date,
+                    renewalDate: normNewDate,
+                    date: normNewDate,
                     nextRenewalDate: '',
                     authority: detentionMeta.authority || 'النيابة العامة',
                     durationDays: detentionMeta.duration || 15,
@@ -3277,10 +3279,11 @@ export default function AgendaPanel({
                   }
                 ];
               }
-              onUpdateCase({
+              await onUpdateCase({
                 ...targetCase,
                 isInvestigationActive: true,
-                nextHearingDate: newSess.date,
+                nextHearingDate: targetCase.nextHearingDate || normNewDate,
+                noUpcomingHearing: false,
                 detentionRenewals: updatedRenewals
               });
             }
@@ -3289,13 +3292,30 @@ export default function AgendaPanel({
             const targetCase = cases.find(c => c.id === newSess.caseId);
             if (targetCase && !targetCase.isReferredToExperts) {
               const existingExp = targetCase.expertReferral || { isReferred: true, sessions: [] };
-              onUpdateCase({
+              const normExpDate = normalizeHearingDate(newSess.date);
+              const existingExpSessions = existingExp.sessions || [];
+              const hasExpOnDate = existingExpSessions.some(es => normalizeHearingDate(es.date) === normExpDate);
+              await onUpdateCase({
                 ...targetCase,
                 isReferredToExperts: true,
+                noUpcomingHearing: false,
                 expertReferral: {
                   ...existingExp,
                   isReferred: true,
-                  expertOffice: newSess.court || 'مكتب خبراء وزارة العدل'
+                  expertOffice: newSess.court || 'مكتب خبراء وزارة العدل',
+                  sessions: hasExpOnDate ? existingExpSessions : [
+                    ...existingExpSessions,
+                    {
+                      id: newSess.expertSessionId || `exp-sess-${targetCase.id}-${normExpDate}`,
+                      date: normExpDate,
+                      time: newSess.time || '10:00',
+                      sessionType: 'جلسة خبراء',
+                      location: newSess.circuit || newSess.court || 'مكتب الخبراء',
+                      decisionOrAction: '',
+                      status: 'pending',
+                      notes: newSess.subject || 'جلسة خبراء مضافة من الأجندة'
+                    }
+                  ]
                 }
               });
             }
