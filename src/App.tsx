@@ -23,6 +23,7 @@ import InitializationScreen from './components/InitializationScreen';
 import Dashboard from './components/Dashboard';
 import CasesPanel from './components/CasesPanel';
 import AgendaPanel from './components/AgendaPanel';
+import SmartCaseFile from './components/SmartCaseFile';
 import ClientsPanel from './components/ClientsPanel';
 import FeesPanel from './components/FeesPanel';
 import UsersPanel from './components/UsersPanel';
@@ -375,6 +376,7 @@ export default function App() {
       });
     }
 
+    setAgendaPreviewCaseId(null);
     setActiveTab(tabId);
     try {
       window.location.hash = tabId;
@@ -383,6 +385,9 @@ export default function App() {
 
   const [casesSearchQuery, setCasesSearchQuery] = useState('');
   const [selectedCaseIdForDocViewer, setSelectedCaseIdForDocViewer] = useState<string | null>(null);
+  const [agendaPreviewCaseId, setAgendaPreviewCaseId] = useState<string | null>(null);
+  const mainWorkspaceRef = useRef<HTMLElement>(null);
+  const agendaScrollPosRef = useRef<{ mainTop: number; windowY: number }>({ mainTop: 0, windowY: 0 });
   const [returnToClient, setReturnToClient] = useState<{ id: string; name: string } | null>(null);
   const [selectedClientIdForReturn, setSelectedClientIdForReturn] = useState<string | null>(null);
 
@@ -391,6 +396,28 @@ export default function App() {
     setSelectedCaseIdForDocViewer(caseId);
     setCasesSearchQuery(caseId);
     setActiveTab('cases');
+  };
+
+  const handleOpenCaseFileFromAgenda = (caseId: string) => {
+    if (!caseId) return;
+    agendaScrollPosRef.current = {
+      mainTop: mainWorkspaceRef.current ? mainWorkspaceRef.current.scrollTop : 0,
+      windowY: typeof window !== 'undefined' ? window.scrollY : 0
+    };
+    setAgendaPreviewCaseId(caseId);
+  };
+
+  const handleCloseCaseFileFromAgenda = () => {
+    const saved = agendaScrollPosRef.current;
+    setAgendaPreviewCaseId(null);
+    if (typeof window !== 'undefined') {
+      requestAnimationFrame(() => {
+        if (mainWorkspaceRef.current) {
+          mainWorkspaceRef.current.scrollTop = saved.mainTop;
+        }
+        window.scrollTo({ top: saved.windowY, behavior: 'auto' });
+      });
+    }
   };
 
   // Numbering system state
@@ -3089,7 +3116,7 @@ export default function App() {
         </aside>
 
         {/* Dynamic Panel Workspace */}
-        <main className={`flex-1 p-2.5 sm:p-3 md:p-3.5 w-full overflow-x-hidden h-full overflow-y-auto ${activeTab === 'realestate' ? 're-dark-panel' : ''}`}>
+        <main ref={mainWorkspaceRef} className={`flex-1 p-2.5 sm:p-3 md:p-3.5 w-full overflow-x-hidden h-full overflow-y-auto ${activeTab === 'realestate' ? 're-dark-panel' : ''}`}>
           {activeTab === 'dashboard' && (
             <div key={`dashboard-${numberingSystem}`}>
               <Dashboard 
@@ -3158,9 +3185,27 @@ export default function App() {
                 onDeleteSession={handleDeleteSession}
                 onNavigateToTab={handleTabClick}
                 onSearchCase={setCasesSearchQuery}
-                onOpenCaseFile={handleOpenCaseFile}
+                onOpenCaseFile={handleOpenCaseFileFromAgenda}
                 onUpdateCase={handleUpdateCase}
               />
+              {agendaPreviewCaseId && (() => {
+                const previewCase = cases.find(c => c.id === agendaPreviewCaseId);
+                if (!previewCase) return null;
+                return (
+                  <SmartCaseFile
+                    caseData={previewCase}
+                    currentUser={currentUser}
+                    users={users}
+                    sessions={sessions}
+                    clients={clients}
+                    onUpdateCase={handleUpdateCase}
+                    onAddSession={handleAddSession}
+                    onUpdateSession={handleUpdateSession}
+                    onDeleteSession={handleDeleteSession}
+                    onClose={handleCloseCaseFileFromAgenda}
+                  />
+                );
+              })()}
             </div>
           )}
 
