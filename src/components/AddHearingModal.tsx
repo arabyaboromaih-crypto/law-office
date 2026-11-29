@@ -85,20 +85,19 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
 
   // Sync selected case when defaultCaseId changes or modal opens
   useEffect(() => {
+    const resolvedId = defaultCaseId || selectedCaseId || (activeCases[0]?.id || '');
     if (defaultCaseId) {
       setSelectedCaseId(defaultCaseId);
-      const targetCase = cases.find(c => c.id === defaultCaseId);
-      if (targetCase) {
-        if (!targetCase.isInvestigationActive && sessionType === 'جلسة تجديد حبس') {
-          // Keep selection unless not intended
-        }
-        const eff = getEffectiveStageInfo(targetCase);
-        if (eff.court) setCourt(eff.court);
-        if (eff.circuit) setCircuit(eff.circuit);
-      }
     } else if (activeCases.length > 0 && !selectedCaseId) {
       setSelectedCaseId(activeCases[0].id);
-      const eff = getEffectiveStageInfo(activeCases[0]);
+    }
+    const target = cases.find(c => c.id === resolvedId);
+    if (target) {
+      if (!target.isInvestigationActive && sessionType === 'جلسة تجديد حبس') {
+        setSessionType('جلسة محكمة');
+        setIsDetention(false);
+      }
+      const eff = getEffectiveStageInfo(target);
       if (eff.court) setCourt(eff.court);
       if (eff.circuit) setCircuit(eff.circuit);
     }
@@ -106,17 +105,25 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
 
   // Handle changing session type from dropdown or selection icon
   const handleSelectSessionType = (newType: 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء') => {
+    const currentCase = cases.find(c => c.id === selectedCaseId) || activeCases[0];
+    if (newType === 'جلسة تجديد حبس' && !currentCase?.isInvestigationActive) {
+      setSessionType('جلسة محكمة');
+      setIsDetention(false);
+      setIsExpert(false);
+      setIsTypeDropdownOpen(false);
+      return;
+    }
+
     setSessionType(newType);
     setIsTypeDropdownOpen(false);
 
     if (newType === 'جلسة محكمة' || newType === 'جلسة عادية') {
       setIsDetention(false);
       setIsExpert(false);
-      const targetCase = cases.find(c => c.id === selectedCaseId);
-      if (targetCase) {
-        const eff = getEffectiveStageInfo(targetCase);
-        setCourt(eff.court || targetCase.court || 'تحديد المحكمة يدوياً');
-        setCircuit(eff.circuit || targetCase.circuit || 'الدائرة المختصة');
+      if (currentCase) {
+        const eff = getEffectiveStageInfo(currentCase);
+        setCourt(eff.court || currentCase.court || 'تحديد المحكمة يدوياً');
+        setCircuit(eff.circuit || currentCase.circuit || 'الدائرة المختصة');
       }
     } else if (newType === 'جلسة تجديد حبس') {
       setIsDetention(true);
@@ -134,12 +141,18 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   // Update court/circuit when selected case changes
   const handleCaseChange = (caseId: string) => {
     setSelectedCaseId(caseId);
-    const targetCase = cases.find(c => c.id === caseId);
-    if (targetCase) {
-      if (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') {
-        const eff = getEffectiveStageInfo(targetCase);
-        setCourt(eff.court || targetCase.court || 'تحديد المحكمة يدوياً');
-        setCircuit(eff.circuit || targetCase.circuit || 'الدائرة المختصة');
+    const target = cases.find(c => c.id === caseId);
+    if (target) {
+      if (!target.isInvestigationActive && sessionType === 'جلسة تجديد حبس') {
+        setSessionType('جلسة محكمة');
+        setIsDetention(false);
+        const eff = getEffectiveStageInfo(target);
+        setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
+        setCircuit(eff.circuit || target.circuit || 'الدائرة المختصة');
+      } else if (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') {
+        const eff = getEffectiveStageInfo(target);
+        setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
+        setCircuit(eff.circuit || target.circuit || 'الدائرة المختصة');
       }
     }
   };
@@ -147,6 +160,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   if (!isOpen) return null;
 
   const targetCase = cases.find(c => c.id === selectedCaseId) || activeCases[0];
+  const isTargetInvestigationActive = !!targetCase?.isInvestigationActive;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,8 +170,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     try {
       const assignedUser = users.find(u => u.id === assignedLawyerId);
       
-      const isCourtSession = sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية';
-      const effectiveIsDetention = !isCourtSession && (sessionType === 'جلسة تجديد حبس' || isDetention);
+      const isCourtSession = sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية' || (!targetCase.isInvestigationActive && sessionType === 'جلسة تجديد حبس');
+      const effectiveIsDetention = !!targetCase.isInvestigationActive && !isCourtSession && (sessionType === 'جلسة تجديد حبس' || isDetention);
       const effectiveIsExpert = !isCourtSession && (sessionType === 'جلسة خبراء' || isExpert);
 
       // Determine final subject
@@ -361,7 +375,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
                 <div className="absolute left-0 right-0 top-full mt-2 bg-[#0B1728] border-2 border-amber-400/60 rounded-2xl shadow-[0_12px_40px_rgba(0,0,0,0.85)] z-40 p-2 space-y-1.5 animate-scaleUp">
                   <div className="px-3 py-1.5 text-[11px] font-black text-amber-300/80 border-b border-slate-700/60 flex items-center justify-between">
                     <span>اختر نوع الجلسة من القائمة:</span>
-                    <span className="text-[10px] text-slate-400 font-mono">3 أنواع</span>
+                    <span className="text-[10px] text-slate-400 font-mono">{isTargetInvestigationActive ? '3 أنواع' : 'نوعان'}</span>
                   </div>
 
                   {/* 1. جلسة محكمة */}
@@ -388,32 +402,34 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
                     )}
                   </button>
 
-                  {/* 2. جلسة تجديد حبس */}
-                  <button
-                    type="button"
-                    onClick={() => handleSelectSessionType('جلسة تجديد حبس')}
-                    className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-all cursor-pointer text-right ${
-                      sessionType === 'جلسة تجديد حبس'
-                        ? 'bg-rose-500/25 border-rose-400 text-rose-100 ring-1 ring-rose-400/40'
-                        : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800 text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
-                        <Lock className="w-4 h-4 text-rose-400" />
-                      </div>
-                      <div>
-                        <div className="text-xs sm:text-sm font-black text-white flex items-center gap-1.5">
-                          <span>جلسة تجديد حبس</span>
-                          <span className="text-[9px] bg-rose-500/40 text-rose-200 px-1.5 py-0.5 rounded font-bold">🔒 تجديد حبس احتياطي</span>
+                  {/* 2. جلسة تجديد حبس (تظهر فقط عند تفعيل مرحلة التحقيق) */}
+                  {isTargetInvestigationActive && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSessionType('جلسة تجديد حبس')}
+                      className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-all cursor-pointer text-right ${
+                        sessionType === 'جلسة تجديد حبس'
+                          ? 'bg-rose-500/25 border-rose-400 text-rose-100 ring-1 ring-rose-400/40'
+                          : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800 text-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
+                          <Lock className="w-4 h-4 text-rose-400" />
                         </div>
-                        <div className="text-[10px] text-slate-400 font-medium">نظر أمر مد أو استئناف الحبس الاحتياطي</div>
+                        <div>
+                          <div className="text-xs sm:text-sm font-black text-white flex items-center gap-1.5">
+                            <span>جلسة تجديد حبس</span>
+                            <span className="text-[9px] bg-rose-500/40 text-rose-200 px-1.5 py-0.5 rounded font-bold">🔒 تجديد حبس احتياطي</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-medium">نظر أمر مد أو استئناف الحبس الاحتياطي</div>
+                        </div>
                       </div>
-                    </div>
-                    {sessionType === 'جلسة تجديد حبس' && (
-                      <Check className="w-4 h-4 text-rose-400 shrink-0" />
-                    )}
-                  </button>
+                      {sessionType === 'جلسة تجديد حبس' && (
+                        <Check className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
+                    </button>
+                  )}
 
                   {/* 3. جلسة خبراء */}
                   <button
@@ -446,8 +462,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
               )}
             </div>
 
-            {/* تفاصيل جلسة تجديد الحبس الاحتياطي (تظهر عند اختيار جلسة تجديد حبس) */}
-            {sessionType === 'جلسة تجديد حبس' && (
+            {/* تفاصيل جلسة تجديد الحبس الاحتياطي (تظهر عند اختيار جلسة تجديد حبس فقط إذا كانت مرحلة التحقيق مفعّلة) */}
+            {isTargetInvestigationActive && sessionType === 'جلسة تجديد حبس' && (
               <div className="bg-[#0E1D33] border-2 border-rose-500/40 rounded-2xl p-4 space-y-3 shadow-md animate-fadeIn">
                 <div className="flex items-center gap-2 text-rose-300 font-black text-xs sm:text-sm">
                   <ShieldAlert className="w-4 h-4 text-rose-400" />

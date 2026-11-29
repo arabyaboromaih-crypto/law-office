@@ -1,5 +1,6 @@
 import { Case, Client, User, CaseSession } from '../types';
 import { getEffectiveStageInfo } from './stageUtils';
+import { isExplicitDetentionSessionRecord } from './hearingSync';
 
 export interface CaseReportOptions {
   generatedBy?: string;
@@ -106,6 +107,8 @@ export function buildLitigationTimeline(
   const todayStr = new Date().toISOString().split('T')[0];
   const seenSessions = new Set<string>();
   const uniqueSessions = caseSessions.filter(s => {
+    if (!s) return false;
+    if (!c.isInvestigationActive && isExplicitDetentionSessionRecord(s as any)) return false;
     const sKey = s.id || `${s.date}_${s.time || ''}_${s.subject || ''}_${s.decision || ''}`;
     if (seenSessions.has(sKey)) return false;
     seenSessions.add(sKey);
@@ -261,6 +264,7 @@ export function generateCaseReportHTML(
   const seenSessions = new Set<string>();
   const uniqueSessions = (caseSessions || []).filter(s => {
     if (!s) return false;
+    if (!c.isInvestigationActive && isExplicitDetentionSessionRecord(s as any)) return false;
     const sKey = s.id || `${s.date}_${s.time || ''}_${s.subject || ''}_${s.decision || ''}`;
     if (seenSessions.has(sKey)) return false;
     seenSessions.add(sKey);

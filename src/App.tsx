@@ -1135,7 +1135,7 @@ export default function App() {
     }
 
     try {
-      const isReferred = isCaseReferredToCourt(updated);
+      const isReferred = !!updated.isInvestigationActive && isCaseReferredToCourt(updated);
       let caseToSave = { ...updated };
       if (isReferred) {
         caseToSave.isReferredToCourt = true;
@@ -1358,7 +1358,7 @@ export default function App() {
             (session.caseNumber && normalizeCaseNumber(c.caseNumberFirstInstance) === normalizeCaseNumber(session.caseNumber) && (!session.caseYear || c.caseYearFirstInstance === session.caseYear)) ||
             (session.caseNumber && normalizeCaseNumber(c.investigationNumber) === normalizeCaseNumber(session.caseNumber))
           );
-      const isDet = isDetentionSession(session, parentCase, latestCases);
+      const isDet = !!parentCase?.isInvestigationActive && isDetentionSession(session, parentCase, latestCases);
 
       let existingSession = findMatchingSession(latestSessions, { ...session, date: normDate }, parentCase, latestCases);
       if (!existingSession && isDet && parentCase) {
@@ -1442,7 +1442,7 @@ export default function App() {
           }
           workingCase = {
             ...workingCase,
-            isInvestigationActive: true,
+            isInvestigationActive: parentCase.isInvestigationActive,
             detentionRenewals: updatedRenewals,
             nextHearingDate: workingCase.nextHearingDate || normDate
           };
@@ -1647,23 +1647,17 @@ export default function App() {
         }
 
         // Handle expert sessions vs detention renewals vs regular court sessions
-        const isCourt = cleanUpdated.sessionType === 'جلسة محكمة' || cleanUpdated.sessionType === 'جلسة عادية' || cleanUpdated.isExpertSession === false;
+        const isCourt = cleanUpdated.sessionType === 'جلسة محكمة' || cleanUpdated.sessionType === 'جلسة عادية' || cleanUpdated.isExpertSession === false || cleanUpdated.id.startsWith('session-court-');
         const isExpert = !isCourt && !!(
           cleanUpdated.sessionType === 'جلسة خبراء' ||
           cleanUpdated.isExpertSession || 
           cleanUpdated.id.includes('session-expert') ||
           (cleanUpdated.court && (cleanUpdated.court.includes('خبراء') || cleanUpdated.court.includes('خبير'))) ||
-          (cleanUpdated.subject && (cleanUpdated.subject.includes('خبرة') || cleanUpdated.subject.includes('خبير'))) ||
-          (!cleanUpdated.sessionType && (parentCase.isReferredToExperts || parentCase.expertReferral?.isReferred))
+          (cleanUpdated.subject && (cleanUpdated.subject.includes('خبرة') || cleanUpdated.subject.includes('خبير')))
         );
 
         let updatedRenewals = parentCase.detentionRenewals ? [...parentCase.detentionRenewals] : [];
-        const isDetention = !isExpert && !!(
-          cleanUpdated.isDetentionRenewal || 
-          cleanUpdated.id.includes('session-detention') || 
-          (cleanUpdated.subject && (cleanUpdated.subject.includes('تجديد') || cleanUpdated.subject.includes('حبس') || cleanUpdated.subject.includes('احتياطي'))) ||
-          (cleanUpdated.court && (cleanUpdated.court.includes('تجديد') || cleanUpdated.court.includes('مشورة')))
-        );
+        const isDetention = !isExpert && !!parentCase.isInvestigationActive && isDetentionSession(cleanUpdated, parentCase, activeCases);
 
         // Handle expert referral sync into parentCase.expertReferral
         let updatedExpertReferral = parentCase.expertReferral 
@@ -1731,7 +1725,7 @@ export default function App() {
           updatedExpertReferral.isReferred = true;
         }
 
-        const isReferralToCourt = (isDetention || parentCase.isInvestigationActive) && (
+        const isReferralToCourt = !!parentCase.isInvestigationActive && (
           cleanUpdated.isReferredToCourt === true ||
           (cleanUpdated.decision && (
             cleanUpdated.decision.includes('إحالة للمحكمة') ||
@@ -2013,7 +2007,7 @@ export default function App() {
           assignedLawyerId: cleanUpdated.assignedLawyerId || parentCase.assignedLawyerId,
           isReferredToExperts: isExpert ? true : parentCase.isReferredToExperts,
           expertReferral: isExpert ? updatedExpertReferral : parentCase.expertReferral,
-          isInvestigationActive: isDetention ? true : parentCase.isInvestigationActive,
+          isInvestigationActive: parentCase.isInvestigationActive,
           isReferredToCourt: isReferralToCourt ? true : parentCase.isReferredToCourt,
           investigationDefendantStatus: isReferralToCourt ? 'تمت الإحالة للمحاكمة' : parentCase.investigationDefendantStatus,
           detentionStartDate: (isDetention && cleanUpdated.detentionStartDate) ? cleanUpdated.detentionStartDate : parentCase.detentionStartDate,
@@ -2023,7 +2017,7 @@ export default function App() {
           nextHearingSubject: isReferralToCourt ? (normNextDate ? 'جلسة محاكمة أول درجة' : undefined) : parentCase.nextHearingSubject,
           status: dynamicStatus,
           files: updatedFiles,
-          detentionRenewals: isDetention ? updatedRenewals : parentCase.detentionRenewals
+          detentionRenewals: (isDetention && parentCase.isInvestigationActive) ? updatedRenewals : parentCase.detentionRenewals
         };
 
         await updateFirestoreDoc('cases', parentCase.id, updatedCase);

@@ -4,6 +4,7 @@
  */
 
 import { Case, Client, Company, HearingSession, User } from '../types';
+import { isExplicitDetentionSessionRecord } from './hearingSync';
 
 /**
  * Utility to convert numbers to Arabic-Indic digits (٠-٩)
@@ -563,12 +564,15 @@ export function generateAllCasesComprehensiveReportHTML(
       const themeClass = isEvenTheme ? 'theme-color-2' : 'theme-color-1';
       
       const seenSess = new Set<string>();
-      const caseSessions = sessions.filter((s) => s.caseId === c.id).filter((s) => {
-        const sKey = s.id || `${s.date}_${s.time || ''}_${s.subject || ''}`;
-        if (seenSess.has(sKey)) return false;
-        seenSess.add(sKey);
-        return true;
-      }).sort((a, b) => a.date.localeCompare(b.date));
+      const caseSessions = sessions
+        .filter((s) => s.caseId === c.id)
+        .filter((s) => c.isInvestigationActive || !isExplicitDetentionSessionRecord(s))
+        .filter((s) => {
+          const sKey = s.id || `${s.date}_${s.time || ''}_${s.subject || ''}`;
+          if (seenSess.has(sKey)) return false;
+          seenSess.add(sKey);
+          return true;
+        }).sort((a, b) => a.date.localeCompare(b.date));
 
       const assignedLawyer = users.find((u) => u.id === c.assignedLawyerId)?.fullName || 'غير مخصص';
 
@@ -642,12 +646,14 @@ export function generateAllCasesComprehensiveReportHTML(
               <td colspan="3">${cassCourt}</td>
             </tr>
             ` : ''}
-            ${c.enforcementNumber || c.prosecutorName ? `
+            ${c.enforcementNumber || (c.isInvestigationActive && c.prosecutorName) ? `
             <tr>
               <th>رقم الحصر / المحضر</th>
-              <td>${c.enforcementNumber ? toArabicNum(c.enforcementNumber) : '-'}</td>
+              <td ${!(c.isInvestigationActive && c.prosecutorName) ? 'colspan="5"' : ''}>${c.enforcementNumber ? toArabicNum(c.enforcementNumber) : '-'}</td>
+              ${c.isInvestigationActive && c.prosecutorName ? `
               <th>عضو / نيابة</th>
-              <td colspan="3">${c.prosecutorName || '-'}</td>
+              <td colspan="3">${c.prosecutorName}</td>
+              ` : ''}
             </tr>
             ` : ''}
           </table>

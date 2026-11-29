@@ -1,4 +1,5 @@
 import { Case, HearingSession } from '../types';
+import { isExplicitDetentionSessionRecord } from './hearingSync';
 
 /**
  * دالة مساعدة لنسخ النصوص إلى الحافظة بتوافقية تامة مع مختلف الأجهزة (هواتف وكمبيوتر ومتصفحات وبيئات iFrame)
@@ -53,7 +54,7 @@ export function buildCaseShareText(localCase: Case, caseSessions: HearingSession
     caseNum = localCase.cassationYear
       ? `${localCase.cassationNumber} لسنة ${localCase.cassationYear}`
       : localCase.cassationNumber;
-  } else if (localCase.investigationNumber) {
+  } else if (localCase.isInvestigationActive && localCase.investigationNumber) {
     caseNum = localCase.investigationYear
       ? `${localCase.investigationNumber} لسنة ${localCase.investigationYear}`
       : localCase.investigationNumber;
@@ -154,11 +155,12 @@ export function buildCaseShareText(localCase: Case, caseSessions: HearingSession
   }
 
   const validSessions: SessionItemForShare[] = (caseSessions || [])
+    .filter(s => localCase.isInvestigationActive || !isExplicitDetentionSessionRecord(s))
     .map(s => {
       let sType = '';
       if ((s as any).sessionType && typeof (s as any).sessionType === 'string') {
-        sType = (s as any).sessionType;
-      } else if (s.isDetentionRenewal) {
+        sType = (!localCase.isInvestigationActive && (s as any).sessionType === 'جلسة تجديد حبس') ? 'جلسة محكمة' : (s as any).sessionType;
+      } else if (localCase.isInvestigationActive && s.isDetentionRenewal) {
         sType = 'تجديد حبس احتياطي';
       } else if (s.isExpertSession) {
         sType = 'جلسة خبراء';
@@ -173,7 +175,7 @@ export function buildCaseShareText(localCase: Case, caseSessions: HearingSession
     })
     .filter(s => s && (s.date || s.decision || s.whatHappened || s.decisionOrAction));
 
-  if (localCase.detentionRenewals && localCase.detentionRenewals.length > 0) {
+  if (localCase.isInvestigationActive && localCase.detentionRenewals && localCase.detentionRenewals.length > 0) {
     for (const ren of localCase.detentionRenewals) {
       const renDate = ren.renewalDate || ren.date;
       if (renDate && !validSessions.some(s => s.date === renDate)) {

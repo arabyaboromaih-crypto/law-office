@@ -18,7 +18,9 @@ import {
   generateExpectedAutoSessionsForCase, 
   isCaseReferredToCourt,
   addDaysToDateString,
-  getTodayDateString
+  getTodayDateString,
+  resolveSessionActualType,
+  isExplicitDetentionSessionRecord
 } from '../utils/hearingSync';
 import { toAr } from '../utils/arabicNumbers';
 import { CourtSelect } from '../utils/courts';
@@ -341,6 +343,9 @@ export default function AgendaPanel({
     if (parentCase && parentCase.isArchived) {
       return false;
     }
+    if (parentCase && !parentCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) {
+      return false;
+    }
 
     const eff = getEffectiveStageInfo(parentCase, s);
 
@@ -356,7 +361,7 @@ export default function AgendaPanel({
       (parentCase?.caseNumberFirstInstance && parentCase.caseNumberFirstInstance.toLowerCase().includes(q)) ||
       (parentCase?.caseNumberSecondInstance && parentCase.caseNumberSecondInstance.toLowerCase().includes(q)) ||
       (parentCase?.cassationNumber && parentCase.cassationNumber.toLowerCase().includes(q)) ||
-      (parentCase?.investigationNumber && parentCase.investigationNumber.toLowerCase().includes(q)) ||
+      (parentCase?.isInvestigationActive && parentCase?.investigationNumber && parentCase.investigationNumber.toLowerCase().includes(q)) ||
       (s.court && s.court.toLowerCase().includes(q)) ||
       (s.subject && s.subject.toLowerCase().includes(q)) ||
       (s.assignedLawyerName && s.assignedLawyerName.toLowerCase().includes(q)) ||
@@ -398,14 +403,16 @@ export default function AgendaPanel({
   // KPI Statistics Counters
   const totalSessionsCount = sessions.filter(s => {
     const parentCase = cases.find(c => c.id === s.caseId);
+    if (parentCase && !parentCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) return false;
     return !parentCase?.isArchived && !parentCase?.status?.includes('منتهية');
   }).length;
   const detentionSessionsCount = sessions.filter(s => {
     const parentCase = cases.find(c => c.id === s.caseId);
-    return !parentCase?.isArchived && isDetentionSession(s, parentCase, cases);
+    return !parentCase?.isArchived && !!parentCase?.isInvestigationActive && isDetentionSession(s, parentCase, cases);
   }).length;
   const expertSessionsCount = sessions.filter(s => {
     const parentCase = cases.find(c => c.id === s.caseId);
+    if (parentCase && !parentCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) return false;
     return !parentCase?.isArchived && isExpertSession(s);
   }).length;
 
@@ -419,6 +426,9 @@ export default function AgendaPanel({
   const unrecordedSessions = sessions.filter(s => {
     const parentCase = cases.find(c => c.id === s.caseId);
     if (parentCase && parentCase.isArchived) {
+      return false;
+    }
+    if (parentCase && !parentCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) {
       return false;
     }
     const isDet = isDetentionSession(s, parentCase, cases);
@@ -674,9 +684,10 @@ export default function AgendaPanel({
   // Edit Session Handlers - Opens the dedicated Manual Session Edit Modal with all data prefilled
   const handleOpenEditSession = (s: HearingSession) => {
     const parentCase = cases.find(c => c.id === s.caseId);
-    const isDet = isDetentionSession(s, parentCase);
+    const resolvedType = resolveSessionActualType(s, parentCase);
+    const isDet = resolvedType.kind === 'detention' || isDetentionSession(s, parentCase);
 
-    const isExp = isExpertSession(s) || (!s.sessionType && (!!parentCase?.isReferredToExperts || !!parentCase?.expertReferral?.isReferred));
+    const isExp = !isDet && resolvedType.kind === 'expert';
     const isRegular = !isDet && !isExp;
 
     // If session decision was already recorded, edit decision using the Decision Modal directly
@@ -729,8 +740,9 @@ export default function AgendaPanel({
 
     const assignedUser = users.find(u => u.id === editSessionLawyer);
     const parentCase = cases.find(c => c.id === editingSession.caseId);
-    const isDet = isDetentionSession(editingSession, parentCase);
-    const isExp = isExpertSession(editingSession) || (!editingSession.sessionType && (!!parentCase?.isReferredToExperts || !!parentCase?.expertReferral?.isReferred));
+    const resolvedType = resolveSessionActualType(editingSession, parentCase);
+    const isDet = resolvedType.kind === 'detention' || isDetentionSession(editingSession, parentCase);
+    const isExp = !isDet && resolvedType.kind === 'expert';
 
     const trimmedDecision = editSessionDecision ? editSessionDecision.trim() : '';
     const hasDecision = trimmedDecision !== '';
@@ -1264,19 +1276,20 @@ export default function AgendaPanel({
                   // Strip color class (Two alternating colors only)
                   const stripColorClass = (idx % 2 === 0) ? 'strip-color-1' : 'strip-color-2';
 
-                  // Determine precise session type and badge
-                  const isExp = isExpertSession(s);
-                  const isDet = isDetentionSession(s, c, cases);
-                  const isCas = (s.court && s.court.includes('نقض')) || (c && c.degree === 'نقض' && !isExp);
-                  const isApp = (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف'))) || (c && c.degree === 'استئناف' && !isExp);
+                  // Determine precise session type and badge from database record
+                  const actualType = resolveSessionActualType(s, c);
+                  const isDet = actualType.kind === 'detention' || isDetentionSession(s, c, cases);
+                  const isExp = !isDet && actualType.kind === 'expert';
+                  const isCas = (s.court && s.court.includes('نقض')) || (c && c.degree === 'نقض' && !isExp && !isDet);
+                  const isApp = (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف'))) || (c && c.degree === 'استئناف' && !isExp && !isDet);
 
-                  let sessionTypeBadge = `<span class="type-badge">⚖️ جلسة محكمة أول درجة</span>`;
-                  if (s.sessionType === 'جلسة خبراء' || isExp) {
-                    sessionTypeBadge = `<span class="type-badge expert">🔍 جلسة خبراء ومباشرة</span>`;
-                  } else if (s.sessionType === 'جلسة تجديد حبس' || isDet) {
-                    sessionTypeBadge = `<span class="type-badge detention">🔒 تجديد حبس احتياطي</span>`;
-                  } else if (s.sessionType === 'جلسة عادية') {
-                    sessionTypeBadge = `<span class="type-badge">⚖️ جلسة عادية</span>`;
+                  let sessionTypeBadge = `<span class="type-badge">⚖️ ${actualType.label}</span>`;
+                  if (isExp) {
+                    sessionTypeBadge = `<span class="type-badge expert">🔍 ${actualType.label}</span>`;
+                  } else if (isDet) {
+                    sessionTypeBadge = `<span class="type-badge detention">🔒 ${actualType.label}</span>`;
+                  } else if (s.sessionType) {
+                    sessionTypeBadge = `<span class="type-badge">⚖️ ${actualType.label}</span>`;
                   } else if (isCas) {
                     sessionTypeBadge = `<span class="type-badge cassation">🏛️ جلسة طعن بالنقض</span>`;
                   } else if (isApp) {
@@ -1303,8 +1316,8 @@ export default function AgendaPanel({
                   const cassationCourt = c?.courtCassation || (s.court?.includes('نقض') ? s.court : 'محكمة النقض');
                   const cassationCircuit = c?.circuitCassation || (s.court?.includes('نقض') ? s.circuit : '');
 
-                  // 4. Investigation Details (if exists)
-                  const hasInvestigation = !!(c?.investigationNumber || c?.isInvestigationActive || isDet);
+                  // 4. Investigation Details (حصرياً عند تفعيل مرحلة التحقيق)
+                  const hasInvestigation = !!c?.isInvestigationActive;
                   const invNum = c?.investigationNumber || '';
                   const invYear = c?.investigationYear || '';
                   const invAuth = s.detentionAuthority || c?.investigationAuthority || '';
@@ -2307,9 +2320,8 @@ export default function AgendaPanel({
                         onNavigateToTab={onNavigateToTab}
                         onOpenCaseFile={onOpenCaseFile}
                         onOpenDetentionModal={(c, initDate) => {
-                          const effCase = c?.isInvestigationActive ? c : (c ? { ...c, isInvestigationActive: true } : null);
-                          if (effCase) {
-                            setDetentionModalCase(effCase);
+                          if (c?.isInvestigationActive) {
+                            setDetentionModalCase(c);
                             setDetentionModalInitialDate(initDate);
                           }
                         }}
@@ -2355,6 +2367,7 @@ export default function AgendaPanel({
                           {daySessions.map((s) => {
                             const parentCase = cases.find(c => c.id === s.caseId);
                             const eff = getEffectiveStageInfo(parentCase, s);
+                            const actualType = resolveSessionActualType(s, parentCase);
                             return (
                             <div 
                               key={s.id} 
@@ -2374,7 +2387,7 @@ export default function AgendaPanel({
                                 🕒 {s.time} - قضية {eff.caseNumber || s.caseNumber}
                               </span>
                               <span className="text-slate-600 font-bold block truncate">{s.clientName}</span>
-                              <span className="text-slate-500 block truncate text-[9px]">{eff.court} ({eff.badgeText})</span>
+                              <span className="text-slate-500 block truncate text-[9px]">{eff.court} ({actualType.label})</span>
                             </div>
                             );
                           })}
@@ -2685,9 +2698,8 @@ export default function AgendaPanel({
                     onNavigateToTab={onNavigateToTab}
                     onOpenCaseFile={onOpenCaseFile}
                     onOpenDetentionModal={(c, initDate) => {
-                      const effCase = c?.isInvestigationActive ? c : (c ? { ...c, isInvestigationActive: true } : null);
-                      if (effCase) {
-                        setDetentionModalCase(effCase);
+                      if (c?.isInvestigationActive) {
+                        setDetentionModalCase(c);
                         setDetentionModalInitialDate(initDate);
                       }
                     }}
@@ -3247,7 +3259,7 @@ export default function AgendaPanel({
           await onAddSession(newSess);
           if (detentionMeta?.isDetention && onUpdateCase) {
             const targetCase = cases.find(c => c.id === newSess.caseId);
-            if (targetCase) {
+            if (targetCase && targetCase.isInvestigationActive) {
               const normNewDate = normalizeHearingDate(newSess.date);
               const renId = detentionMeta.renewalId || newSess.detentionRenewalId || `ren-${targetCase.id}-${normNewDate}`;
               const existingRenewals = targetCase.detentionRenewals || [];
@@ -3281,7 +3293,7 @@ export default function AgendaPanel({
               }
               await onUpdateCase({
                 ...targetCase,
-                isInvestigationActive: true,
+                isInvestigationActive: targetCase.isInvestigationActive,
                 nextHearingDate: targetCase.nextHearingDate || normNewDate,
                 noUpcomingHearing: false,
                 detentionRenewals: updatedRenewals

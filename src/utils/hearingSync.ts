@@ -176,34 +176,133 @@ export function getDetentionSessionId(caseId: string, date: string): string {
   return `session-detention-${caseId}-${norm}`;
 }
 
+export interface SessionActualTypeResult {
+  kind: 'detention' | 'expert' | 'court';
+  label: string;
+}
+
+export function isExplicitDetentionSessionRecord(s?: Partial<HearingSession> | null): boolean {
+  if (!s) return false;
+  if (s.sessionType === 'جلسة تجديد حبس') return true;
+  if (s.isDetentionRenewal === true) return true;
+  if (s.id && (s.id.startsWith('session-detention-') || s.id.includes('session-detention'))) return true;
+  return false;
+}
+
+/**
+ * Resolves the exact session type strictly from the stored HearingSession database record,
+ * without overriding an explicit court session with case referral/investigation flags or guessing.
+ * Detention classification is only allowed if parentCase is absent OR parentCase.isInvestigationActive is true.
+ */
+export function resolveSessionActualType(
+  s?: Partial<HearingSession> | null,
+  parentCase?: Case | null
+): SessionActualTypeResult {
+  if (!s) {
+    return { kind: 'court', label: 'جلسة محكمة' };
+  }
+
+  const invActive = parentCase ? !!parentCase.isInvestigationActive : true;
+  const rawType = (s.sessionType || '').trim();
+
+  if (rawType === 'جلسة تجديد حبس') {
+    if (!invActive) {
+      return { kind: 'court', label: 'جلسة محكمة' };
+    }
+    return { kind: 'detention', label: 'جلسة تجديد حبس' };
+  }
+
+  if (rawType === 'جلسة خبراء') {
+    return { kind: 'expert', label: 'جلسة خبراء' };
+  }
+
+  if (rawType === 'جلسة محكمة') {
+    if (invActive && s.isDetentionRenewal === true) {
+      return { kind: 'detention', label: 'جلسة تجديد حبس' };
+    }
+    return { kind: 'court', label: 'جلسة محكمة' };
+  }
+
+  if (rawType === 'جلسة عادية') {
+    if (invActive && s.isDetentionRenewal === true) {
+      return { kind: 'detention', label: 'جلسة تجديد حبس' };
+    }
+    const isExplicitCourtId = !!(s.id && (s.id.startsWith('session-court-') || s.id.startsWith('session-court-manual-')));
+    if (s.isDetentionRenewal === false || isExplicitCourtId) {
+      return { kind: 'court', label: 'جلسة عادية' };
+    }
+    if (parentCase?.isInvestigationActive && !isCaseReferredToCourt(parentCase)) {
+      return { kind: 'detention', label: 'جلسة تجديد حبس' };
+    }
+    return { kind: 'court', label: 'جلسة عادية' };
+  }
+
+  if (rawType) {
+    const kind: SessionActualTypeResult['kind'] = s.isExpertSession === true
+      ? 'expert'
+      : (invActive && s.isDetentionRenewal === true)
+        ? 'detention'
+        : 'court';
+    return { kind, label: rawType };
+  }
+
+  // Fallback for legacy database records missing sessionType
+  if (invActive && s.isDetentionRenewal === true) {
+    return { kind: 'detention', label: 'جلسة تجديد حبس' };
+  }
+  if (s.isExpertSession === true) {
+    return { kind: 'expert', label: 'جلسة خبراء' };
+  }
+
+  if (s.id) {
+    if (invActive && (s.id.startsWith('session-detention') || s.id.includes('session-detention'))) {
+      return { kind: 'detention', label: 'جلسة تجديد حبس' };
+    }
+    if (s.id.includes('session-expert')) {
+      return { kind: 'expert', label: 'جلسة خبراء' };
+    }
+    if (s.id.startsWith('session-court-') || s.id.startsWith('session-court-manual-')) {
+      return { kind: 'court', label: 'جلسة محكمة' };
+    }
+  }
+
+  if (invActive && s.isDetentionRenewal !== false && (s.detentionRenewalId || s.detentionRenewalNumber || s.detentionAuthority || s.detentionDurationDays)) {
+    return { kind: 'detention', label: 'جلسة تجديد حبس' };
+  }
+
+  if (
+    s.isExpertSession !== false &&
+    (
+      (s.court && (s.court.includes('خبراء') || s.court.includes('خبير'))) ||
+      (s.subject && (s.subject.includes('خبراء') || s.subject.includes('خبير') || s.subject.includes('خبرة')))
+    )
+  ) {
+    return { kind: 'expert', label: 'جلسة خبراء' };
+  }
+
+  if (
+    invActive &&
+    s.isDetentionRenewal !== false &&
+    (
+      (s.court && (s.court.includes('تجديد') || s.court.includes('مشورة'))) ||
+      (s.subject && (s.subject.includes('تجديد') || s.subject.includes('حبس') || s.subject.includes('احتياطي')))
+    )
+  ) {
+    return { kind: 'detention', label: 'جلسة تجديد حبس' };
+  }
+
+  return { kind: 'court', label: 'جلسة محكمة' };
+}
+
 /**
  * Categorizes a session into 'expert', 'detention', or court/regular case type.
  */
 export function getSessionCategory(s: Partial<HearingSession>, parentCase?: Case | null): string {
   if (!s) return parentCase?.type || 'court';
 
-  const isCourtSession = s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية' || s.isExpertSession === false;
-  if (isCourtSession) return (s.type || parentCase?.type || 'court').trim();
-
-  const isExp = !!(
-    s.sessionType === 'جلسة خبراء' ||
-    s.isExpertSession ||
-    (s.id && s.id.includes('expert')) ||
-    (s.court && (s.court.includes('خبراء') || s.court.includes('خبير'))) ||
-    (s.subject && (s.subject.includes('خبراء') || s.subject.includes('خبير') || s.subject.includes('خبرة'))) ||
-    (!s.sessionType && (parentCase?.isReferredToExperts || parentCase?.expertReferral?.isReferred))
-  );
-  if (isExp) return 'expert';
-
-  const isDet = !!(
-    s.sessionType === 'جلسة تجديد حبس' ||
-    s.isDetentionRenewal ||
-    (s.id && s.id.includes('detention')) ||
-    (s.court && (s.court.includes('تجديد') || s.court.includes('مشورة'))) ||
-    (s.subject && (s.subject.includes('تجديد') || s.subject.includes('حبس') || s.subject.includes('احتياطي'))) ||
-    (!s.sessionType && parentCase?.isInvestigationActive && !isCaseReferredToCourt(parentCase))
-  );
-  if (isDet) return 'detention';
+  const resolved = resolveSessionActualType(s, parentCase);
+  if (resolved.kind === 'expert') return 'expert';
+  if (resolved.kind === 'detention') return 'detention';
 
   return (s.type || parentCase?.type || 'court').trim();
 }
@@ -448,7 +547,11 @@ export function mergeSessionData(existing: HearingSession, incoming: Partial<Hea
     detentionRenewalId: incoming.detentionRenewalId || existing.detentionRenewalId,
     isExpertSession: incoming.isExpertSession ?? existing.isExpertSession,
     expertSessionId: incoming.expertSessionId || existing.expertSessionId,
-    sessionType: (incoming.sessionType === 'جلسة تجديد حبس' || existing.sessionType === 'جلسة تجديد حبس') ? 'جلسة تجديد حبس' : (incoming.sessionType || existing.sessionType),
+    sessionType: (existing.sessionType === 'جلسة محكمة' && existing.isDetentionRenewal === false)
+      ? existing.sessionType
+      : (incoming.sessionType === 'جلسة تجديد حبس' || existing.sessionType === 'جلسة تجديد حبس')
+        ? ((incoming.sessionType === 'جلسة محكمة' && incoming.isDetentionRenewal === false) ? incoming.sessionType : 'جلسة تجديد حبس')
+        : (incoming.sessionType || existing.sessionType),
     expertOffice: incoming.expertOffice || existing.expertOffice
   };
 }
@@ -645,8 +748,8 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
     }
   }
 
-  // 3. Detention Renewals scan (سجل تجديدات الحبس الاحتياطي)
-  if ((c.isInvestigationActive || (c.detentionRenewals && c.detentionRenewals.length > 0)) && c.detentionRenewals && c.detentionRenewals.length > 0) {
+  // 3. Detention Renewals scan (سجل تجديدات الحبس الاحتياطي - حصرياً عند تفعيل مرحلة التحقيق)
+  if (c.isInvestigationActive && c.detentionRenewals && c.detentionRenewals.length > 0) {
     const isReferred = isCaseReferredToCourt(c);
     const nowLocal = new Date();
     const todayLocalStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
@@ -954,6 +1057,8 @@ export function suggestHearingSession(
 
 export interface UpcomingHearingInfo {
   session?: HearingSession;
+  sessionId?: string;
+  sessionType?: string;
   date?: string;
   time?: string;
   hasUpcoming: boolean;
@@ -964,14 +1069,6 @@ export interface UpcomingHearingInfo {
 /**
  * Resolves the closest actual upcoming hearing session for a given case from the sessions agenda.
  * Agenda is the primary single source of truth for upcoming sessions.
- * 
- * Criteria:
- * 1. Matches sessions associated with the case by caseId (or caseNumber/caseYear fallback).
- * 2. Filters for active/pending sessions scheduled for today or in the future (date >= today).
- *    - A session is upcoming if its date >= today and status !== 'completed'.
- *    - If a session is completed but has nextHearingDate >= today that is not yet a separate session, that next date is also considered.
- * 3. Sorts all upcoming candidate sessions chronologically (ascending by date, then time).
- * 4. Returns the earliest upcoming session. If none found, returns hasUpcoming = false.
  */
 export function getClosestUpcomingSession(
   c: Case,
@@ -996,7 +1093,13 @@ export function getClosestUpcomingSession(
     if (!s) return false;
     // الشرط الأول: أن تكون مرحلة التحقيق مفعّلة بالقضية وغير محالة للمحكمة
     if (!c.isInvestigationActive || isCaseReferredToCourt(c)) return false;
+    if (s.sessionType === 'جلسة خبراء') return false;
     if (s.isDetentionRenewal === false) return false;
+    if (s.sessionType === 'جلسة محكمة') return s.isDetentionRenewal === true;
+    if (s.id && (s.id.startsWith('session-court-') || s.id.startsWith('session-court-manual-')) && s.sessionType !== 'جلسة تجديد حبس') {
+      return false;
+    }
+    if (s.sessionType === 'جلسة تجديد حبس') return true;
     if (s.isDetentionRenewal === true) return true;
     if (s.detentionRenewalId || s.detentionRenewalNumber || s.detentionAuthority || s.detentionDurationDays) return true;
     if (s.id && (s.id.includes('detention') || s.id.includes('session-detention'))) return true;
@@ -1014,24 +1117,24 @@ export function getClosestUpcomingSession(
   };
 
   // 2. Identify candidate upcoming sessions
-  const candidateList: { session: HearingSession; date: string; time: string; isDetention: boolean; isExpert: boolean; isPast?: boolean }[] = [];
+  const candidateList: { session: HearingSession; sessionType: string; date: string; time: string; isDetention: boolean; isExpert: boolean; isPast?: boolean }[] = [];
   const isReferred = isCaseReferredToCourt(c);
 
   for (const s of caseSessions) {
     const normDate = normalizeHearingDate(s.date);
     if (!normDate) continue;
 
+    // Exclude explicit detention sessions if investigation stage is not active on the case
+    if (!c.isInvestigationActive && isExplicitDetentionSessionRecord(s)) {
+      continue;
+    }
+
     const isCompleted = s.status === 'completed' || (!!s.decision && s.decision.trim() !== '');
 
-    const isExpert = !!(
-      s.isExpertSession ||
-      (s.court && (s.court.includes('خبراء') || s.court.includes('خبير'))) ||
-      (s.subject && (s.subject.includes('خبراء') || s.subject.includes('خبير') || s.subject.includes('خبرة'))) ||
-      c.isReferredToExperts ||
-      c.expertReferral?.isReferred
-    );
-
-    const isDet = !isExpert && isActualDetentionSession(s);
+    const resolvedType = resolveSessionActualType(s, c);
+    const isExpert = resolvedType.kind === 'expert';
+    const isDet = !isExpert && (resolvedType.kind === 'detention' || isActualDetentionSession(s));
+    const effectiveLabel = isDet && resolvedType.kind === 'court' ? 'جلسة تجديد حبس' : resolvedType.label;
 
     // إذا كانت القضية محالة للمحكمة: استبعد تماماً أي جلسة تجديد حبس من أن تكون جلسة قادمة
     if (isReferred && (isDet || s.isDetentionRenewal || (s.id && s.id.includes('detention')))) {
@@ -1048,6 +1151,7 @@ export function getClosestUpcomingSession(
       if (normDate >= todayStr) {
         candidateList.push({
           session: s,
+          sessionType: effectiveLabel,
           date: normDate,
           time: s.time || '09:00',
           isDetention: isDet,
@@ -1057,6 +1161,7 @@ export function getClosestUpcomingSession(
       } else {
         candidateList.push({
           session: s,
+          sessionType: effectiveLabel,
           date: normDate,
           time: s.time || '09:00',
           isDetention: isDet,
@@ -1075,6 +1180,7 @@ export function getClosestUpcomingSession(
         if (!hasSeparateSession) {
           candidateList.push({
             session: s,
+            sessionType: effectiveLabel,
             date: normNextDate,
             time: s.time || '09:00',
             isDetention: isDet,
@@ -1109,6 +1215,8 @@ export function getClosestUpcomingSession(
     return {
       hasUpcoming: true,
       session: chosen.session,
+      sessionId: chosen.session.id,
+      sessionType: chosen.sessionType,
       date: chosen.date,
       time: chosen.time,
       isExpert: chosen.isExpert,
@@ -1135,6 +1243,8 @@ export function getClosestUpcomingSession(
     return {
       hasUpcoming: true,
       session: chosen.session,
+      sessionId: chosen.session.id,
+      sessionType: chosen.sessionType,
       date: chosen.date,
       time: chosen.time,
       isExpert: chosen.isExpert,
@@ -1151,21 +1261,31 @@ export function getClosestUpcomingSession(
   if (c.nextHearingDate) {
     const normCaseDate = normalizeHearingDate(c.nextHearingDate);
     if (normCaseDate) {
-      const isExpert = !!(c.isReferredToExperts || c.expertReferral?.isReferred);
-      const isDet = !isExpert && !isReferred && !!c.isInvestigationActive;
+      const isExpertDateMatch = !!(
+        (c.isReferredToExperts || c.expertReferral?.isReferred) &&
+        (
+          normalizeHearingDate(c.expertReferral?.firstSessionDate) === normCaseDate ||
+          c.expertReferral?.sessions?.some(es =>
+            normalizeHearingDate(es.date) === normCaseDate ||
+            normalizeHearingDate(es.nextSessionDate) === normCaseDate
+          )
+        )
+      );
+      const isDet = !isExpertDateMatch && !isReferred && !!c.isInvestigationActive;
       return {
         hasUpcoming: true,
         date: normCaseDate,
         time: c.nextHearingTime || '09:00',
-        isExpert,
-        isDetention: isDet
+        isExpert: isExpertDateMatch,
+        isDetention: isDet,
+        sessionType: isExpertDateMatch ? 'جلسة خبراء' : isDet ? 'جلسة تجديد حبس' : 'جلسة محكمة'
       };
     }
   }
 
   return {
     hasUpcoming: false,
-    isExpert: !!(c.isReferredToExperts || c.expertReferral?.isReferred),
+    isExpert: false,
     isDetention: false
   };
 }
@@ -1175,19 +1295,23 @@ export function getClosestUpcomingSession(
  */
 export function isDetentionSession(s: Partial<HearingSession>, parentCase?: Case | null, allCases?: Case[]): boolean {
   if (!s) return false;
+  const effectiveCase = parentCase || (allCases && s.caseId ? allCases.find(c => c.id === s.caseId) : null);
+  if (effectiveCase && !effectiveCase.isInvestigationActive) return false;
   if (s.sessionType === 'جلسة تجديد حبس') return true;
   if (s.sessionType === 'جلسة خبراء') return false;
-  const isCourtType = s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية';
-  const effectiveCase = parentCase || (allCases && s.caseId ? allCases.find(c => c.id === s.caseId) : null);
-  if (isCourtType) {
-    if (s.isDetentionRenewal === false) return false;
+  if (s.isDetentionRenewal === false) return false;
+  if (s.sessionType === 'جلسة محكمة') return s.isDetentionRenewal === true;
+  if (s.id && (s.id.startsWith('session-court-') || s.id.startsWith('session-court-manual-')) && s.isDetentionRenewal !== true) {
+    return false;
+  }
+  if (s.sessionType === 'جلسة عادية') {
+    if (s.isDetentionRenewal === true) return true;
     if (effectiveCase && effectiveCase.isInvestigationActive && !isCaseReferredToCourt(effectiveCase)) {
       return true;
     }
     return false;
   }
   if (s.isDetentionRenewal === true) return true;
-  if (s.isDetentionRenewal === false) return false;
   if (s.detentionRenewalId || s.detentionRenewalNumber || s.detentionAuthority || s.detentionDurationDays) return true;
   if (s.id && (s.id.startsWith('session-detention') || s.id.includes('detention'))) return true;
   const subj = (s.subject || '').trim();

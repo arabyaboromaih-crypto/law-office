@@ -11,15 +11,21 @@ import {
 } from 'lucide-react';
 import { toAr } from '../utils/arabicNumbers';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
-import { normalizeHearingDate, isCaseReferredToCourt } from '../utils/hearingSync';
+import { normalizeHearingDate, isCaseReferredToCourt, resolveSessionActualType } from '../utils/hearingSync';
 
 export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case | null, allCases?: Case[]): boolean => {
   if (!s) return false;
+  const targetCase = parentCase || (allCases && s.caseId ? allCases.find(c => c.id === s.caseId) : undefined);
+  if (targetCase && !targetCase.isInvestigationActive) return false;
   if (s.sessionType === 'جلسة تجديد حبس') return true;
   if (s.sessionType === 'جلسة خبراء') return false;
-  const isCourtType = s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية';
-  const targetCase = parentCase || (allCases && s.caseId ? allCases.find(c => c.id === s.caseId) : undefined);
-  if (isCourtType) {
+  if (s.isDetentionRenewal === false) return false;
+  if (s.sessionType === 'جلسة محكمة') return s.isDetentionRenewal === true;
+  if (s.id && (s.id.startsWith('session-court-') || s.id.startsWith('session-court-manual-')) && s.isDetentionRenewal !== true) {
+    return false;
+  }
+  if (s.sessionType === 'جلسة عادية') {
+    if (s.isDetentionRenewal === true) return true;
     if (targetCase && targetCase.isInvestigationActive && !isCaseReferredToCourt(targetCase)) {
       return true;
     }
@@ -27,7 +33,6 @@ export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case 
   }
   // إذا كانت الجلسة نفسها جلسة تجديد حبس صراحة
   if (s.isDetentionRenewal === true) return true;
-  if (s.isDetentionRenewal === false) return false;
   if (s.detentionRenewalId || s.detentionRenewalNumber || s.detentionAuthority || s.detentionDurationDays) return true;
   if (s.id && (s.id.includes('detention') || s.id.includes('session-detention'))) return true;
   const subj = (s.subject || '').trim();
@@ -47,20 +52,22 @@ export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case 
 };
 
 export const isExpertSession = (s: HearingSession) => {
+  if (!s) return false;
   if (s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية') return false;
   if (s.sessionType === 'جلسة خبراء') return true;
   if (s.sessionType === 'جلسة تجديد حبس') return false;
   if (s.isExpertSession === false) return false;
   if (s.isExpertSession === true) return true;
-  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-'))) return false;
-  return !!s.isExpertSession || (s.court && s.court.includes('خبراء')) || (s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
+  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-'))) return false;
+  if (s.id && s.id.includes('session-expert')) return true;
+  return !!(s.court && s.court.includes('خبراء')) || !!(s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
 };
 
 export const renderSessionCategoryBadge = (session: HearingSession, parentCase?: Case) => {
-  const isCourtType = session.sessionType === 'جلسة محكمة' || session.sessionType === 'جلسة عادية' || session.isExpertSession === false;
   const eff = getEffectiveStageInfo(parentCase, session);
-  const isDetention = isDetentionSession(session, parentCase);
-  const isExpert = !isCourtType && isExpertSession(session);
+  const resolvedType = resolveSessionActualType(session, parentCase);
+  const isDetention = resolvedType.kind === 'detention' || isDetentionSession(session, parentCase);
+  const isExpert = !isDetention && resolvedType.kind === 'expert';
 
   if (isDetention) {
     return (
@@ -68,7 +75,7 @@ export const renderSessionCategoryBadge = (session: HearingSession, parentCase?:
         <span className="w-5 h-5 rounded-full bg-rose-100 border border-rose-300 flex items-center justify-center shrink-0">
           <Lock className="w-3 h-3 text-rose-600" />
         </span>
-        <span className="whitespace-nowrap">تجديد حبس احتياطي</span>
+        <span className="whitespace-nowrap">{resolvedType.label}</span>
         {session.detentionRenewalNumber && (
           <span className="text-[9px] bg-rose-200 text-rose-950 px-1.5 py-0.2 rounded-md font-black whitespace-nowrap">
             تجديد #{session.detentionRenewalNumber}
@@ -94,7 +101,7 @@ export const renderSessionCategoryBadge = (session: HearingSession, parentCase?:
         <span className="w-5 h-5 rounded-full bg-indigo-100 border border-indigo-300 flex items-center justify-center shrink-0">
           <Scale className="w-3 h-3 text-indigo-600" />
         </span>
-        <span className="whitespace-nowrap">جلسة خبراء</span>
+        <span className="whitespace-nowrap">{resolvedType.label}</span>
       </span>
     );
   }
@@ -104,7 +111,7 @@ export const renderSessionCategoryBadge = (session: HearingSession, parentCase?:
       <span className="w-5 h-5 rounded-full bg-white/80 border border-current flex items-center justify-center shrink-0">
         <Gavel className="w-3 h-3 text-current" />
       </span>
-      <span className="whitespace-nowrap">{session.sessionType === 'جلسة محكمة' ? 'جلسة محكمة' : eff.badgeText}</span>
+      <span className="whitespace-nowrap">{session.sessionType ? resolvedType.label : eff.badgeText}</span>
     </span>
   );
 };
@@ -143,9 +150,9 @@ export default function SessionCard({
 }: SessionCardProps) {
   const parentCase = cases.find(c => c.id === session.caseId);
   const eff = getEffectiveStageInfo(parentCase, session);
-  const isCourtSession = session.sessionType === 'جلسة محكمة' || session.sessionType === 'جلسة عادية' || session.isExpertSession === false;
-  const isExpert = !isCourtSession && (isExpertSession(session) || (!session.sessionType && (!!parentCase?.isReferredToExperts || !!parentCase?.expertReferral?.isReferred)));
-  const isDetention = isDetentionSession(session, parentCase, cases);
+  const resolvedType = resolveSessionActualType(session, parentCase);
+  const isDetention = resolvedType.kind === 'detention' || isDetentionSession(session, parentCase, cases);
+  const isExpert = !isDetention && resolvedType.kind === 'expert';
 
   const handleOpenCase = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -464,7 +471,7 @@ export default function SessionCard({
           )}
 
           {/* Detention Renewals Modal button */}
-          {onOpenDetentionModal && parentCase && (isDetention || parentCase.isInvestigationActive) && (
+          {onOpenDetentionModal && parentCase && parentCase.isInvestigationActive && (
             <button
               type="button"
               onClick={() => onOpenDetentionModal(parentCase, session.date)}

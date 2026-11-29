@@ -12,7 +12,7 @@ import {
 import { toAr } from '../utils/arabicNumbers';
 import { CourtSelect } from '../utils/courts';
 import { useBackHandler } from '../utils/navigationManager';
-import { deduplicateSessions } from '../utils/hearingSync';
+import { deduplicateSessions, isExplicitDetentionSessionRecord } from '../utils/hearingSync';
 import SessionCard, { isExpertSession, isDetentionSession } from './SessionCard';
 
 interface DashboardProps {
@@ -37,7 +37,13 @@ export default function Dashboard({
   onDeleteSession, onSearchCase, onOpenCaseFile
 }: DashboardProps) {
   const sessions = useMemo(() => {
-    return deduplicateSessions(rawSessions || [], cases);
+    return deduplicateSessions(rawSessions || [], cases).filter(s => {
+      const parentCase = cases.find(c => c.id === s.caseId);
+      if (parentCase && !parentCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) {
+        return false;
+      }
+      return true;
+    });
   }, [rawSessions, cases]);
 
   const [liveDateTime, setLiveDateTime] = useState<Date>(new Date());

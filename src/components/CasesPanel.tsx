@@ -17,7 +17,7 @@ import {
   BaseModal, FormCard, SectionHeader, FormGrid, FormField, 
   PrimaryButton, SecondaryButton, DangerButton 
 } from './FormComponents';
-import { suggestHearingSession, checkIfRelatesToHearing, extractHearingDate, getClosestUpcomingSession } from '../utils/hearingSync';
+import { suggestHearingSession, checkIfRelatesToHearing, extractHearingDate, getClosestUpcomingSession, resolveSessionActualType } from '../utils/hearingSync';
 import { saveFileToIndexedDB, getFileFromIndexedDB, getProxiedUrl, uploadToR2 } from '../utils/fileStorage';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
 import MultiUploadManager from './MultiUploadManager';
@@ -503,7 +503,7 @@ export default function CasesPanel({
     const matchesType = selectedTypeFilter === 'الكل' || c.type === selectedTypeFilter;
     const matchesDegree = selectedDegreeFilter === 'الكل' || c.degree === selectedDegreeFilter;
     const matchesCourt = selectedCourtFilter === 'الكل' || c.court === selectedCourtFilter;
-    const matchesInvestigation = !onlyInvestigationFilter || (c.isInvestigationActive || c.status === 'قيد التحقيق');
+    const matchesInvestigation = !onlyInvestigationFilter || !!c.isInvestigationActive;
 
     return matchesSearch && matchesType && matchesDegree && matchesCourt && matchesInvestigation;
   });
@@ -1184,7 +1184,7 @@ export default function CasesPanel({
     setExpertName('');
     setExpertFirstSessionDate('');
     setExpertNotes('');
-    setActiveFormTab('investigation');
+    setActiveFormTab('judicial');
     setShowFormModal(true);
   };
 
@@ -1610,7 +1610,7 @@ export default function CasesPanel({
         };
       }
 
-      const isReferredToCourt = investigationDefendantStatus === 'تمت الإحالة للمحاكمة' || status === 'محالة للمحاكمة الجنائية' || status === 'محالة للمحكمة' || editingCase?.isReferredToCourt === true;
+      const isReferredToCourt = isInvestigationActive && (investigationDefendantStatus === 'تمت الإحالة للمحاكمة' || status === 'محالة للمحاكمة الجنائية' || status === 'محالة للمحكمة' || editingCase?.isReferredToCourt === true);
       const updatedCaseStatus = isReferredToCourt 
         ? 'محالة للمحكمة' 
         : (isInvestigationActive 
@@ -1619,8 +1619,8 @@ export default function CasesPanel({
 
       const finalCaseNo1st = (caseNo1st || '').trim() || (isInvestigationActive ? ((investigationNumber || '').trim() || 'قيد القيد') : 'قيد القيد');
       const finalCaseYear1st = (caseYear1st || '').trim() || new Date().getFullYear().toString();
-      const finalInvestigationNumber = (investigationNumber || '').trim() || editingCase?.investigationNumber || (isInvestigationActive ? 'قيد القيد' : undefined);
-      const finalInvestigationYear = editingCase?.investigationYear || undefined;
+      const finalInvestigationNumber = isInvestigationActive ? ((investigationNumber || '').trim() || editingCase?.investigationNumber || 'قيد القيد') : editingCase?.investigationNumber;
+      const finalInvestigationYear = isInvestigationActive ? (investigationYear || editingCase?.investigationYear || undefined) : editingCase?.investigationYear;
 
       // Resolve stage-specific next hearing & status values
       const finalNextHearing1st = noHearingSpecified1st ? undefined : (nextHearing1st ? nextHearing1st.trim() : undefined);
@@ -1727,7 +1727,7 @@ export default function CasesPanel({
         opponentsList: validOpponents.length > 0 ? validOpponents : [firstOpponent],
         notes: notes || undefined,
         subject: caseSubject || undefined,
-        prosecutorName: prosecutor || undefined,
+        prosecutorName: isInvestigationActive ? (prosecutor || undefined) : editingCase?.prosecutorName,
         enforcementNumber: activeEnforcementNo,
         degree: autoDegree,
         totalFees: Number(totalFees),
@@ -1748,27 +1748,31 @@ export default function CasesPanel({
         isReferredToExperts: isReferredToExperts,
         expertReferral: expertReferralData,
         isInvestigationActive: !!isInvestigationActive,
-        isReferredToCourt: isReferredToCourt,
-        investigationNumber: finalInvestigationNumber || editingCase?.investigationNumber || undefined,
-        investigationYear: finalInvestigationYear || editingCase?.investigationYear || undefined,
-        investigationAuthority: investigationAuthority || editingCase?.investigationAuthority || undefined,
-        investigationStartDate: investigationStartDate || editingCase?.investigationStartDate || undefined,
-        investigationDefendantStatus: isReferredToCourt ? 'تمت الإحالة للمحاكمة' : (investigationDefendantStatus || editingCase?.investigationDefendantStatus || undefined),
-        detentionRenewals: (detentionRenewals && detentionRenewals.length > 0)
-          ? detentionRenewals.map((r, idx) => ({
-              id: r.id || `ren-${Date.now()}-${idx}`,
-              date: r.date || r.renewalDate || '',
-              renewalDate: r.renewalDate || r.date || '',
-              nextRenewalDate: isReferredToCourt ? undefined : (r.nextRenewalDate || ''),
-              durationDays: Number(r.durationDays) || 15,
-              duration: r.duration || (r.durationDays ? `${r.durationDays} يوم` : '15 يوم'),
-              authority: r.authority || 'النيابة العامة',
-              nextAuthority: isReferredToCourt ? undefined : (r.nextAuthority || ''),
-              decision: r.decision || '',
-              notes: r.notes || ''
-            }))
+        isReferredToCourt: isInvestigationActive ? isReferredToCourt : !!editingCase?.isReferredToCourt,
+        investigationNumber: isInvestigationActive ? (finalInvestigationNumber || editingCase?.investigationNumber || undefined) : editingCase?.investigationNumber,
+        investigationYear: isInvestigationActive ? (finalInvestigationYear || editingCase?.investigationYear || undefined) : editingCase?.investigationYear,
+        investigationAuthority: isInvestigationActive ? (investigationAuthority || editingCase?.investigationAuthority || undefined) : editingCase?.investigationAuthority,
+        investigationStartDate: isInvestigationActive ? (investigationStartDate || editingCase?.investigationStartDate || undefined) : editingCase?.investigationStartDate,
+        investigationDefendantStatus: isInvestigationActive
+          ? (isReferredToCourt ? 'تمت الإحالة للمحاكمة' : (investigationDefendantStatus || editingCase?.investigationDefendantStatus || undefined))
+          : editingCase?.investigationDefendantStatus,
+        detentionRenewals: isInvestigationActive
+          ? ((detentionRenewals && detentionRenewals.length > 0)
+              ? detentionRenewals.map((r, idx) => ({
+                  id: r.id || `ren-${Date.now()}-${idx}`,
+                  date: r.date || r.renewalDate || '',
+                  renewalDate: r.renewalDate || r.date || '',
+                  nextRenewalDate: isReferredToCourt ? undefined : (r.nextRenewalDate || ''),
+                  durationDays: Number(r.durationDays) || 15,
+                  duration: r.duration || (r.durationDays ? `${r.durationDays} يوم` : '15 يوم'),
+                  authority: r.authority || 'النيابة العامة',
+                  nextAuthority: isReferredToCourt ? undefined : (r.nextAuthority || ''),
+                  decision: r.decision || '',
+                  notes: r.notes || ''
+                }))
+              : (editingCase?.detentionRenewals || []))
           : (editingCase?.detentionRenewals || []),
-        investigationNotes: investigationNotes || editingCase?.investigationNotes || undefined,
+        investigationNotes: isInvestigationActive ? (investigationNotes || editingCase?.investigationNotes || undefined) : editingCase?.investigationNotes,
         investigationProcedures: editingCase?.investigationProcedures || []
       };
 
@@ -2809,8 +2813,18 @@ export default function CasesPanel({
                 const hasNextHearing = upcomingInfo.hasUpcoming;
                 const nextHearingDate = upcomingInfo.date;
                 const nextHearingTime = upcomingInfo.time;
-                const isExpertNext = upcomingInfo.isExpert;
-                const isDetentionNext = upcomingInfo.isDetention;
+                const linkedSessionId = upcomingInfo.sessionId || upcomingInfo.session?.id;
+                const linkedSession = linkedSessionId
+                  ? sessions.find(s => s.caseId === c.id && s.id === linkedSessionId)
+                  : undefined;
+                const actualSessionType = linkedSession
+                  ? resolveSessionActualType(linkedSession, c)
+                  : hasNextHearing
+                    ? {
+                        kind: (upcomingInfo.isExpert ? 'expert' : upcomingInfo.isDetention ? 'detention' : 'court') as 'detention' | 'expert' | 'court',
+                        label: upcomingInfo.sessionType || (upcomingInfo.isExpert ? 'جلسة خبراء' : upcomingInfo.isDetention ? 'جلسة تجديد حبس' : 'جلسة محكمة')
+                      }
+                    : null;
                 const nowForHearing = new Date();
                 const todayStrForHearing = `${nowForHearing.getFullYear()}-${String(nowForHearing.getMonth() + 1).padStart(2, '0')}-${String(nowForHearing.getDate()).padStart(2, '0')}`;
                 const isPastHearing = nextHearingDate ? nextHearingDate < todayStrForHearing : false;
@@ -3023,24 +3037,24 @@ export default function CasesPanel({
                       {/* Next Session and Status Badges */}
                       <div className="space-y-2">
                         {/* Next session alert card */}
-                        {hasNextHearing ? (
-                          isExpertNext ? (
+                        {hasNextHearing && actualSessionType ? (
+                          actualSessionType.kind === 'expert' ? (
                             <div className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
                               <span className="font-black flex items-center gap-2">
                                 <span className="w-5 h-5 rounded-full bg-indigo-500/20 border border-indigo-500/35 flex items-center justify-center shrink-0 text-indigo-800">
                                   <Scale className="w-2.5 h-2.5 text-indigo-800" />
                                 </span>
-                                <span>جلسة الخبير القادمة:</span>
+                                <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
                               </span>
                               <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
                             </div>
-                          ) : (isDetentionNext && c.isInvestigationActive) ? (
+                          ) : actualSessionType.kind === 'detention' ? (
                             <div className="bg-rose-500/10 border border-rose-500/20 text-rose-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
                               <span className="font-black flex items-center gap-2">
                                 <span className="w-5 h-5 rounded-full bg-rose-500/20 border border-rose-500/35 flex items-center justify-center shrink-0 text-rose-800">
                                   <ShieldAlert className="w-2.5 h-2.5 text-rose-800" />
                                 </span>
-                                <span>تاريخ الجلسة القادمة – تجديد حبس:</span>
+                                <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
                               </span>
                               <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
                             </div>
@@ -3050,7 +3064,7 @@ export default function CasesPanel({
                                 <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
                                   <Calendar className="w-2.5 h-2.5 text-amber-800" />
                                 </span>
-                                <span>الجلسة المحددة (بانتظار القرار):</span>
+                                <span>{actualSessionType.label} (بانتظار القرار):</span>
                               </span>
                               <span className="font-mono font-black text-amber-950">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
                             </div>
@@ -3060,7 +3074,7 @@ export default function CasesPanel({
                                 <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
                                   <Calendar className="w-2.5 h-2.5 text-amber-800" />
                                 </span>
-                                <span>الجلسة القادمة:</span>
+                                <span>{actualSessionType.label}:</span>
                               </span>
                               <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
                             </div>
@@ -3071,7 +3085,7 @@ export default function CasesPanel({
                               <span className="w-5 h-5 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-slate-400">
                                 <Calendar className="w-2.5 h-2.5 text-slate-400" />
                               </span>
-                              <span>{c.isReferredToExperts || c.expertReferral?.isReferred ? 'جلسة الخبير القادمة:' : 'الجلسة القادمة:'}</span>
+                              <span>الجلسة القادمة:</span>
                             </span>
                             <span className="font-bold text-slate-400 italic">غير مجدولة بعد</span>
                           </div>
@@ -3086,7 +3100,7 @@ export default function CasesPanel({
                           </span>
                         </div>
 
-                        {c.prosecutorName && (
+                        {c.isInvestigationActive && c.prosecutorName && (
                           <p className="text-[10px] text-slate-400 font-bold pr-1.5 flex items-center gap-1.5">
                             <span className="w-4 h-4 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-[9px]">💼</span>
                             <span>عضو النيابة المختص بالملف: <strong className="text-slate-600 font-black">{c.prosecutorName}</strong></span>
@@ -4578,8 +4592,8 @@ export default function CasesPanel({
               )}
 
               {/* General Case Subject, Notes & Prosecution (بدون قسم متابعة أو جلسات خارج المراحل) */}
-              <FormCard title="موضوع الدعوى والملاحظات والنيابة العامة" icon={FileText}>
-                {(caseType === 'جنايات' || caseType === 'جنائي' || caseType === 'جنح' || caseType === 'جنح طفل' || caseType === 'جنح مرور' || caseType === 'جنح مالية' || caseType === 'جنح اقتصادية' || caseType === 'تهرب ضريبي' || caseType === 'ادارى' || caseType === 'مخالفات') && (
+              <FormCard title={isInvestigationActive ? "موضوع الدعوى والملاحظات والنيابة العامة" : "موضوع الدعوى والملاحظات"} icon={FileText}>
+                {isInvestigationActive && (caseType === 'جنايات' || caseType === 'جنائي' || caseType === 'جنح' || caseType === 'جنح طفل' || caseType === 'جنح مرور' || caseType === 'جنح مالية' || caseType === 'جنح اقتصادية' || caseType === 'تهرب ضريبي' || caseType === 'ادارى' || caseType === 'مخالفات') && (
                   <div className="mb-4">
                     <FormField label="اسم السيد عضو النيابة العامة المسؤول عن المحضر">
                       <input

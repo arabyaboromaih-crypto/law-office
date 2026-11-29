@@ -24,7 +24,7 @@ import WhatsAppShareButton from './WhatsAppShareButton';
 import SearchableClientDropdown from './SearchableClientDropdown';
 import { isExpertSession, isDetentionSession } from './SessionCard';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
-import { deduplicateSessions, normalizeHearingDate, getTodayDateString } from '../utils/hearingSync';
+import { deduplicateSessions, normalizeHearingDate, getTodayDateString, resolveSessionActualType, isExplicitDetentionSessionRecord } from '../utils/hearingSync';
 import { buildCaseShareText, copyTextToClipboard } from '../utils/caseShareUtils';
 import PartyRoleSelect, { capacityOptions, SearchableDropdown } from './PartyRoleSelect';
 
@@ -84,7 +84,9 @@ export default function SmartCaseFile({
   const caseSessions = useMemo(() => {
     const matched = sessions.filter(s => {
       if (!s || !localCase.id) return false;
-      return s.caseId === localCase.id;
+      if (s.caseId !== localCase.id) return false;
+      if (!localCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) return false;
+      return true;
     });
     return deduplicateSessions(matched, [localCase])
       .sort((a, b) => (normalizeHearingDate(a.date) || a.date || '').localeCompare(normalizeHearingDate(b.date) || b.date || ''));
@@ -971,27 +973,31 @@ function OverviewTab({
       opponentsList: activeOpponents,
       notes: notes || undefined,
       subject: caseSubject || undefined,
-      prosecutorName: prosecutor || undefined,
+      prosecutorName: isInvestigationActive ? (prosecutor || undefined) : localCase.prosecutorName,
       enforcementNumber: enforcementNo || undefined,
       degree: autoDegree,
       assignedLawyerId: assignedLawyerId || undefined,
       isInvestigationActive: isInvestigationActive,
-      investigationNumber: investigationNumber || localCase.investigationNumber || undefined,
-      investigationYear: investigationYear || localCase.investigationYear || undefined,
-      investigationAuthority: investigationAuthority || localCase.investigationAuthority || undefined,
-      investigationStartDate: investigationStartDate || localCase.investigationStartDate || undefined,
-      investigationDefendantStatus: investigationDefendantStatus || localCase.investigationDefendantStatus || undefined,
-      investigationNotes: investigationNotes || localCase.investigationNotes || undefined,
-      detentionRenewals: (detentionRenewals && detentionRenewals.length > 0 ? detentionRenewals : (localCase.detentionRenewals || [])).map((r, idx) => ({
-        ...r,
-        id: r.id || `ren-${Date.now()}-${idx}`,
-        date: r.date || r.renewalDate,
-        renewalDate: r.renewalDate || r.date
-      })),
-      investigationProcedures: (investigationProcedures && investigationProcedures.length > 0 ? investigationProcedures : (localCase.investigationProcedures || [])).map((p, idx) => ({
-        ...p,
-        id: p.id || `proc-${Date.now()}-${idx}`
-      }))
+      investigationNumber: isInvestigationActive ? (investigationNumber || localCase.investigationNumber || undefined) : localCase.investigationNumber,
+      investigationYear: isInvestigationActive ? (investigationYear || localCase.investigationYear || undefined) : localCase.investigationYear,
+      investigationAuthority: isInvestigationActive ? (investigationAuthority || localCase.investigationAuthority || undefined) : localCase.investigationAuthority,
+      investigationStartDate: isInvestigationActive ? (investigationStartDate || localCase.investigationStartDate || undefined) : localCase.investigationStartDate,
+      investigationDefendantStatus: isInvestigationActive ? (investigationDefendantStatus || localCase.investigationDefendantStatus || undefined) : localCase.investigationDefendantStatus,
+      investigationNotes: isInvestigationActive ? (investigationNotes || localCase.investigationNotes || undefined) : localCase.investigationNotes,
+      detentionRenewals: isInvestigationActive
+        ? (detentionRenewals && detentionRenewals.length > 0 ? detentionRenewals : (localCase.detentionRenewals || [])).map((r, idx) => ({
+            ...r,
+            id: r.id || `ren-${Date.now()}-${idx}`,
+            date: r.date || r.renewalDate,
+            renewalDate: r.renewalDate || r.date
+          }))
+        : (localCase.detentionRenewals || []),
+      investigationProcedures: isInvestigationActive
+        ? (investigationProcedures && investigationProcedures.length > 0 ? investigationProcedures : (localCase.investigationProcedures || [])).map((p, idx) => ({
+            ...p,
+            id: p.id || `proc-${Date.now()}-${idx}`
+          }))
+        : (localCase.investigationProcedures || [])
     };
     (updated as any).courtBench = courtBench;
 
@@ -2130,8 +2136,8 @@ function OverviewTab({
               )}
 
               {/* General Case Subject, Notes & Prosecution (بدون قسم متابعة أو جلسات خارج المراحل) */}
-              <FormCard title="موضوع الدعوى والملاحظات والنيابة العامة" icon={FileText}>
-                {(caseType === 'جنايات' || caseType === 'جنائي' || caseType === 'جنح' || caseType === 'جنح طفل' || caseType === 'جنح مرور' || caseType === 'جنح مالية' || caseType === 'جنح اقتصادية' || caseType === 'تهرب ضريبي' || caseType === 'ادارى' || caseType === 'مخالفات') && (
+              <FormCard title={isInvestigationActive ? "موضوع الدعوى والملاحظات والنيابة العامة" : "موضوع الدعوى والملاحظات"} icon={FileText}>
+                {isInvestigationActive && (caseType === 'جنايات' || caseType === 'جنائي' || caseType === 'جنح' || caseType === 'جنح طفل' || caseType === 'جنح مرور' || caseType === 'جنح مالية' || caseType === 'جنح اقتصادية' || caseType === 'تهرب ضريبي' || caseType === 'ادارى' || caseType === 'مخالفات') && (
                   <div className="mb-4">
                     <FormField label="اسم السيد عضو النيابة العامة المسؤول عن المحضر">
                       <input
@@ -2482,14 +2488,16 @@ function OverviewTab({
                 </button>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveFormTab('investigation')}
-                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition-all active:scale-95"
-                  >
-                    <span>الخطوة التالية: مرحلة التحقيق والنيابة</span>
-                    <ArrowRight className="w-4 h-4 rotate-180" />
-                  </button>
+                  {isInvestigationActive && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveFormTab('investigation')}
+                      className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition-all active:scale-95"
+                    >
+                      <span>الخطوة التالية: مرحلة التحقيق والنيابة</span>
+                      <ArrowRight className="w-4 h-4 rotate-180" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleSave}
@@ -2930,7 +2938,7 @@ function SessionsTab({
     }
 
     let updatedRenewals = localCase.detentionRenewals ? [...localCase.detentionRenewals] : [];
-    if (editingSession.isDetentionRenewal || editingSession.detentionRenewalId) {
+    if (localCase.isInvestigationActive && (editingSession.isDetentionRenewal || editingSession.detentionRenewalId)) {
       const renId = editingSession.detentionRenewalId;
       const oldNormDate = normalizeHearingDate(editingSession.date);
       const matchIdx = updatedRenewals.findIndex(r => (renId && r.id === renId) || normalizeHearingDate(r.date || r.renewalDate) === oldNormDate);
@@ -2967,15 +2975,17 @@ function SessionsTab({
           جلسات ومواعيد المحاكمة ({caseSessions.length})
         </h3>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onOpenDetentionModal?.()}
-            className="bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-3xs hover:scale-[1.01] active:scale-95"
-            title="إدارة وجدولة جلسات وقرارات تجديد الحبس الاحتياطي"
-          >
-            <Lock className="w-4 h-4 text-amber-800" />
-            <span>جلسات تجديد الحبس الاحتياطي {localCase.detentionRenewals && localCase.detentionRenewals.length > 0 ? `(${localCase.detentionRenewals.length})` : ''}</span>
-          </button>
+          {localCase.isInvestigationActive && (
+            <button
+              type="button"
+              onClick={() => onOpenDetentionModal?.()}
+              className="bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-3xs hover:scale-[1.01] active:scale-95"
+              title="إدارة وجدولة جلسات وقرارات تجديد الحبس الاحتياطي"
+            >
+              <Lock className="w-4 h-4 text-amber-800" />
+              <span>جلسات تجديد الحبس الاحتياطي {localCase.detentionRenewals && localCase.detentionRenewals.length > 0 ? `(${localCase.detentionRenewals.length})` : ''}</span>
+            </button>
+          )}
           <button
             onClick={() => setShowAddForm(true)}
             className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
@@ -3414,6 +3424,8 @@ function SessionsTab({
                 );
               }
 
+              const actualType = resolveSessionActualType(sess, localCase);
+
               return (
                 <div key={sess.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/55 transition-colors">
                   <div className="space-y-1.5">
@@ -3421,13 +3433,23 @@ function SessionsTab({
                       <span className="px-2 py-0.5 rounded text-[10px] font-black bg-slate-100 text-slate-600 font-mono">
                         📅 {sess.date} ({sess.time})
                       </span>
-                      {isDetentionSession(sess, localCase) && (
+                      {actualType.kind === 'detention' ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800">
                           <Lock className="w-2.5 h-2.5 text-rose-600" />
-                          <span>تجديد حبس</span>
+                          <span>{actualType.label}</span>
                           {sess.detentionRenewalNumber && (
                             <span className="bg-rose-200 text-rose-950 px-1 rounded text-[9px]">#{sess.detentionRenewalNumber}</span>
                           )}
+                        </span>
+                      ) : actualType.kind === 'expert' ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800">
+                          <Scale className="w-2.5 h-2.5 text-indigo-600" />
+                          <span>{actualType.label}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900">
+                          <Gavel className="w-2.5 h-2.5 text-amber-700" />
+                          <span>{actualType.label}</span>
                         </span>
                       )}
                       {statusBadge}
@@ -3435,7 +3457,7 @@ function SessionsTab({
                     <p className="text-xs font-black text-slate-800">مطلوب الجلسة: {sess.subject}</p>
                     {sess.decision && (
                       <p className="text-xs font-medium text-amber-700 bg-amber-50/50 p-2 rounded-lg border border-amber-100/50">
-                        <strong>قرار المحكمة:</strong> {sess.decision}
+                        <strong>{actualType.kind === 'expert' ? 'قرار الخبير:' : actualType.kind === 'detention' ? 'قرار التجديد:' : 'قرار المحكمة:'}</strong> {sess.decision}
                         {sess.nextHearingDate && ` (مؤجل لجلسة: ${sess.nextHearingDate})`}
                       </p>
                     )}
@@ -4284,9 +4306,10 @@ function TimelineTab({ localCase, caseSessions }: { localCase: Case, caseSession
 
   // 1. Sessions
   caseSessions.forEach(sess => {
+    const actualType = resolveSessionActualType(sess, localCase);
     timelineEvents.push({
       date: sess.date,
-      title: `📅 انعقاد جلسة محاكمة`,
+      title: `📅 ${actualType.label}`,
       category: 'sessions',
       details: `المطلوب: ${sess.subject} ${sess.decision ? `| القرار: ${sess.decision}` : ''}`
     });
@@ -4516,8 +4539,8 @@ function PrintableReport({ caseData, sessions, isPreview = false }: { caseData: 
               <tr>
                 <td className="p-2 bg-slate-50 font-bold text-slate-700">حالة القضية ورقم الحصر:</td>
                 <td className="p-2 font-bold text-emerald-700">{caseData.status} {caseData.enforcementNumber ? `| حصر رقم: ${caseData.enforcementNumber}` : ''}</td>
-                <td className="p-2 bg-slate-50 font-bold text-slate-700">عضو النيابة والمحامي المكلف:</td>
-                <td className="p-2 font-semibold">{caseData.prosecutorName ? `النيابة: ${caseData.prosecutorName} | ` : ''}المكلف: (أستاذ عربي رميح)</td>
+                <td className="p-2 bg-slate-50 font-bold text-slate-700">{caseData.isInvestigationActive ? 'عضو النيابة والمحامي المكلف:' : 'المحامي المكلف:'}</td>
+                <td className="p-2 font-semibold">{caseData.isInvestigationActive && caseData.prosecutorName ? `النيابة: ${caseData.prosecutorName} | ` : ''}المكلف: (أستاذ عربي رميح)</td>
               </tr>
             </tbody>
           </table>
@@ -4580,8 +4603,8 @@ function PrintableReport({ caseData, sessions, isPreview = false }: { caseData: 
           </div>
         )}
 
-        {/* SECTION: INVESTIGATION & DETENTION DETAILS (IF PRESENT) */}
-        {(caseData.isInvestigationActive || caseData.investigationNumber || caseData.investigationAuthority || caseData.investigationDefendantStatus || (caseData.detentionRenewals && caseData.detentionRenewals.length > 0) || (caseData.investigationProcedures && caseData.investigationProcedures.length > 0) || caseData.investigationNotes) && (
+        {/* SECTION: INVESTIGATION & DETENTION DETAILS (ONLY WHEN INVESTIGATION IS ACTIVE) */}
+        {!!caseData.isInvestigationActive && (
           <div className="border border-amber-300 rounded-xl overflow-hidden shadow-xs bg-amber-50/20">
             <div className="bg-amber-100/80 border-b border-amber-300 px-3.5 py-2 font-black text-[#78350f] flex justify-between items-center">
               <span>🛡️ بيانات ومحاضر مرحلة التحقيق والتجديد لدى النيابة العامة (مرفقة بالملف الشامل)</span>

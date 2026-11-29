@@ -2,6 +2,7 @@ import React from 'react';
 import { Case, Client, User, CaseSession } from '../types';
 import { buildLitigationTimeline, generateCaseReportHTML } from '../utils/caseReportGenerator';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
+import { isExplicitDetentionSessionRecord } from '../utils/hearingSync';
 import { Printer, MessageSquare, X, Scale, FileText, Calendar, Shield, Award, MapPin, Phone, UserCheck, CheckCircle2, Clock } from 'lucide-react';
 
 interface ComprehensiveCaseReportModalProps {
@@ -25,7 +26,11 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
   const assignedLawyer = users.find(u => u.id === caseData.assignedLawyerId);
   const effStage = getEffectiveStageInfo(caseData);
   const seenSess = new Set<string>();
-  const caseSessions = sessions.filter(s => s.caseId === caseData.id).filter(s => {
+  const caseSessions = sessions.filter(s => {
+    if (!s || s.caseId !== caseData.id) return false;
+    if (!caseData.isInvestigationActive && isExplicitDetentionSessionRecord(s as any)) return false;
+    return true;
+  }).filter(s => {
     const key = s.id || `${s.date}_${s.time || ''}_${s.subject || ''}`;
     if (seenSess.has(key)) return false;
     seenSess.add(key);

@@ -53,7 +53,9 @@ export const isExpertSession = (s?: HearingSession) => {
   if (s.sessionType === 'جلسة تجديد حبس') return false;
   if (s.isExpertSession === false) return false;
   if (s.isExpertSession === true) return true;
-  return (s.court && s.court.includes('خبراء')) || (s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
+  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-'))) return false;
+  if (s.id && s.id.includes('session-expert')) return true;
+  return !!(s.court && s.court.includes('خبراء')) || !!(s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
 };
 
 /**
@@ -167,19 +169,15 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     };
   }
 
-  // 3. Check Investigation / Detention Renewal (التحقيق والتجديد - مشروط حصرياً بتفعيل مرحلة التحقيق)
+  // 3. Check Investigation / Detention Renewal (التحقيق والتجديد - مشروط حصرياً بتفعيل مرحلة التحقيق وعدم كون الجلسة محكمة صراحة)
   const isInvestigation = !!c.isInvestigationActive;
-  const isDetentionSession = !!(isInvestigation && session && (
-    session.isDetentionRenewal || 
-    session.detentionRenewalId ||
-    session.detentionRenewalNumber ||
-    session.detentionAuthority ||
-    (session.id && (session.id.includes('detention') || session.id.includes('session-detention'))) ||
-    (session.subject && (session.subject.includes('تجديد') || session.subject.includes('حبس') || session.subject.includes('احتياطي'))) ||
-    (session.court && (session.court.includes('تجديد') || session.court.includes('مشورة') || session.court.includes('نيابة')))
+  const isExplicitCourtSession = !!(session && (
+    session.sessionType === 'جلسة محكمة' ||
+    session.isDetentionRenewal === false ||
+    (session.id && (session.id.startsWith('session-court-') || session.id.startsWith('session-court-manual-')) && session.sessionType !== 'جلسة تجديد حبس')
   ));
 
-  if (isInvestigation) {
+  if (isInvestigation && !isExplicitCourtSession) {
     const caseNumber = c.investigationNumber || session?.caseNumber || c.caseNumberFirstInstance || '';
     const caseYear = c.investigationYear || session?.caseYear || c.caseYearFirstInstance || '';
     const court = session?.detentionAuthority || c.investigationAuthority || session?.court || c.court || 'النيابة العامة';
