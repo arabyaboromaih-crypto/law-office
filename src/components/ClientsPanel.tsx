@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession } from '../types';
+import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
 import { 
   Users, Building2, Plus, Search, Phone, Mail, MapPin, Briefcase, FileText, 
   MessageSquare, Trash2, Edit3, X, Eye, Printer, UserPlus, FileUp, CheckCircle, Archive,
@@ -49,12 +49,16 @@ interface ClientsPanelProps {
   selectedClientId?: string | null;
   onClearSelectedClientId?: () => void;
   onSetSelectedClientIdForReturn?: (id: string | null) => void;
+  requestsNotices?: RequestNoticeRecord[];
+  agendaTickets?: AgendaTicket[];
+  onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
 export default function ClientsPanel({ 
   clients, companies, cases, currentUser, sessions = [], users = [], onAddClient, onUpdateClient, onDeleteClient, onAddCompany, onUpdateCompany, onArchiveCompany, onDeleteCompany,
   onNavigateToTab, onSetCasesSearchQuery, onUpdateCase, onAddSession, onUpdateSession, onDeleteSession, onOpenCaseFile,
-  returnToClient, onSetReturnToClient, selectedClientId, onClearSelectedClientId, onSetSelectedClientIdForReturn
+  returnToClient, onSetReturnToClient, selectedClientId, onClearSelectedClientId, onSetSelectedClientIdForReturn,
+  requestsNotices = [], agendaTickets = [], onOpenLinkedRequestNotice
 }: ClientsPanelProps) {
   
   // Tabs: Clients vs Companies
@@ -3319,6 +3323,9 @@ export default function ClientsPanel({
             users={users}
             sessions={sessions}
             clients={clients}
+            requestsNotices={requestsNotices}
+            agendaTickets={agendaTickets}
+            onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
             onUpdateCase={async (updated) => {
               if (onUpdateCase) await onUpdateCase(updated);
             }}

@@ -5,10 +5,10 @@ import {
   Trash2, Download, Eye, Gavel, Clock, ArrowRight, Edit3, 
   Upload, X, Send, FilePlus, Receipt, Coins, MessageSquare, AlertTriangle, File,
   UserCheck, CheckCircle, Search, ChevronDown, PlusCircle, UserPlus, ShieldAlert,
-  Camera, Edit, Lock, Paperclip, Save, Loader2
+  Camera, Edit, Lock, Paperclip, Save, Loader2, Link2, Megaphone, ExternalLink, BookmarkCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote } from '../types';
+import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
 import MultiUploadManager from './MultiUploadManager';
@@ -27,6 +27,13 @@ import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
 import { deduplicateSessions, normalizeHearingDate, getTodayDateString, resolveSessionActualType, isExplicitDetentionSessionRecord } from '../utils/hearingSync';
 import { buildCaseShareText, copyTextToClipboard } from '../utils/caseShareUtils';
 import PartyRoleSelect, { capacityOptions, SearchableDropdown } from './PartyRoleSelect';
+import {
+  filterLinkedRequestsNoticesForCase,
+  getAgendaTicketsForRecord,
+  extractRecordAccomplishedSummary,
+  getOpenRecordButtonLabel,
+  getPrimaryRecordDateInfo
+} from '../utils/caseLinksUtils';
 
 interface SmartCaseFileProps {
   caseData: Case;
@@ -39,6 +46,9 @@ interface SmartCaseFileProps {
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
   onClose: () => void;
   clients?: Client[];
+  requestsNotices?: RequestNoticeRecord[];
+  agendaTickets?: AgendaTicket[];
+  onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
 export default function SmartCaseFile({
@@ -51,9 +61,12 @@ export default function SmartCaseFile({
   onUpdateSession,
   onDeleteSession,
   onClose,
-  clients = []
+  clients = [],
+  requestsNotices = [],
+  agendaTickets = [],
+  onOpenLinkedRequestNotice
 }: SmartCaseFileProps) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'experts' | 'documents' | 'financials' | 'ai' | 'timeline'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'experts' | 'documents' | 'financials' | 'links' | 'ai' | 'timeline'>('overview');
   const [localCase, setLocalCase] = useState<Case>(caseData);
   const effStage = getEffectiveStageInfo(localCase);
   const [showReportPreview, setShowReportPreview] = useState(false);
@@ -91,6 +104,11 @@ export default function SmartCaseFile({
     return deduplicateSessions(matched, [localCase])
       .sort((a, b) => (normalizeHearingDate(a.date) || a.date || '').localeCompare(normalizeHearingDate(b.date) || b.date || ''));
   }, [sessions, localCase]);
+
+  // Filter requests, announcements, and warnings strictly belonging to this case by caseId
+  const linkedCaseRecords = useMemo(() => {
+    return filterLinkedRequestsNoticesForCase(requestsNotices, localCase.id);
+  }, [requestsNotices, localCase.id]);
 
   const handleUpdateCaseSynced = async (updated: Case) => {
     latestCaseRef.current = updated;
@@ -267,11 +285,13 @@ export default function SmartCaseFile({
             ...(isExpertCase ? [{ id: 'experts', label: 'الخبراء', icon: UserCheck }] : []),
             { id: 'documents', label: 'الأوراق والمرفقات', icon: FilePlus },
             { id: 'financials', label: 'الماليات والأرصدة', icon: Coins },
+            { id: 'links', label: 'الطلبات والإعلانات والإنذارات', icon: Link2, badge: linkedCaseRecords.length },
             { id: 'ai', label: 'المساعد القانوني AI', icon: Sparkles },
             { id: 'timeline', label: 'السجل والنشاط', icon: Activity }
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
+            const countBadge = typeof (tab as any).badge === 'number' ? (tab as any).badge : 0;
             return (
               <button
                 key={tab.id}
@@ -284,6 +304,13 @@ export default function SmartCaseFile({
               >
                 <Icon className={`w-4 h-4 ${active ? 'text-amber-500' : 'text-slate-400'}`} />
                 <span>{tab.label}</span>
+                {countBadge > 0 && (
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                    active ? 'bg-amber-500 text-slate-950' : 'bg-slate-200 text-slate-700'
+                  }`}>
+                    {countBadge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -361,6 +388,18 @@ export default function SmartCaseFile({
                   localCase={localCase}
                   onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
+                />
+              )}
+              {activeTab === 'links' && (
+                <CaseLinksTab
+                  linkedRecords={linkedCaseRecords}
+                  agendaTickets={agendaTickets}
+                  onOpenRecord={(record) => {
+                    onClose();
+                    if (onOpenLinkedRequestNotice) {
+                      onOpenLinkedRequestNotice(record.id, record.procedureType);
+                    }
+                  }}
                 />
               )}
               {activeTab === 'ai' && (
@@ -4070,6 +4109,285 @@ function FinancialsTab({
         </div>
 
       </div>
+    </motion.div>
+  );
+}
+
+// ======================== SUB COMPONENT: CASE LINKS TAB (الارتباطات) ========================
+function CaseLinksTab({
+  linkedRecords,
+  agendaTickets,
+  onOpenRecord
+}: {
+  linkedRecords: RequestNoticeRecord[];
+  agendaTickets: AgendaTicket[];
+  onOpenRecord: (record: RequestNoticeRecord) => void;
+}) {
+  const [typeFilter, setTypeFilter] = useState<'all' | RequestNoticeProcedureType>('all');
+
+  const counts = useMemo(() => {
+    return {
+      all: linkedRecords.length,
+      requests: linkedRecords.filter((r) => r.procedureType === 'طلب').length,
+      announcements: linkedRecords.filter((r) => r.procedureType === 'إعلان').length,
+      warnings: linkedRecords.filter((r) => r.procedureType === 'إنذار').length
+    };
+  }, [linkedRecords]);
+
+  const filteredRecords = useMemo(() => {
+    if (typeFilter === 'all') return linkedRecords;
+    return linkedRecords.filter((r) => r.procedureType === typeFilter);
+  }, [linkedRecords, typeFilter]);
+
+  const getTypeStyle = (procedureType: RequestNoticeProcedureType) => {
+    if (procedureType === 'طلب') {
+      return {
+        cardBorder: 'border-blue-200 hover:border-blue-300',
+        topStripe: 'bg-blue-600',
+        badge: 'bg-blue-50 text-blue-700 border-blue-200',
+        btn: 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/20',
+        Icon: FileText
+      };
+    }
+    if (procedureType === 'إعلان') {
+      return {
+        cardBorder: 'border-amber-200 hover:border-amber-300',
+        topStripe: 'bg-amber-500',
+        badge: 'bg-amber-50 text-amber-800 border-amber-200',
+        btn: 'bg-amber-600 hover:bg-amber-700 text-white shadow-amber-600/20',
+        Icon: Megaphone
+      };
+    }
+    return {
+      cardBorder: 'border-rose-200 hover:border-rose-300',
+      topStripe: 'bg-rose-600',
+      badge: 'bg-rose-50 text-rose-700 border-rose-200',
+      btn: 'bg-rose-600 hover:bg-rose-700 text-white shadow-rose-600/20',
+      Icon: AlertTriangle
+    };
+  };
+
+  const getStatusBadgeStyle = (status: string) => {
+    if (['تم القبول', 'تم الفصل فيه', 'تم الإعلان'].includes(status)) {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    }
+    if (['تم التقديم', 'تم الاستلام'].includes(status)) {
+      return 'bg-sky-50 text-sky-700 border-sky-200';
+    }
+    if (['تم الرفض', 'لم يتم الإعلان'].includes(status)) {
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    }
+    return 'bg-amber-50 text-amber-800 border-amber-200';
+  };
+
+  return (
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+      {/* Header & Filter Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-600 shrink-0">
+            <Link2 className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-black text-slate-900">الطلبات والإعلانات والإنذارات</h3>
+            <p className="text-[11px] text-slate-500 font-semibold mt-0.5">
+              عرض مباشر لكافة الطلبات والإعلانات والإنذارات المرتبطة بملف هذه القضية
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+          {[
+            { key: 'all', label: 'الكل', count: counts.all, activeClass: 'bg-slate-900 text-white border-slate-900' },
+            { key: 'طلب', label: 'الطلبات', count: counts.requests, activeClass: 'bg-blue-600 text-white border-blue-600' },
+            { key: 'إعلان', label: 'الإعلانات', count: counts.announcements, activeClass: 'bg-amber-600 text-white border-amber-600' },
+            { key: 'إنذار', label: 'الإنذارات', count: counts.warnings, activeClass: 'bg-rose-600 text-white border-rose-600' }
+          ].map((item) => {
+            const isSelected = typeFilter === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTypeFilter(item.key as any)}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-black whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition-all ${
+                  isSelected
+                    ? item.activeClass
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>{item.label}</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
+                  isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+                }`}>
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Linked Records List */}
+      {filteredRecords.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+            <Link2 className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-black text-slate-700">
+            {typeFilter === 'all'
+              ? 'لا توجد طلبات أو إعلانات أو إنذارات مرتبطة بهذه القضية حتى الآن'
+              : `لا توجد سجلات من نوع «${typeFilter}» مرتبطة بهذه القضية`}
+          </p>
+          <p className="text-xs text-slate-500 font-semibold">
+            عند ربط أي طلب أو إعلان أو إنذار بهذه القضية من قسم «الطلبات والإعلانات والإنذارات»، سيظهر هنا تلقائياً.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredRecords.map((record) => {
+            const style = getTypeStyle(record.procedureType);
+            const TypeIcon = style.Icon;
+            const dateInfo = getPrimaryRecordDateInfo(record);
+            const linkedTickets = getAgendaTicketsForRecord(agendaTickets, record.id);
+            const summary = extractRecordAccomplishedSummary(record, linkedTickets);
+            const attachmentsCount = Array.isArray(record.attachments) ? record.attachments.length : 0;
+
+            return (
+              <div
+                key={record.id}
+                className={`bg-white rounded-2xl border ${style.cardBorder} shadow-xs overflow-hidden transition-all`}
+              >
+                <div className={`h-1 w-full ${style.topStripe}`} />
+
+                <div className="p-4 space-y-3">
+                  {/* Top Row: Type, Ref, Date, Status, CTA */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-black ${style.badge}`}>
+                        <TypeIcon className="w-3.5 h-3.5" />
+                        <span>{record.procedureType}</span>
+                      </span>
+
+                      {record.referenceNumber && (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold font-mono">
+                          رقم: {record.referenceNumber}
+                        </span>
+                      )}
+
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-black ${getStatusBadgeStyle(record.status)}`}>
+                        {record.status}
+                      </span>
+
+                      {attachmentsCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold">
+                          <Paperclip className="w-3 h-3" />
+                          <span>{attachmentsCount} مرفق</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs text-slate-500 font-bold shrink-0">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{dateInfo.label}:</span>
+                      <span className="text-slate-800 font-mono">{dateInfo.value}</span>
+                    </div>
+                  </div>
+
+                  {/* Subject & Description */}
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-black text-slate-900 leading-snug">
+                      {record.subject || `${record.procedureType} بدون عنوان`}
+                    </h4>
+                    {record.description && record.description.trim() && (
+                      <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                        {record.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Authority / Bailiff Contextual Metadata */}
+                  {(record.submittedAuthority || record.bailiffOffice || record.bailiffName) && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 font-semibold pt-0.5">
+                      {record.submittedAuthority && (
+                        <span>الجهة المختصة: <strong className="text-slate-800">{record.submittedAuthority}</strong></span>
+                      )}
+                      {record.bailiffOffice && (
+                        <span>قلم المحضرين: <strong className="text-slate-800">{record.bailiffOffice}</strong></span>
+                      )}
+                      {record.bailiffName && (
+                        <span>اسم المحضر: <strong className="text-slate-800">{record.bailiffName}</strong></span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* What Was Accomplished (ما تم إنجازه) */}
+                  <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-slate-700 flex items-center gap-1.5">
+                        <BookmarkCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>ما تم إنجازه</span>
+                      </span>
+                      {linkedTickets.length > 0 && (
+                        <span className="text-[10px] font-bold text-slate-500">
+                          تذاكر المتابعة: {linkedTickets.length}
+                        </span>
+                      )}
+                    </div>
+
+                    {summary.workItems.length > 0 ? (
+                      <ul className="space-y-1">
+                        {summary.workItems.map((item) => (
+                          <li key={item.id} className="text-xs text-slate-700 font-semibold flex flex-wrap items-center gap-2">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            <span>{item.label}</span>
+                            {item.date && (
+                              <span className="text-[10px] text-slate-400 font-mono">({item.date})</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-600 font-semibold">
+                        الوضع الحالي للإجراء: <span className="font-black text-slate-800">{record.status}</span>
+                        {linkedTickets.length > 0 ? ' (متابعة مجدولة بالأجندة ولم يُسجل ما تم إنجازه بعد)' : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Notes (إن وجدت) */}
+                  {summary.notesList.length > 0 && (
+                    <div className="bg-amber-50/50 border border-amber-200/70 rounded-xl p-3 space-y-1">
+                      <span className="text-[11px] font-black text-amber-900 flex items-center gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5 text-amber-600" />
+                        <span>الملاحظات</span>
+                      </span>
+                      <div className="space-y-1">
+                        {summary.notesList.map((note, idx) => (
+                          <p key={idx} className="text-xs text-slate-700 font-medium leading-relaxed">
+                            {note}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Footer Action: Open Original Record */}
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecord(record)}
+                      className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-all shadow-sm active:scale-95 ${style.btn}`}
+                    >
+                      <span>{getOpenRecordButtonLabel(record.procedureType)}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </motion.div>
   );
 }

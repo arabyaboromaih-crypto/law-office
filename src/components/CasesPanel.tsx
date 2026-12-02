@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote } from '../types';
+import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { 
   Search, Plus, Gavel, FileText, UserCheck, Calendar, Archive, Eye, Printer, Download,
@@ -103,6 +103,9 @@ interface CasesPanelProps {
   returnToClient?: { id: string; name: string } | null;
   onSetReturnToClient?: (ret: { id: string; name: string } | null) => void;
   onSetSelectedClientIdForReturn?: (id: string | null) => void;
+  requestsNotices?: RequestNoticeRecord[];
+  agendaTickets?: AgendaTicket[];
+  onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
 // Cache the PDF worker blob URL globally to bypass iframe CORS/sandboxing in popup windows
@@ -139,7 +142,8 @@ export default function CasesPanel({
   onAddClient, onUpdateClient, onAddAuditLog, onAddTask,
   sessions = [], onAddSession, onUpdateSession, onDeleteSession, tasks = [], onNavigateToTab,
   externalSearchQuery, onClearExternalSearch, selectedCaseId, onClearSelectedCaseId,
-  returnToClient, onSetReturnToClient, onSetSelectedClientIdForReturn
+  returnToClient, onSetReturnToClient, onSetSelectedClientIdForReturn,
+  requestsNotices = [], agendaTickets = [], onOpenLinkedRequestNotice
 }: CasesPanelProps) {
   
   // Tab within panel: Cases vs Companies
@@ -5748,6 +5752,9 @@ export default function CasesPanel({
             users={users}
             sessions={sessions}
             clients={clients}
+            requestsNotices={requestsNotices}
+            agendaTickets={agendaTickets}
+            onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
             onUpdateCase={async (updated) => {
               await onUpdateCase(updated);
               setShowDocViewer(updated);

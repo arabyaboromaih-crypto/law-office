@@ -439,3 +439,111 @@ div.modal-content-container,
   column-gap: 0.2rem !important;
 }
 
+/* ==========================================================
+   REQUESTS & NOTICES HORIZONTAL BOARD (STRICTLY SCOPED)
+   ========================================================== */
+main:not(.re-dark-panel) .rn-scroll-board {
+  background: linear-gradient(180deg, #eef4fc 0%, #f8fbff 100%) !important;
+  border: 1.5px solid #b8cde8 !important;
+  box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.16),
+              inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board:hover {
+  transform: none !important;
+  border-color: #93b4df !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-header {
+  background: linear-gradient(135deg, #0f1e36 0%, #173056 58%, #1d3c6b 100%) !important;
+  border-bottom: 2px solid rgba(245, 176, 65, 0.55) !important;
+  color: #ffffff !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-header h4 {
+  color: #ffffff !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-header .rn-scroll-board-nav-btn {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border: 1px solid rgba(255, 255, 255, 0.26) !important;
+  color: #ffffff !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-header .rn-scroll-board-nav-btn:hover {
+  background-color: rgba(245, 176, 65, 0.28) !important;
+  border-color: rgba(245, 176, 65, 0.75) !important;
+  color: #fef3c7 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-scroll {
+  overflow-x: auto !important;
+  scroll-behavior: smooth !important;
+  -webkit-overflow-scrolling: touch !important;
+  overscroll-behavior-x: contain !important;
+  touch-action: pan-x pan-y !important;
+  scrollbar-width: auto !important;
+  scrollbar-color: #d99b26 #dce7f5 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-scroll::-webkit-scrollbar {
+  height: 10px !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-scroll::-webkit-scrollbar-track {
+  background: #dce7f5 !important;
+  border-radius: 999px !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-scroll::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, #d99b26 0%, #f5b041 100%) !important;
+  border-radius: 999px !important;
+  border: 2px solid #dce7f5 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board-scroll::-webkit-scrollbar-thumb:hover {
+  background: #c28516 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board table {
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board thead th {
+  background-color: #162c4e !important;
+  color: #f8fafc !important;
+  font-weight: 800 !important;
+  border-bottom: 2px solid rgba(245, 176, 65, 0.45) !important;
+  border-left: 1px solid rgba(148, 163, 184, 0.22) !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board thead th:last-child {
+  border-left: none !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board tbody tr {
+  background-color: #ffffff !important;
+  transition: background-color 0.15s ease !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board tbody tr:nth-child(even) {
+  background-color: #f4f8fe !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board tbody tr:hover td {
+  background-color: #fef7e6 !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board tbody td {
+  border-bottom: 1px solid #dbe6f4 !important;
+  border-left: 1px solid #e6eef8 !important;
+  color: #0f172a !important;
+  vertical-align: top !important;
+}
+
+main:not(.re-dark-panel) .rn-scroll-board tbody td:last-child {
+  border-left: none !important;
+}

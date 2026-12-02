@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket 
+  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType 
 } from './types';
 import { 
   initialUsers as seedUsers,
@@ -431,6 +431,21 @@ export default function App() {
         window.scrollTo({ top: saved.windowY, behavior: 'auto' });
       });
     }
+  };
+
+  const handleOpenLinkedRequestNotice = (
+    recordId: string,
+    procedureType?: RequestNoticeProcedureType
+  ) => {
+    if (!recordId) return;
+    setAgendaPreviewCaseId(null);
+    setSelectedCaseIdForDocViewer(null);
+    setCasesSearchQuery('');
+    setPendingRequestNoticeToOpen({ recordId, procedureType });
+    setActiveTab('requests');
+    try {
+      window.location.hash = 'requests';
+    } catch (e) {}
   };
 
   // Numbering system state
@@ -3191,6 +3206,9 @@ export default function App() {
                 returnToClient={returnToClient}
                 onSetReturnToClient={setReturnToClient}
                 onSetSelectedClientIdForReturn={setSelectedClientIdForReturn}
+                requestsNotices={requestsNotices}
+                agendaTickets={agendaTickets}
+                onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
               />
             </div>
           )}
@@ -3263,15 +3281,7 @@ export default function App() {
                     ).catch(() => {});
                   }
                 }}
-                onOpenLinkedRequestNotice={(recordId, procedureType) => {
-                  if (!recordId) return;
-                  setAgendaPreviewCaseId(null);
-                  setPendingRequestNoticeToOpen({ recordId, procedureType });
-                  setActiveTab('requests');
-                  try {
-                    window.location.hash = 'requests';
-                  } catch (e) {}
-                }}
+                onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
               />
               {agendaPreviewCaseId && (() => {
                 const previewCase = cases.find(c => c.id === agendaPreviewCaseId);
@@ -3283,6 +3293,9 @@ export default function App() {
                     users={users}
                     sessions={sessions}
                     clients={clients}
+                    requestsNotices={requestsNotices}
+                    agendaTickets={agendaTickets}
+                    onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
                     onUpdateCase={handleUpdateCase}
                     onAddSession={handleAddSession}
                     onUpdateSession={handleUpdateSession}
@@ -3445,6 +3458,9 @@ export default function App() {
                 selectedClientId={selectedClientIdForReturn}
                 onClearSelectedClientId={() => setSelectedClientIdForReturn(null)}
                 onSetSelectedClientIdForReturn={setSelectedClientIdForReturn}
+                requestsNotices={requestsNotices}
+                agendaTickets={agendaTickets}
+                onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
               />
             </div>
           )}

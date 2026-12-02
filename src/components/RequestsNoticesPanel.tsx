@@ -34,7 +34,9 @@ import {
   Loader2,
   BookmarkCheck,
   Clock,
-  CalendarPlus
+  CalendarPlus,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import {
   AgendaTicket,
@@ -412,7 +414,7 @@ function createInitialRequestFormState(): RequestFormState {
 function createRequestFormStateFromRecord(record: RequestNoticeRecord): RequestFormState {
   return {
     referenceNumber: record.referenceNumber || '',
-    issueDate: record.issueDate || '',
+    issueDate: record.issueDate || getTodayCairoDate(),
     subject: record.subject || '',
     description: record.description || '',
     notes: record.notes || '',
@@ -448,7 +450,7 @@ function createInitialAnnouncementFormState(): AnnouncementFormState {
 function createAnnouncementFormStateFromRecord(record: RequestNoticeRecord): AnnouncementFormState {
   return {
     referenceNumber: record.referenceNumber || '',
-    issueDate: record.issueDate || '',
+    issueDate: record.issueDate || getTodayCairoDate(),
     subject: record.subject || '',
     description: record.description || '',
     notes: record.notes || '',
@@ -486,7 +488,7 @@ function createInitialWarningFormState(): WarningFormState {
 function createWarningFormStateFromRecord(record: RequestNoticeRecord): WarningFormState {
   return {
     referenceNumber: record.referenceNumber || '',
-    issueDate: record.issueDate || '',
+    issueDate: record.issueDate || getTodayCairoDate(),
     subject: record.subject || '',
     description: record.description || '',
     notes: record.notes || '',
@@ -556,6 +558,17 @@ export default function RequestsNoticesPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const isSubmittingRef = useRef(false);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  const scrollTableHorizontally = (direction: 'right' | 'left') => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const step = Math.max(240, Math.round(el.clientWidth * 0.55));
+    el.scrollBy({
+      left: direction === 'right' ? step : -step,
+      behavior: 'smooth'
+    });
+  };
 
   // Scoped Form Upload Status
   const [isUploadingFormFiles, setIsUploadingFormFiles] = useState(false);
@@ -1866,10 +1879,6 @@ export default function RequestsNoticesPanel({
       setFormError('يرجى إدخال رقم الطلب.');
       return;
     }
-    if (!requestFormState.issueDate) {
-      setFormError('يرجى تحديد تاريخ تحرير الطلب.');
-      return;
-    }
     if (!trimmedSubject) {
       setFormError('يرجى إدخال موضوع الطلب.');
       return;
@@ -1911,13 +1920,15 @@ export default function RequestsNoticesPanel({
 
     const nowIso = new Date().toISOString();
     const resolvedStatus = requestFormState.requestStatus || 'قيد الإعداد';
+    const resolvedIssueDate =
+      requestFormState.issueDate || editingRecord?.issueDate || getTodayCairoDate();
 
     const recordToSave: RequestNoticeRecord = {
       id: targetId,
       tabKey: 'requests',
       procedureType: 'طلب',
       referenceNumber: trimmedRef,
-      issueDate: requestFormState.issueDate,
+      issueDate: resolvedIssueDate,
       subject: trimmedSubject,
       description: requestFormState.description.trim(),
       notes: requestFormState.notes.trim(),
@@ -1959,10 +1970,6 @@ export default function RequestsNoticesPanel({
       setFormError('يرجى إدخال رقم الإعلان.');
       return;
     }
-    if (!announcementFormState.issueDate) {
-      setFormError('يرجى تحديد تاريخ تحرير الإعلان.');
-      return;
-    }
     if (!trimmedSubject) {
       setFormError('يرجى إدخال موضوع الإعلان.');
       return;
@@ -2000,13 +2007,15 @@ export default function RequestsNoticesPanel({
 
     const nowIso = new Date().toISOString();
     const resolvedStatus = announcementFormState.bailiffStatus || 'ما زال بقلم المحضرين';
+    const resolvedIssueDate =
+      announcementFormState.issueDate || editingRecord?.issueDate || getTodayCairoDate();
 
     const recordToSave: RequestNoticeRecord = {
       id: targetId,
       tabKey: 'announcements',
       procedureType: 'إعلان',
       referenceNumber: trimmedRef,
-      issueDate: announcementFormState.issueDate,
+      issueDate: resolvedIssueDate,
       subject: trimmedSubject,
       description: announcementFormState.description.trim(),
       notes: announcementFormState.notes.trim(),
@@ -2050,10 +2059,6 @@ export default function RequestsNoticesPanel({
       setFormError('يرجى إدخال رقم الإنذار.');
       return;
     }
-    if (!warningFormState.issueDate) {
-      setFormError('يرجى تحديد تاريخ تحرير الإنذار.');
-      return;
-    }
     if (!trimmedSubject) {
       setFormError('يرجى إدخال موضوع الإنذار.');
       return;
@@ -2091,13 +2096,15 @@ export default function RequestsNoticesPanel({
 
     const nowIso = new Date().toISOString();
     const resolvedStatus = warningFormState.bailiffStatus || 'ما زال بقلم المحضرين';
+    const resolvedIssueDate =
+      warningFormState.issueDate || editingRecord?.issueDate || getTodayCairoDate();
 
     const recordToSave: RequestNoticeRecord = {
       id: targetId,
       tabKey: 'warnings',
       procedureType: 'إنذار',
       referenceNumber: trimmedRef,
-      issueDate: warningFormState.issueDate,
+      issueDate: resolvedIssueDate,
       subject: trimmedSubject,
       description: warningFormState.description.trim(),
       notes: warningFormState.notes.trim(),
@@ -2719,7 +2726,7 @@ export default function RequestsNoticesPanel({
                   </div>
 
                   <FormField
-                    label="١. موضوع التذكرة"
+                    label="موضوع التذكرة"
                     required
                     value={ticketDraft.title}
                     onChange={(e) =>
@@ -2730,7 +2737,7 @@ export default function RequestsNoticesPanel({
 
                   <FormGrid cols={2}>
                     <FormField
-                      label="٢. تاريخ المتابعة"
+                      label="تاريخ المتابعة"
                       type="date"
                       required
                       value={ticketDraft.followUpDate}
@@ -2739,7 +2746,7 @@ export default function RequestsNoticesPanel({
                       }
                     />
 
-                    <FormField label="٣. حالة التذكرة" required>
+                    <FormField label="حالة التذكرة" required>
                       <select
                         value={ticketDraft.status}
                         onChange={(e) =>
@@ -2759,7 +2766,7 @@ export default function RequestsNoticesPanel({
                     </FormField>
                   </FormGrid>
 
-                  <FormField label="٤. تفاصيل ما يجب متابعته">
+                  <FormField label="تفاصيل ما يجب متابعته">
                     <textarea
                       rows={2}
                       value={ticketDraft.followUpDetails}
@@ -2982,45 +2989,31 @@ export default function RequestsNoticesPanel({
 
   return (
     <div className="space-y-4 animate-fadeIn" dir="rtl">
-      {/* Section Header */}
+      {/* Compact Section Header */}
       <div className="re-dark-panel bg-slate-900 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-4 sm:p-5 text-white shadow-lg border border-slate-800 relative overflow-hidden">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 bg-amber-500/20 border border-amber-500/35 rounded-xl flex items-center justify-center text-amber-400 shrink-0">
-              <ScrollText className="w-5 h-5 sm:w-6 sm:h-6" />
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 bg-amber-500/20 border border-amber-500/35 rounded-xl flex items-center justify-center text-amber-400 shrink-0">
+              <ScrollText className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-black tracking-tight text-white">
+              <h2 className="text-base sm:text-xl font-black tracking-tight text-white">
                 الطلبات والإعلانات والإنذارات
               </h2>
               <p className="text-xs text-slate-300 font-medium mt-0.5 leading-relaxed">
-                قسم مستقل لإدارة ومتابعة الطلبات القضائية والإعلانات القانونية والإنذارات الرسمية
+                متابعة وإدارة الطلبات القضائية والإعلانات والإنذارات الرسمية من مكان واحد
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-300 border-t md:border-t-0 border-slate-800 pt-3 md:pt-0 shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">الطلبات:</span>
-              <span className="font-mono tabular-nums font-bold text-white">
-                {recordsByTab.requests.length}
-              </span>
-            </div>
-            <span className="text-slate-600" aria-hidden="true">/</span>
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">الإعلانات:</span>
-              <span className="font-mono tabular-nums font-bold text-white">
-                {recordsByTab.announcements.length}
-              </span>
-            </div>
-            <span className="text-slate-600" aria-hidden="true">/</span>
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">الإنذارات:</span>
-              <span className="font-mono tabular-nums font-bold text-white">
-                {recordsByTab.warnings.length}
-              </span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => openAddForTab(activeTab)}
+            className="min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs sm:text-sm px-4 py-2 rounded-xl inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>{currentConfig.addButtonLabel}</span>
+          </button>
         </div>
       </div>
 
@@ -3065,8 +3058,8 @@ export default function RequestsNoticesPanel({
         </div>
       )}
 
-      {/* Main Navigation Tabs */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-xs">
+      {/* Unified Navigation Tabs + Search & Filter Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 shadow-xs space-y-3.5">
         <div
           role="tablist"
           aria-label="أقسام الطلبات والإعلانات والإنذارات"
@@ -3087,7 +3080,7 @@ export default function RequestsNoticesPanel({
                 aria-selected={isActive}
                 aria-controls={`tab-panel-${tabId}`}
                 onClick={() => handleTabSwitch(tabId)}
-                className={`min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
+                className={`min-h-[44px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap border ${
                   isActive
                     ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm font-black'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
@@ -3096,8 +3089,8 @@ export default function RequestsNoticesPanel({
                 <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-slate-950' : 'text-slate-500'}`} />
                 <span className="truncate">{cfg.label}</span>
                 <span
-                  className={`font-mono tabular-nums text-[11px] font-bold ${
-                    isActive ? 'text-slate-900/80' : 'text-slate-400'
+                  className={`font-mono tabular-nums text-[11px] font-black ${
+                    isActive ? 'text-slate-950/80' : 'text-slate-500'
                   }`}
                 >
                   ({count})
@@ -3105,6 +3098,80 @@ export default function RequestsNoticesPanel({
               </button>
             );
           })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center pt-1 border-t border-slate-100">
+          {/* Search Input */}
+          <div className="lg:col-span-5 relative">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={currentFilters.searchQuery}
+              onChange={(e) => updateCurrentTabFilter({ searchQuery: e.target.value })}
+              placeholder={currentConfig.searchPlaceholder}
+              aria-label={`بحث داخل ${currentConfig.label}`}
+              className="w-full min-h-[40px] pr-9 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          {/* Linked Entity Filter */}
+          <div className="lg:col-span-3 relative">
+            <Filter className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <select
+              value={currentFilters.linkTypeFilter}
+              onChange={(e) => updateCurrentTabFilter({ linkTypeFilter: e.target.value })}
+              aria-label={`تصفية حسب الارتباط في ${currentConfig.label}`}
+              className="w-full min-h-[40px] pr-8 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <option value="الكل">كل الارتباطات</option>
+              <option value="case">مرتبط بقضية</option>
+              <option value="client">مرتبط بموكل</option>
+              <option value="company">مرتبط بشركة</option>
+              <option value="none">بدون ارتباط</option>
+            </select>
+          </div>
+
+          {/* Status Filter */}
+          <div className="lg:col-span-2">
+            <select
+              value={currentFilters.statusFilter}
+              onChange={(e) => updateCurrentTabFilter({ statusFilter: e.target.value })}
+              aria-label={`تصفية حسب حالة ${currentConfig.label}`}
+              className="w-full min-h-[40px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <option value="الكل">كل الحالات</option>
+              {currentConfig.statuses.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Date Filter + Reset */}
+          <div className="lg:col-span-2 flex items-center gap-2">
+            <div className="relative flex-1">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="date"
+                value={currentFilters.dateFilter}
+                onChange={(e) => updateCurrentTabFilter({ dateFilter: e.target.value })}
+                aria-label={`تصفية حسب تاريخ ${currentConfig.label}`}
+                className="w-full min-h-[40px] pr-8 pl-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono tabular-nums text-slate-800"
+              />
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetCurrentTabFilters}
+                title="إعادة ضبط البحث والتصفية"
+                className="min-h-[40px] min-w-[40px] px-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -3115,166 +3182,105 @@ export default function RequestsNoticesPanel({
         aria-labelledby={`tab-btn-${activeTab}`}
         className="space-y-4"
       >
-        {/* Tab Subheader, Add Button & Search/Filter Toolbar */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-          {/* Row 1: Tab Title & Add New CTA */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-start sm:items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
+        {/* Distinct, High-Clarity Horizontally Scrolling List */}
+        <div className="rn-scroll-board rounded-2xl overflow-hidden">
+          <div className="rn-scroll-board-header px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
                 <CurrentTabIcon className="w-4 h-4" />
               </div>
-              <div>
-                <h3 className="text-sm sm:text-base font-black text-slate-900">
-                  سجل {currentConfig.label}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
+                    جدول {currentConfig.label}
+                  </h4>
+                  <span className="font-mono tabular-nums text-[11px] font-black px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200">
+                    {filteredRecords.length}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 hidden sm:block truncate">
                   {currentConfig.description}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => openAddForTab(activeTab)}
-              className="min-h-[42px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs sm:text-sm px-4 py-2 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs whitespace-nowrap shrink-0 self-start sm:self-auto"
+            {/* Horizontal Scroll Controls for Mobile & Desktop */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px] text-amber-200/90 font-semibold hidden md:inline ml-1">
+                مرّر أفقيًا للتنقل بين الأعمدة
+              </span>
+              <button
+                type="button"
+                onClick={() => scrollTableHorizontally('right')}
+                title="تمرير لليمين"
+                aria-label="تمرير الجدول لليمين"
+                className="rn-scroll-board-nav-btn min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>يمين</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollTableHorizontally('left')}
+                title="تمرير لليسار"
+                aria-label="تمرير الجدول لليسار"
+                className="rn-scroll-board-nav-btn min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <span>يسار</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div ref={tableScrollRef} className="rn-scroll-board-scroll">
+            <table
+              className={`w-full text-right ${
+                activeTab === 'announcements' ? 'min-w-[980px]' : 'min-w-[1160px]'
+              }`}
             >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>{currentConfig.addButtonLabel}</span>
-            </button>
-          </div>
-
-          {/* Row 2: Search & Filter Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-center">
-            {/* Search Input */}
-            <div className="lg:col-span-5 relative">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={currentFilters.searchQuery}
-                onChange={(e) => updateCurrentTabFilter({ searchQuery: e.target.value })}
-                placeholder={currentConfig.searchPlaceholder}
-                aria-label={`بحث داخل ${currentConfig.label}`}
-                className="w-full min-h-[42px] pr-9 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            {/* Linked Entity Filter */}
-            <div className="lg:col-span-3 relative">
-              <Filter className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <select
-                value={currentFilters.linkTypeFilter}
-                onChange={(e) => updateCurrentTabFilter({ linkTypeFilter: e.target.value })}
-                aria-label={`تصفية حسب الارتباط في ${currentConfig.label}`}
-                className="w-full min-h-[42px] pr-8 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer"
-              >
-                <option value="الكل">كل الارتباطات</option>
-                <option value="case">مرتبط بقضية</option>
-                <option value="client">مرتبط بموكل</option>
-                <option value="company">مرتبط بشركة</option>
-                <option value="none">بدون ارتباط</option>
-              </select>
-            </div>
-
-            {/* Status Filter */}
-            <div className="lg:col-span-2">
-              <select
-                value={currentFilters.statusFilter}
-                onChange={(e) => updateCurrentTabFilter({ statusFilter: e.target.value })}
-                aria-label={`تصفية حسب حالة ${currentConfig.label}`}
-                className="w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer"
-              >
-                <option value="الكل">كل الحالات</option>
-                {currentConfig.statuses.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Date Filter + Reset */}
-            <div className="lg:col-span-2 flex items-center gap-2">
-              <div className="relative flex-1">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={currentFilters.dateFilter}
-                  onChange={(e) => updateCurrentTabFilter({ dateFilter: e.target.value })}
-                  aria-label={`تصفية حسب تاريخ ${currentConfig.label}`}
-                  className="w-full min-h-[42px] pr-8 pl-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono tabular-nums text-slate-800"
-                />
-              </div>
-
-              {hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={resetCurrentTabFilters}
-                  title="إعادة ضبط البحث والتصفية"
-                  className="min-h-[42px] min-w-[42px] px-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Independent Table for the Active Tab */}
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
-            <h4 className="text-xs sm:text-sm font-black text-slate-800">
-              جدول {currentConfig.label}
-            </h4>
-            <span className="text-xs text-slate-500 font-medium tabular-nums">
-              النتائج المعروضة: <strong className="text-slate-800 font-mono">{filteredRecords.length}</strong>
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-right border-collapse">
               <thead>
-                <tr className="bg-slate-50 text-slate-700 text-xs font-bold border-b border-slate-200">
-                  <th className="py-3 px-4 whitespace-nowrap">{currentConfig.refLabel}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">تاريخ التحرير</th>
-                  <th className="py-3 px-4 whitespace-nowrap">موضوع الإجراء</th>
+                <tr className="text-xs font-extrabold">
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[115px]">{currentConfig.refLabel}</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[115px]">تاريخ التحرير</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[210px]">موضوع الإجراء</th>
                   {activeTab === 'requests' ? (
                     <>
-                      <th className="py-3 px-4 whitespace-nowrap">الجهة المقدَّم إليها</th>
-                      <th className="py-3 px-4 whitespace-nowrap">تاريخ التقديم</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">الجهة المقدَّم إليها</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[125px]">تاريخ التقديم</th>
                     </>
                   ) : (
                     <>
-                      <th className="py-3 px-4 whitespace-nowrap">قلم المحضرين / المحضر</th>
-                      <th className="py-3 px-4 whitespace-nowrap">التسليم والعنوان</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">قلم المحضرين / المحضر</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">التسليم والعنوان</th>
                     </>
                   )}
-                  <th className="py-3 px-4 whitespace-nowrap">الارتباط</th>
-                  <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
-                  <th className="py-3 px-4 whitespace-nowrap">ملاحظات</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[180px]">الارتباط</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">الحالة</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">ملاحظات</th>
                   {activeTab === 'requests' && (
-                    <th className="py-3 px-4 whitespace-nowrap">مستندات الطلب</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap min-w-[260px]">مستندات الطلب</th>
                   )}
                   {activeTab === 'warnings' && (
-                    <th className="py-3 px-4 whitespace-nowrap">مستندات الإنذار</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap min-w-[260px]">مستندات الإنذار</th>
                   )}
-                  <th className="py-3 px-4 whitespace-nowrap text-center">إجراء</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap text-center min-w-[205px]">إجراء</th>
                 </tr>
               </thead>
-              <tbody className="text-xs text-slate-700 divide-y divide-slate-100">
+              <tbody className="text-xs sm:text-[13px] text-slate-800">
                 {filteredRecords.length === 0 ? (
                   <tr>
                     <td colSpan={activeTab === 'announcements' ? 9 : 10} className="py-12 px-4 text-center">
                       <div className="max-w-md mx-auto space-y-3">
-                        <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mx-auto">
+                        <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 mx-auto">
                           <CurrentTabIcon className="w-6 h-6" />
                         </div>
                         <div className="space-y-1">
-                          <p className="text-sm font-black text-slate-800">
+                          <p className="text-sm font-black text-slate-900">
                             {hasActiveFilters
                               ? `لا توجد نتائج مطابقة للبحث أو التصفية في ${currentConfig.label}`
                               : currentConfig.emptyTitle}
                           </p>
-                          <p className="text-xs text-slate-500 leading-relaxed">
+                          <p className="text-xs text-slate-600 leading-relaxed">
                             {hasActiveFilters
                               ? 'يمكنك تعديل كلمات البحث أو إعادة ضبط فلاتر التصفية لعرض جميع السجلات.'
                               : currentConfig.emptySubtitle}
@@ -3306,8 +3312,8 @@ export default function RequestsNoticesPanel({
                   </tr>
                 ) : (
                   filteredRecords.map((record) => (
-                    <tr key={record.id} className="hover:bg-slate-50/70 transition-colors align-top">
-                      <td className="py-3 px-4 font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                    <tr key={record.id} className="align-top">
+                      <td className="py-3.5 px-4 font-mono tabular-nums font-black text-slate-950 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => handleOpenDetailsModal(record)}
@@ -3316,19 +3322,19 @@ export default function RequestsNoticesPanel({
                           {record.referenceNumber}
                         </button>
                       </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {record.issueDate}
+                      <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-slate-700 whitespace-nowrap">
+                        {record.issueDate || '-'}
                       </td>
-                      <td className="py-3 px-4 max-w-[220px]">
+                      <td className="py-3.5 px-4 min-w-[210px] max-w-[280px]">
                         <button
                           type="button"
                           onClick={() => handleOpenDetailsModal(record)}
-                          className="font-bold text-slate-900 hover:text-amber-800 leading-snug text-right cursor-pointer"
+                          className="font-black text-slate-950 hover:text-amber-800 leading-relaxed text-right cursor-pointer break-words"
                         >
                           {record.subject}
                         </button>
                         {record.description && (
-                          <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2 leading-relaxed">
+                          <div className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
                             {record.description}
                           </div>
                         )}
@@ -3336,29 +3342,29 @@ export default function RequestsNoticesPanel({
 
                       {activeTab === 'requests' ? (
                         <>
-                          <td className="py-3 px-4 text-slate-700 font-medium">
+                          <td className="py-3.5 px-4 min-w-[175px] max-w-[240px] text-slate-800 font-semibold leading-relaxed">
                             {record.submittedAuthority || '-'}
                           </td>
-                          <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-slate-700 whitespace-nowrap">
                             {record.submissionDate || '-'}
                           </td>
                         </>
                       ) : (
                         <>
-                          <td className="py-3 px-4 text-slate-700">
-                            <div className="font-semibold text-slate-800">{record.bailiffOffice || '-'}</div>
+                          <td className="py-3.5 px-4 min-w-[175px] max-w-[230px] text-slate-800">
+                            <div className="font-bold text-slate-900 leading-relaxed">{record.bailiffOffice || '-'}</div>
                             {record.bailiffName && (
-                              <div className="text-[11px] text-slate-500 mt-0.5">
+                              <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
                                 المحضر: {record.bailiffName}
                               </div>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-slate-600 max-w-[200px]">
-                            <div className="font-mono tabular-nums">
+                          <td className="py-3.5 px-4 min-w-[175px] max-w-[230px] text-slate-700">
+                            <div className="font-mono tabular-nums font-semibold">
                               {record.bailiffDeliveryDate || '-'}
                             </div>
                             {record.serviceAddress && (
-                              <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">
+                              <div className="text-[11px] text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
                                 {record.serviceAddress}
                               </div>
                             )}
@@ -3366,24 +3372,24 @@ export default function RequestsNoticesPanel({
                         </>
                       )}
 
-                      <td className="py-3 px-4 max-w-[200px]">
+                      <td className="py-3.5 px-4 min-w-[180px] max-w-[240px]">
                         {record.linkedEntityType && record.linkedEntityId ? (
-                          <div>
-                            <span className="inline-block text-[10px] font-black text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md mb-1">
+                          <div className="space-y-1">
+                            <span className="inline-block text-[10px] font-black text-amber-900 bg-amber-100/80 border border-amber-300 px-2 py-0.5 rounded-md">
                               {LINK_TYPE_LABELS[record.linkedEntityType]}
                             </span>
-                            <div className="font-bold text-slate-800 text-[11px] leading-snug">
+                            <div className="font-bold text-slate-900 text-[11.5px] leading-relaxed break-words">
                               {record.linkedEntityName || record.linkedEntityId}
                             </div>
                           </div>
                         ) : (
-                          <span className="text-slate-400">بدون ارتباط</span>
+                          <span className="text-slate-500 text-xs">بدون ارتباط</span>
                         )}
                       </td>
 
-                      <td className="py-3 px-4 whitespace-nowrap">
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-[11px] font-bold ${getStatusBadgeClasses(
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-[11px] font-black ${getStatusBadgeClasses(
                             record.status
                           )}`}
                         >
@@ -3391,19 +3397,19 @@ export default function RequestsNoticesPanel({
                         </span>
                       </td>
 
-                      <td className="py-3 px-4 text-slate-500 max-w-[190px]">
+                      <td className="py-3.5 px-4 min-w-[195px] max-w-[260px] text-slate-700">
                         <div className="space-y-1.5">
-                          <span className="line-clamp-2 block">{record.notes || '-'}</span>
+                          <span className="line-clamp-2 block leading-relaxed">{record.notes || '-'}</span>
                           {(() => {
                             const recTickets = ticketsByRecordId.get(record.id) || [];
                             if (recTickets.length === 0) return null;
                             const activeCount = recTickets.filter((t) => t.status === 'قيد المتابعة').length;
                             return (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 bg-teal-50 text-teal-800 text-[10px] font-black">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-300 bg-teal-50 text-teal-900 text-[10px] font-black whitespace-nowrap">
                                 <Clock className="w-3 h-3 shrink-0" />
                                 <span>
                                   {activeCount > 0
-                                    ? `${activeCount} تذكرة أجندة قيد المتابعة`
+                                    ? `${activeCount} تذكرة قيد المتابعة`
                                     : `${recTickets.length} تذكرة بالأجندة`}
                                 </span>
                               </span>
@@ -3415,7 +3421,7 @@ export default function RequestsNoticesPanel({
                       {activeTab !== 'announcements' && (() => {
                         const rowAttachments = getScopedRecordAttachments(record);
                         return (
-                          <td className="py-3 px-4 min-w-[230px] max-w-[300px]">
+                          <td className="py-3.5 px-4 min-w-[260px] max-w-[330px]">
                             <div className="space-y-2">
                               {rowAttachments.length > 0 ? (
                                 <div className="space-y-1.5">
@@ -3426,14 +3432,14 @@ export default function RequestsNoticesPanel({
                                         key={att.id}
                                         className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
                                       >
-                                        <div className="min-w-0 flex items-center gap-1.5">
+                                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
                                           <span
                                             className={`px-1.5 py-0.5 rounded border text-[9px] font-black shrink-0 ${badge.badgeClass}`}
                                           >
                                             {badge.label}
                                           </span>
                                           <span
-                                            className="text-[11px] font-bold text-slate-800 truncate"
+                                            className="text-[11px] font-bold text-slate-900 truncate"
                                             title={att.name}
                                           >
                                             {att.name}
@@ -3444,26 +3450,26 @@ export default function RequestsNoticesPanel({
                                             type="button"
                                             onClick={() => setPreviewAttachment(att)}
                                             title="معاينة"
-                                            className="p-1 rounded bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 hover:text-amber-700 cursor-pointer"
+                                            className="p-1.5 rounded bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 hover:text-amber-700 cursor-pointer"
                                           >
-                                            <Eye className="w-3 h-3" />
+                                            <Eye className="w-3.5 h-3.5" />
                                           </button>
                                           <a
                                             href={getAttachmentOpenHref(att)}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             title="فتح"
-                                            className="p-1 rounded bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 hover:text-blue-700 inline-flex items-center justify-center"
+                                            className="p-1.5 rounded bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 hover:text-blue-700 inline-flex items-center justify-center"
                                           >
-                                            <ExternalLink className="w-3 h-3" />
+                                            <ExternalLink className="w-3.5 h-3.5" />
                                           </a>
                                           <button
                                             type="button"
                                             onClick={() => void downloadFile(att)}
                                             title="تنزيل"
-                                            className="p-1 rounded bg-white hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 cursor-pointer"
+                                            className="p-1.5 rounded bg-white hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 cursor-pointer"
                                           >
-                                            <Download className="w-3 h-3" />
+                                            <Download className="w-3.5 h-3.5" />
                                           </button>
                                         </div>
                                       </div>
@@ -3471,15 +3477,15 @@ export default function RequestsNoticesPanel({
                                   })}
                                 </div>
                               ) : (
-                                <div className="text-[11px] text-slate-400">لا توجد مستندات مرفقة</div>
+                                <div className="text-[11px] text-slate-500">لا توجد مستندات مرفقة</div>
                               )}
 
                               <button
                                 type="button"
                                 onClick={() => handleOpenDocsModal(record)}
-                                className="min-h-[30px] px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-900 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                className="min-h-[32px] px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-300 hover:border-amber-400 text-slate-800 hover:text-amber-900 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                               >
-                                <Paperclip className="w-3 h-3" />
+                                <Paperclip className="w-3.5 h-3.5" />
                                 <span>
                                   {rowAttachments.length > 0
                                     ? `إدارة المستندات (${rowAttachments.length})`
@@ -3491,12 +3497,12 @@ export default function RequestsNoticesPanel({
                         );
                       })()}
 
-                      <td className="py-3 px-4 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap min-w-[205px]">
+                        <div className="inline-flex items-center justify-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleOpenDetailsModal(record)}
-                            className="min-h-[34px] px-3 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            className="min-h-[36px] px-3 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-950 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>التفاصيل والتذاكر</span>
@@ -3504,7 +3510,7 @@ export default function RequestsNoticesPanel({
                           <button
                             type="button"
                             onClick={() => handleOpenEditModal(record)}
-                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-300 hover:border-amber-400 text-slate-800 hover:text-amber-900 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>تعديل</span>
@@ -3532,7 +3538,7 @@ export default function RequestsNoticesPanel({
         description={
           editingRecord
             ? 'تحديث بيانات الطلب مع الحفاظ على معرّفه وارتباطاته ومستنداته'
-            : 'نموذج مستقل مخصص لتسجيل الطلبات القضائية والإدارية وربطها بالنظام'
+            : 'أدخل بيانات الطلب واربطه بالقضية أو الموكل أو الشركة'
         }
         icon={FileText}
         size="2xl"
@@ -3557,7 +3563,7 @@ export default function RequestsNoticesPanel({
           </div>
         }
       >
-        <form id="request-only-form" onSubmit={handleSubmitRequestForm} className="space-y-5">
+        <form id="request-only-form" onSubmit={handleSubmitRequestForm} className="space-y-4">
           {formError && (
             <div
               role="alert"
@@ -3568,23 +3574,16 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
-          {/* أولاً: البيانات الأساسية للطلب */}
+          {/* البيانات الأساسية للطلب */}
           <FormCard
-            title="أولاً: البيانات الأساسية للطلب"
-            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الطلبات"
+            title="البيانات الأساسية للطلب"
+            subtitle="رقم القيد والموضوع والتفاصيل"
             icon={FileText}
           >
             <div className="space-y-4">
-              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
-                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
-                  طلب — تبويب الطلبات فقط
-                </span>
-              </div>
-
               <FormGrid cols={2}>
                 <FormField
-                  label="١. رقم الطلب"
+                  label="رقم الطلب"
                   required
                   value={requestFormState.referenceNumber}
                   onChange={(e) =>
@@ -3593,27 +3592,17 @@ export default function RequestsNoticesPanel({
                   placeholder="أدخل رقم الطلب"
                 />
                 <FormField
-                  label="٢. تاريخ تحرير الطلب"
-                  type="date"
+                  label="موضوع الطلب"
                   required
-                  value={requestFormState.issueDate}
+                  value={requestFormState.subject}
                   onChange={(e) =>
-                    setRequestFormState((p) => ({ ...p, issueDate: e.target.value }))
+                    setRequestFormState((p) => ({ ...p, subject: e.target.value }))
                   }
+                  placeholder="أدخل موضوع الطلب"
                 />
               </FormGrid>
 
-              <FormField
-                label="٣. موضوع الطلب"
-                required
-                value={requestFormState.subject}
-                onChange={(e) =>
-                  setRequestFormState((p) => ({ ...p, subject: e.target.value }))
-                }
-                placeholder="أدخل موضوع الطلب"
-              />
-
-              <FormField label="٤. وصف الطلب أو مضمونه">
+              <FormField label="وصف الطلب أو مضمونه">
                 <textarea
                   rows={3}
                   value={requestFormState.description}
@@ -3625,7 +3614,7 @@ export default function RequestsNoticesPanel({
                 />
               </FormField>
 
-              <FormField label="٥. ملاحظات إضافية">
+              <FormField label="ملاحظات إضافية">
                 <textarea
                   rows={2}
                   value={requestFormState.notes}
@@ -3639,10 +3628,55 @@ export default function RequestsNoticesPanel({
             </div>
           </FormCard>
 
-          {/* ثانياً: ربط الطلب */}
+          {/* بيانات تقديم الطلب */}
+          <FormCard
+            title="بيانات تقديم الطلب"
+            subtitle="الجهة المقدَّم إليها وتاريخ التقديم وحالته"
+            icon={ScrollText}
+          >
+            <div className="space-y-4">
+              <FormField
+                label="الجهة المقدَّم إليها الطلب"
+                required
+                value={requestFormState.submittedAuthority}
+                onChange={(e) =>
+                  setRequestFormState((p) => ({ ...p, submittedAuthority: e.target.value }))
+                }
+                placeholder="مثال: محكمة جنوب القاهرة / نيابة المعادي / مصلحة الشهر العقاري"
+              />
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="تاريخ تقديم الطلب"
+                  type="date"
+                  value={requestFormState.submissionDate}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, submissionDate: e.target.value }))
+                  }
+                />
+                <FormField label="حالة الطلب" required>
+                  <select
+                    value={requestFormState.requestStatus}
+                    onChange={(e) =>
+                      setRequestFormState((p) => ({ ...p, requestStatus: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {REQUEST_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+            </div>
+          </FormCard>
+
+          {/* ربط الطلب */}
           {renderEntityLinkerCard(
-            'ثانياً: ربط الطلب',
-            'اربط الطلب بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            'ربط الطلب',
+            'اربط الطلب بقضية أو موكل أو شركة مسجلة',
             requestFormState,
             (nextType) =>
               setRequestFormState((p) =>
@@ -3672,61 +3706,16 @@ export default function RequestsNoticesPanel({
               }))
           )}
 
-          {/* ثالثاً: بيانات تقديم الطلب */}
-          <FormCard
-            title="ثالثاً: بيانات الطلب"
-            subtitle="بيانات الجهة المقدَّم إليها الطلب وتاريخ التقديم وحالته"
-            icon={ScrollText}
-          >
-            <div className="space-y-4">
-              <FormField
-                label="١. الجهة المقدَّم إليها الطلب"
-                required
-                value={requestFormState.submittedAuthority}
-                onChange={(e) =>
-                  setRequestFormState((p) => ({ ...p, submittedAuthority: e.target.value }))
-                }
-                placeholder="مثال: محكمة جنوب القاهرة / نيابة المعادي / مصلحة الشهر العقاري"
-              />
-
-              <FormGrid cols={2}>
-                <FormField
-                  label="٢. تاريخ تقديم الطلب"
-                  type="date"
-                  value={requestFormState.submissionDate}
-                  onChange={(e) =>
-                    setRequestFormState((p) => ({ ...p, submissionDate: e.target.value }))
-                  }
-                />
-                <FormField label="٣. حالة الطلب" required>
-                  <select
-                    value={requestFormState.requestStatus}
-                    onChange={(e) =>
-                      setRequestFormState((p) => ({ ...p, requestStatus: e.target.value }))
-                    }
-                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                  >
-                    {REQUEST_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-              </FormGrid>
-            </div>
-          </FormCard>
-
-          {/* رابعاً: مستندات الطلب */}
+          {/* مستندات الطلب */}
           {renderFormAttachmentsCard('طلب', requestAttachments, requestFormFileInputRef)}
 
-          {/* خامساً: تذكرة الأجندة */}
+          {/* تذكرة الأجندة */}
           {renderAgendaTicketCard(
             'طلب',
             requestFormState.referenceNumber,
             requestFormState.subject,
             requestFormState,
-            'خامساً: تذكرة الأجندة'
+            'تذكرة الأجندة'
           )}
         </form>
       </BaseModal>
@@ -3743,7 +3732,7 @@ export default function RequestsNoticesPanel({
         description={
           editingRecord
             ? 'تحديث بيانات الإعلان مع الحفاظ على معرّفه وارتباطاته المسجلة'
-            : 'نموذج مستقل مخصص لتسجيل الإعلانات القضائية ومتابعتها عبر قلم المحضرين'
+            : 'أدخل بيانات الإعلان وتفاصيل قلم المحضرين'
         }
         icon={Megaphone}
         size="2xl"
@@ -3764,7 +3753,7 @@ export default function RequestsNoticesPanel({
           </div>
         }
       >
-        <form id="announcement-only-form" onSubmit={handleSubmitAnnouncementForm} className="space-y-5">
+        <form id="announcement-only-form" onSubmit={handleSubmitAnnouncementForm} className="space-y-4">
           {formError && (
             <div
               role="alert"
@@ -3775,23 +3764,16 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
-          {/* أولاً: البيانات الأساسية للإعلان */}
+          {/* البيانات الأساسية للإعلان */}
           <FormCard
-            title="أولاً: البيانات الأساسية للإعلان"
-            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الإعلانات"
+            title="البيانات الأساسية للإعلان"
+            subtitle="رقم القيد والموضوع والتفاصيل"
             icon={Megaphone}
           >
             <div className="space-y-4">
-              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
-                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
-                  إعلان — تبويب الإعلانات فقط
-                </span>
-              </div>
-
               <FormGrid cols={2}>
                 <FormField
-                  label="١. رقم الإعلان"
+                  label="رقم الإعلان"
                   required
                   value={announcementFormState.referenceNumber}
                   onChange={(e) =>
@@ -3800,27 +3782,17 @@ export default function RequestsNoticesPanel({
                   placeholder="أدخل رقم الإعلان"
                 />
                 <FormField
-                  label="٢. تاريخ تحرير الإعلان"
-                  type="date"
+                  label="موضوع الإعلان"
                   required
-                  value={announcementFormState.issueDate}
+                  value={announcementFormState.subject}
                   onChange={(e) =>
-                    setAnnouncementFormState((p) => ({ ...p, issueDate: e.target.value }))
+                    setAnnouncementFormState((p) => ({ ...p, subject: e.target.value }))
                   }
+                  placeholder="أدخل موضوع الإعلان"
                 />
               </FormGrid>
 
-              <FormField
-                label="٣. موضوع الإعلان"
-                required
-                value={announcementFormState.subject}
-                onChange={(e) =>
-                  setAnnouncementFormState((p) => ({ ...p, subject: e.target.value }))
-                }
-                placeholder="أدخل موضوع الإعلان"
-              />
-
-              <FormField label="٤. وصف الإعلان أو مضمونه">
+              <FormField label="وصف الإعلان أو مضمونه">
                 <textarea
                   rows={3}
                   value={announcementFormState.description}
@@ -3832,7 +3804,7 @@ export default function RequestsNoticesPanel({
                 />
               </FormField>
 
-              <FormField label="٥. ملاحظات إضافية">
+              <FormField label="ملاحظات إضافية">
                 <textarea
                   rows={2}
                   value={announcementFormState.notes}
@@ -3846,10 +3818,73 @@ export default function RequestsNoticesPanel({
             </div>
           </FormCard>
 
-          {/* ثانياً: ربط الإعلان */}
+          {/* بيانات الإعلان والمحضرين */}
+          <FormCard
+            title="بيانات الإعلان والمحضرين"
+            subtitle="قلم المحضرين وعنوان المعلن إليه وحالة الإعلان"
+            icon={Megaphone}
+          >
+            <div className="space-y-4">
+              <FormGrid cols={2}>
+                <FormField
+                  label="تاريخ تسليم الإعلان للمحضرين"
+                  type="date"
+                  value={announcementFormState.bailiffDeliveryDate}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
+                  }
+                />
+                <FormField
+                  label="قلم المحضرين المختص"
+                  value={announcementFormState.bailiffOffice}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
+                  }
+                  placeholder="مثال: قلم محضرين المعادي"
+                />
+              </FormGrid>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="اسم المحضر المختص"
+                  value={announcementFormState.bailiffName}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffName: e.target.value }))
+                  }
+                  placeholder="اسم المحضر المسؤول عن الإعلان"
+                />
+                <FormField label="حالة الإعلان" required>
+                  <select
+                    value={announcementFormState.bailiffStatus}
+                    onChange={(e) =>
+                      setAnnouncementFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {BAILIFF_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+
+              <FormField
+                label="عنوان الإعلان"
+                value={announcementFormState.serviceAddress}
+                onChange={(e) =>
+                  setAnnouncementFormState((p) => ({ ...p, serviceAddress: e.target.value }))
+                }
+                placeholder="أدخل عنوان المعلن إليه بالتفصيل"
+              />
+            </div>
+          </FormCard>
+
+          {/* ربط الإعلان */}
           {renderEntityLinkerCard(
-            'ثانياً: ربط الإعلان',
-            'اربط الإعلان بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            'ربط الإعلان',
+            'اربط الإعلان بقضية أو موكل أو شركة مسجلة',
             announcementFormState,
             (nextType) =>
               setAnnouncementFormState((p) =>
@@ -3879,76 +3914,13 @@ export default function RequestsNoticesPanel({
               }))
           )}
 
-          {/* ثالثاً: بيانات الإعلان والمحضرين */}
-          <FormCard
-            title="ثالثاً: بيانات الإعلان والمحضرين"
-            subtitle="بيانات قلم المحضرين وعنوان المعلن إليه وحالة الإعلان"
-            icon={Megaphone}
-          >
-            <div className="space-y-4">
-              <FormGrid cols={2}>
-                <FormField
-                  label="١. تاريخ تسليم الإعلان للمحضرين"
-                  type="date"
-                  value={announcementFormState.bailiffDeliveryDate}
-                  onChange={(e) =>
-                    setAnnouncementFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
-                  }
-                />
-                <FormField
-                  label="٢. قلم المحضرين المختص"
-                  value={announcementFormState.bailiffOffice}
-                  onChange={(e) =>
-                    setAnnouncementFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
-                  }
-                  placeholder="مثال: قلم محضرين المعادي"
-                />
-              </FormGrid>
-
-              <FormGrid cols={2}>
-                <FormField
-                  label="٣. اسم المحضر المختص"
-                  value={announcementFormState.bailiffName}
-                  onChange={(e) =>
-                    setAnnouncementFormState((p) => ({ ...p, bailiffName: e.target.value }))
-                  }
-                  placeholder="اسم المحضر المسؤول عن الإعلان"
-                />
-                <FormField label="٥. حالة الإعلان" required>
-                  <select
-                    value={announcementFormState.bailiffStatus}
-                    onChange={(e) =>
-                      setAnnouncementFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
-                    }
-                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                  >
-                    {BAILIFF_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-              </FormGrid>
-
-              <FormField
-                label="٤. عنوان الإعلان"
-                value={announcementFormState.serviceAddress}
-                onChange={(e) =>
-                  setAnnouncementFormState((p) => ({ ...p, serviceAddress: e.target.value }))
-                }
-                placeholder="أدخل عنوان المعلن إليه بالتفصيل"
-              />
-            </div>
-          </FormCard>
-
-          {/* رابعاً: تذكرة الأجندة */}
+          {/* تذكرة الأجندة */}
           {renderAgendaTicketCard(
             'إعلان',
             announcementFormState.referenceNumber,
             announcementFormState.subject,
             announcementFormState,
-            'رابعاً: تذكرة الأجندة'
+            'تذكرة الأجندة'
           )}
         </form>
       </BaseModal>
@@ -3965,7 +3937,7 @@ export default function RequestsNoticesPanel({
         description={
           editingRecord
             ? 'تحديث بيانات الإنذار مع الحفاظ على معرّفه وارتباطاته ومستنداته'
-            : 'نموذج مستقل مخصص لتسجيل الإنذارات الرسمية ومتابعتها عبر قلم المحضرين'
+            : 'أدخل بيانات الإنذار وتفاصيل قلم المحضرين'
         }
         icon={AlertTriangle}
         size="2xl"
@@ -3990,7 +3962,7 @@ export default function RequestsNoticesPanel({
           </div>
         }
       >
-        <form id="warning-only-form" onSubmit={handleSubmitWarningForm} className="space-y-5">
+        <form id="warning-only-form" onSubmit={handleSubmitWarningForm} className="space-y-4">
           {formError && (
             <div
               role="alert"
@@ -4001,23 +3973,16 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
-          {/* أولاً: البيانات الأساسية للإنذار */}
+          {/* البيانات الأساسية للإنذار */}
           <FormCard
-            title="أولاً: البيانات الأساسية للإنذار"
-            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الإنذارات"
+            title="البيانات الأساسية للإنذار"
+            subtitle="رقم القيد والموضوع والتفاصيل"
             icon={AlertTriangle}
           >
             <div className="space-y-4">
-              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
-                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
-                  إنذار — تبويب الإنذارات فقط
-                </span>
-              </div>
-
               <FormGrid cols={2}>
                 <FormField
-                  label="١. رقم الإنذار"
+                  label="رقم الإنذار"
                   required
                   value={warningFormState.referenceNumber}
                   onChange={(e) =>
@@ -4026,27 +3991,17 @@ export default function RequestsNoticesPanel({
                   placeholder="أدخل رقم الإنذار"
                 />
                 <FormField
-                  label="٢. تاريخ تحرير الإنذار"
-                  type="date"
+                  label="موضوع الإنذار"
                   required
-                  value={warningFormState.issueDate}
+                  value={warningFormState.subject}
                   onChange={(e) =>
-                    setWarningFormState((p) => ({ ...p, issueDate: e.target.value }))
+                    setWarningFormState((p) => ({ ...p, subject: e.target.value }))
                   }
+                  placeholder="أدخل موضوع الإنذار"
                 />
               </FormGrid>
 
-              <FormField
-                label="٣. موضوع الإنذار"
-                required
-                value={warningFormState.subject}
-                onChange={(e) =>
-                  setWarningFormState((p) => ({ ...p, subject: e.target.value }))
-                }
-                placeholder="أدخل موضوع الإنذار"
-              />
-
-              <FormField label="٤. وصف الإنذار أو مضمونه">
+              <FormField label="وصف الإنذار أو مضمونه">
                 <textarea
                   rows={3}
                   value={warningFormState.description}
@@ -4058,7 +4013,7 @@ export default function RequestsNoticesPanel({
                 />
               </FormField>
 
-              <FormField label="٥. ملاحظات إضافية">
+              <FormField label="ملاحظات إضافية">
                 <textarea
                   rows={2}
                   value={warningFormState.notes}
@@ -4072,10 +4027,73 @@ export default function RequestsNoticesPanel({
             </div>
           </FormCard>
 
-          {/* ثانياً: ربط الإنذار */}
+          {/* بيانات الإنذار والمحضرين */}
+          <FormCard
+            title="بيانات الإنذار والمحضرين"
+            subtitle="قلم المحضرين وعنوان المنذر إليه وحالة الإنذار"
+            icon={AlertTriangle}
+          >
+            <div className="space-y-4">
+              <FormGrid cols={2}>
+                <FormField
+                  label="تاريخ تسليم الإنذار للمحضرين"
+                  type="date"
+                  value={warningFormState.bailiffDeliveryDate}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
+                  }
+                />
+                <FormField
+                  label="قلم المحضرين المختص"
+                  value={warningFormState.bailiffOffice}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
+                  }
+                  placeholder="مثال: قلم محضرين المعادي"
+                />
+              </FormGrid>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="اسم المحضر المختص"
+                  value={warningFormState.bailiffName}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffName: e.target.value }))
+                  }
+                  placeholder="اسم المحضر المسؤول عن تنفيذ الإنذار"
+                />
+                <FormField label="حالة الإنذار" required>
+                  <select
+                    value={warningFormState.bailiffStatus}
+                    onChange={(e) =>
+                      setWarningFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {BAILIFF_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+
+              <FormField
+                label="عنوان الإنذار"
+                value={warningFormState.serviceAddress}
+                onChange={(e) =>
+                  setWarningFormState((p) => ({ ...p, serviceAddress: e.target.value }))
+                }
+                placeholder="أدخل عنوان المنذر إليه بالتفصيل"
+              />
+            </div>
+          </FormCard>
+
+          {/* ربط الإنذار */}
           {renderEntityLinkerCard(
-            'ثانياً: ربط الإنذار',
-            'اربط الإنذار بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            'ربط الإنذار',
+            'اربط الإنذار بقضية أو موكل أو شركة مسجلة',
             warningFormState,
             (nextType) =>
               setWarningFormState((p) =>
@@ -4105,79 +4123,16 @@ export default function RequestsNoticesPanel({
               }))
           )}
 
-          {/* ثالثاً: بيانات الإنذار والمحضرين */}
-          <FormCard
-            title="ثالثاً: بيانات الإنذار والمحضرين"
-            subtitle="بيانات قلم المحضرين وعنوان المنذر إليه وحالة الإنذار"
-            icon={AlertTriangle}
-          >
-            <div className="space-y-4">
-              <FormGrid cols={2}>
-                <FormField
-                  label="١. تاريخ تسليم الإنذار للمحضرين"
-                  type="date"
-                  value={warningFormState.bailiffDeliveryDate}
-                  onChange={(e) =>
-                    setWarningFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
-                  }
-                />
-                <FormField
-                  label="٢. قلم المحضرين المختص"
-                  value={warningFormState.bailiffOffice}
-                  onChange={(e) =>
-                    setWarningFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
-                  }
-                  placeholder="مثال: قلم محضرين المعادي"
-                />
-              </FormGrid>
-
-              <FormGrid cols={2}>
-                <FormField
-                  label="٣. اسم المحضر المختص"
-                  value={warningFormState.bailiffName}
-                  onChange={(e) =>
-                    setWarningFormState((p) => ({ ...p, bailiffName: e.target.value }))
-                  }
-                  placeholder="اسم المحضر المسؤول عن تنفيذ الإنذار"
-                />
-                <FormField label="٥. حالة الإنذار" required>
-                  <select
-                    value={warningFormState.bailiffStatus}
-                    onChange={(e) =>
-                      setWarningFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
-                    }
-                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                  >
-                    {BAILIFF_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-              </FormGrid>
-
-              <FormField
-                label="٤. عنوان الإنذار"
-                value={warningFormState.serviceAddress}
-                onChange={(e) =>
-                  setWarningFormState((p) => ({ ...p, serviceAddress: e.target.value }))
-                }
-                placeholder="أدخل عنوان المنذر إليه بالتفصيل"
-              />
-            </div>
-          </FormCard>
-
-          {/* رابعاً: مستندات الإنذار */}
+          {/* مستندات الإنذار */}
           {renderFormAttachmentsCard('إنذار', warningAttachments, warningFormFileInputRef)}
 
-          {/* خامساً: تذكرة الأجندة */}
+          {/* تذكرة الأجندة */}
           {renderAgendaTicketCard(
             'إنذار',
             warningFormState.referenceNumber,
             warningFormState.subject,
             warningFormState,
-            'خامساً: تذكرة الأجندة'
+            'تذكرة الأجندة'
           )}
         </form>
       </BaseModal>
