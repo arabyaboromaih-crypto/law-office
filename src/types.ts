@@ -1226,5 +1226,28 @@ export interface RequestNoticeRecord {
   updatedByName?: string;
 }
 
+export type AgendaTicketStatus = 'قيد المتابعة' | 'تم التنفيذ' | 'تم الإلغاء';
 
-
+export interface AgendaTicket {
+  id: string;
+  recordId: string; // معرّف السجل الأصلي المرتبط (ثابت لا يتغير)
+  tabKey: RequestNoticeTabKey;
+  procedureType: RequestNoticeProcedureType; // طلب / إعلان / إنذار
+  referenceNumber: string; // رقم الإجراء
+  title: string; // عنوان التذكرة
+  linkedEntityType: RequestNoticeLinkedEntityType; // case / client / company / ''
+  linkedEntityId: string;
+  linkedEntityName: string;
+  linkedEntitySubLabel?: string;
+  followUpDate: string; // YYYY-MM-DD (تاريخ المتابعة)
+  followUpDetails: string; // تفاصيل المطلوب متابعته
+  status: AgendaTicketStatus; // قيد المتابعة / تم التنفيذ / تم الإلغاء
+  executedAt?: string;
+  cancelledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdById?: string;
+  createdByName?: string;
+  updatedById?: string;
+  updatedByName?: string;
+}

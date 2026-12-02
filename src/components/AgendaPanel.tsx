@@ -4,11 +4,21 @@
  */
 
 import React, { useState, useMemo } from 'react';
-import { HearingSession, Case, User, DetentionRenewalRecord } from '../types';
+import {
+  HearingSession,
+  Case,
+  User,
+  DetentionRenewalRecord,
+  AgendaTicket,
+  AgendaTicketStatus,
+  RequestNoticeRecord,
+  RequestNoticeAttachment
+} from '../types';
 import { 
   Calendar as CalendarIcon, Clock, Gavel, Search, Printer, 
   ChevronRight, ChevronLeft, CheckCircle2, AlertCircle, RefreshCw, X, FileText, Camera, Plus, Edit, FolderOpen, Trash2,
-  Sparkles, Filter, ShieldAlert, CheckCircle, TrendingUp, Layers, MapPin, UserCheck, Scale, Building, Lock
+  Sparkles, Filter, ShieldAlert, CheckCircle, TrendingUp, Layers, MapPin, UserCheck, Scale, Building, Lock,
+  ScrollText, BookmarkCheck, Link2, Eye, Download, ExternalLink, Briefcase, Building2, User as UserIcon
 } from 'lucide-react';
 import { 
   extractHearingDate, 
@@ -29,6 +39,8 @@ import { AddHearingModal } from './AddHearingModal';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
 import SessionCard, { isExpertSession, isDetentionSession } from './SessionCard';
 import DetentionRenewalsModal from './DetentionRenewalsModal';
+import DocumentViewerModal from './DocumentViewerModal';
+import { downloadFile, getProxiedUrl } from '../utils/fileStorage';
 
 interface AgendaPanelProps {
   sessions: HearingSession[];
@@ -42,10 +54,30 @@ interface AgendaPanelProps {
   onSearchCase?: (query: string) => void;
   onOpenCaseFile?: (caseId: string) => void;
   onUpdateCase?: (c: Case) => Promise<void> | void;
+  agendaTickets?: AgendaTicket[];
+  requestsNotices?: RequestNoticeRecord[];
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
 }
 
 export default function AgendaPanel({ 
-  sessions: rawSessions, cases, users, currentUser, onAddSession, onUpdateSession, onDeleteSession, onNavigateToTab, onSearchCase, onOpenCaseFile, onUpdateCase
+  sessions: rawSessions,
+  cases,
+  users,
+  currentUser,
+  onAddSession,
+  onUpdateSession,
+  onDeleteSession,
+  onNavigateToTab,
+  onSearchCase,
+  onOpenCaseFile,
+  onUpdateCase,
+  agendaTickets = [],
+  requestsNotices = [],
+  onUpdateAgendaTicketStatus
 }: AgendaPanelProps) {
   // Unified Single Source of Truth: rawSessions strictly mirrors the live Firestore sessions collection
   const sessions = useMemo(() => {
@@ -77,7 +109,16 @@ export default function AgendaPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCourt, setFilterCourt] = useState('الكل');
   const [filterLawyer, setFilterLawyer] = useState('الكل');
-  const [filterCategory, setFilterCategory] = useState<'all' | 'detention' | 'expert' | 'regular'>('all');
+  const [filterCategory, setFilterCategory] = useState<
+    'all' | 'detention' | 'expert' | 'regular' | 'requests_followup'
+  >('all');
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<'all' | AgendaTicketStatus>('all');
+  const [selectedAgendaTicketId, setSelectedAgendaTicketId] = useState<string | null>(null);
+  const [ticketPreviewAttachment, setTicketPreviewAttachment] =
+    useState<RequestNoticeAttachment | null>(null);
+  const [isUpdatingTicketStatus, setIsUpdatingTicketStatus] = useState(false);
+  const [ticketDetailFeedback, setTicketDetailFeedback] = useState<string | null>(null);
+  const [ticketDetailError, setTicketDetailError] = useState<string | null>(null);
 
   // Post Session Outcome modal
   const [outcomeSession, setOutcomeSession] = useState<HearingSession | null>(null);
@@ -150,6 +191,13 @@ export default function AgendaPanel({
     setOutcomeSession(null);
   });
   useBackHandler(!!editingSession, () => setEditingSession(null));
+  useBackHandler(!!selectedAgendaTicketId, () => {
+    if (!ticketPreviewAttachment) {
+      setSelectedAgendaTicketId(null);
+      setTicketDetailFeedback(null);
+      setTicketDetailError(null);
+    }
+  });
 
   // renderSessionCategoryBadge
 
@@ -376,7 +424,9 @@ export default function AgendaPanel({
     // Category filter check
     const isDet = isDetentionSession(s, parentCase, cases);
     let matchesCategory = true;
-    if (filterCategory === 'detention') {
+    if (filterCategory === 'requests_followup') {
+      matchesCategory = false;
+    } else if (filterCategory === 'detention') {
       matchesCategory = isDet;
     } else if (filterCategory === 'expert') {
       matchesCategory = isExpertSession(s);
@@ -386,6 +436,116 @@ export default function AgendaPanel({
 
     return matchesSearch && matchesCourt && matchesLawyer && matchesCategory;
   });
+
+  // Agenda Follow-up Tickets for Requests, Announcements & Warnings (independent from sessions)
+  const requestsNoticesById = useMemo(() => {
+    const map = new Map<string, RequestNoticeRecord>();
+    for (const r of requestsNotices || []) {
+      if (r && r.id) map.set(r.id, r);
+    }
+    return map;
+  }, [requestsNotices]);
+
+  const activeFollowUpTicketsCount = useMemo(
+    () => (agendaTickets || []).filter((t) => t.status === 'قيد المتابعة').length,
+    [agendaTickets]
+  );
+
+  const totalFollowUpTicketsCount = (agendaTickets || []).length;
+
+  const filteredAgendaTickets = useMemo(() => {
+    if (
+      filterCategory === 'detention' ||
+      filterCategory === 'expert' ||
+      filterCategory === 'regular'
+    ) {
+      return [];
+    }
+
+    const q = searchQuery.toLowerCase().trim();
+    return [...(agendaTickets || [])]
+      .filter((ticket) => {
+        if (ticketStatusFilter !== 'all' && ticket.status !== ticketStatusFilter) {
+          return false;
+        }
+        if (!q) return true;
+        const parentRecord = requestsNoticesById.get(ticket.recordId);
+        const blob = [
+          ticket.title,
+          ticket.procedureType,
+          ticket.referenceNumber,
+          ticket.linkedEntityName,
+          ticket.linkedEntitySubLabel,
+          ticket.followUpDate,
+          ticket.followUpDetails,
+          ticket.status,
+          parentRecord?.subject,
+          parentRecord?.submittedAuthority,
+          parentRecord?.bailiffOffice,
+          parentRecord?.bailiffName
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return blob.includes(q);
+      })
+      .sort((a, b) => {
+        // Active follow-ups first on same date, then chronological followUpDate
+        const dateCmp = (a.followUpDate || '').localeCompare(b.followUpDate || '');
+        if (dateCmp !== 0) return dateCmp;
+        const weight = (st: AgendaTicketStatus) =>
+          st === 'قيد المتابعة' ? 0 : st === 'تم التنفيذ' ? 1 : 2;
+        return weight(a.status) - weight(b.status);
+      });
+  }, [agendaTickets, filterCategory, ticketStatusFilter, searchQuery, requestsNoticesById]);
+
+  const selectedAgendaTicket = useMemo(
+    () =>
+      selectedAgendaTicketId
+        ? (agendaTickets || []).find((t) => t.id === selectedAgendaTicketId) || null
+        : null,
+    [agendaTickets, selectedAgendaTicketId]
+  );
+
+  const selectedTicketLinkedRecord = useMemo(
+    () =>
+      selectedAgendaTicket
+        ? requestsNoticesById.get(selectedAgendaTicket.recordId) || null
+        : null,
+    [selectedAgendaTicket, requestsNoticesById]
+  );
+
+  const handleOpenTicketDetails = (ticket: AgendaTicket) => {
+    setTicketDetailFeedback(null);
+    setTicketDetailError(null);
+    setSelectedAgendaTicketId(ticket.id);
+  };
+
+  const handleChangeTicketStatusInModal = async (
+    ticket: AgendaTicket,
+    nextStatus: AgendaTicketStatus
+  ) => {
+    if (!onUpdateAgendaTicketStatus || isUpdatingTicketStatus || ticket.status === nextStatus) {
+      return;
+    }
+    setTicketDetailFeedback(null);
+    setTicketDetailError(null);
+    setIsUpdatingTicketStatus(true);
+    try {
+      const updated = await onUpdateAgendaTicketStatus({
+        ticketId: ticket.id,
+        recordId: ticket.recordId,
+        status: nextStatus
+      });
+      setTicketDetailFeedback(
+        `تم تحديث حالة التذكرة إلى «${updated.status}» والاحتفاظ بها في السجل التاريخي بنجاح.`
+      );
+    } catch (err: any) {
+      setTicketDetailError(err?.message || 'تعذر تحديث حالة التذكرة في قاعدة البيانات.');
+    } finally {
+      setIsUpdatingTicketStatus(false);
+    }
+  };
 
   const filteredDiscoveredSessions = discoveredSessions.filter(item => {
     const q = searchQuery.toLowerCase().trim();
@@ -493,6 +653,7 @@ export default function AgendaPanel({
   // Daily View Filter
   const dateFormattedStr = getLocalYYYYMMDD(currentDateState);
   const dailySessionsList = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dateFormattedStr);
+  const dailyTicketsList = filteredAgendaTickets.filter(t => t.followUpDate === dateFormattedStr);
 
   // Weekly View Dates Setup
   const getWeekDays = (start: Date) => {
@@ -1727,6 +1888,183 @@ export default function AgendaPanel({
     );
   };
 
+  // Helper styles and renderer for distinct Agenda Follow-up Ticket cards
+  const getTicketStatusMeta = (status: AgendaTicketStatus) => {
+    if (status === 'تم التنفيذ') {
+      return {
+        badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+        cardAccent: 'border-r-emerald-600 bg-emerald-50/35 border-emerald-200'
+      };
+    }
+    if (status === 'تم الإلغاء') {
+      return {
+        badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
+        cardAccent: 'border-r-rose-500 bg-rose-50/30 border-rose-200 opacity-85'
+      };
+    }
+    return {
+      badgeClass: 'bg-teal-100 text-teal-900 border-teal-300',
+      cardAccent: 'border-r-teal-600 bg-white border-teal-200 hover:border-teal-400'
+    };
+  };
+
+  const getTicketProcedurePillClass = (procedureType: AgendaTicket['procedureType']) => {
+    if (procedureType === 'طلب') return 'bg-sky-50 text-sky-900 border-sky-200';
+    if (procedureType === 'إعلان') return 'bg-violet-50 text-violet-900 border-violet-200';
+    return 'bg-orange-50 text-orange-900 border-orange-200';
+  };
+
+  const renderAgendaTicketsSection = (
+    ticketsList: AgendaTicket[],
+    sectionHeading: string,
+    emptyMessage: string
+  ) => {
+    return (
+      <div className="bg-gradient-to-br from-teal-50/80 via-cyan-50/40 to-white border-2 border-teal-300/80 rounded-2xl p-4 space-y-3.5 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-teal-200/80 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <ScrollText className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-xs sm:text-sm font-black text-teal-950">
+                  متابعة الطلبات والإعلانات والإنذارات
+                </h4>
+                <span className="text-[10px] font-black bg-teal-600 text-white px-2.5 py-0.5 rounded-full">
+                  {toAr(ticketsList.length)} تذكرة
+                </span>
+              </div>
+              <p className="text-[11px] font-semibold text-teal-800/85 mt-0.5">{sectionHeading}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                { id: 'all', label: 'الكل (شامل السجل التاريخي)' },
+                { id: 'قيد المتابعة', label: 'قيد المتابعة' },
+                { id: 'تم التنفيذ', label: 'تم التنفيذ' },
+                { id: 'تم الإلغاء', label: 'تم الإلغاء' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTicketStatusFilter(opt.id)}
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-black transition-colors cursor-pointer ${
+                  ticketStatusFilter === opt.id
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-white text-teal-900 border-teal-200 hover:bg-teal-100/70'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {ticketsList.length === 0 ? (
+          <div className="text-center py-8 px-4 bg-white/80 border border-dashed border-teal-200 rounded-xl text-xs text-teal-800/80 font-bold">
+            {emptyMessage}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {ticketsList.map((ticket) => {
+              const statusMeta = getTicketStatusMeta(ticket.status);
+              const linkedRecord = requestsNoticesById.get(ticket.recordId);
+              const linkLabel =
+                ticket.linkedEntityType === 'case'
+                  ? 'قضية'
+                  : ticket.linkedEntityType === 'client'
+                  ? 'موكل'
+                  : ticket.linkedEntityType === 'company'
+                  ? 'شركة'
+                  : '';
+              return (
+                <div
+                  key={ticket.id}
+                  onClick={() => handleOpenTicketDetails(ticket)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenTicketDetails(ticket);
+                    }
+                  }}
+                  className={`rounded-2xl border border-r-4 p-3.5 shadow-3xs transition-all cursor-pointer hover:shadow-md flex flex-col justify-between gap-2.5 ${statusMeta.cardAccent}`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-md bg-teal-600 text-white">
+                          <BookmarkCheck className="w-3 h-3" />
+                          <span>تذكرة متابعة</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${getTicketProcedurePillClass(
+                            ticket.procedureType
+                          )}`}
+                        >
+                          {ticket.procedureType}
+                        </span>
+                        <span className="text-[10px] font-mono font-black bg-slate-100 text-slate-800 border border-slate-200 px-2 py-0.5 rounded-md">
+                          رقم {linkedRecord?.referenceNumber || ticket.referenceNumber}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border shrink-0 ${statusMeta.badgeClass}`}
+                      >
+                        {ticket.status}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <h5 className="text-xs sm:text-sm font-black text-slate-900 leading-snug">
+                        {ticket.title}
+                      </h5>
+                      {linkedRecord?.subject && (
+                        <div className="text-[11px] font-bold text-slate-600 truncate">
+                          موضوع {ticket.procedureType}: {linkedRecord.subject}
+                        </div>
+                      )}
+                      {ticket.followUpDetails && (
+                        <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
+                          {ticket.followUpDetails}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-teal-100/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="font-mono font-black text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md">
+                        📅 {ticket.followUpDate}
+                      </span>
+                      {(linkedRecord?.linkedEntityName || ticket.linkedEntityName) && (
+                        <span className="text-slate-700 font-bold truncate max-w-[230px]">
+                          {linkLabel ? `${linkLabel}: ` : ''}
+                          {linkedRecord?.linkedEntityName || ticket.linkedEntityName}
+                        </span>
+                      )}
+                    </div>
+
+                    <span className="text-[10px] font-black text-teal-700 inline-flex items-center gap-1 shrink-0">
+                      <Eye className="w-3 h-3" />
+                      <span>عرض تفاصيل {ticket.procedureType}</span>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4 animate-fadeIn" dir="rtl">
       
@@ -1784,7 +2122,7 @@ export default function AgendaPanel({
         </div>
 
         {/* KPI Metric Badges */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 relative z-10">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2.5 relative z-10">
           
           <div 
             onClick={() => setFilterCategory('all')}
@@ -1836,6 +2174,35 @@ export default function AgendaPanel({
             </div>
             <div className="w-8 h-8 bg-indigo-500/20 rounded-full flex items-center justify-center text-indigo-400 shrink-0">
               <Scale className="w-4 h-4" />
+            </div>
+          </div>
+
+          <div
+            onClick={() =>
+              setFilterCategory((prev) =>
+                prev === 'requests_followup' ? 'all' : 'requests_followup'
+              )
+            }
+            className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+              filterCategory === 'requests_followup'
+                ? 'bg-teal-500/30 border-teal-400 text-teal-100 ring-2 ring-teal-400/50'
+                : 'bg-slate-800/60 border-teal-800/60 hover:bg-teal-950/40'
+            }`}
+            title="متابعة الطلبات والإعلانات والإنذارات"
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] text-teal-300 font-bold block leading-tight">
+                متابعة الطلبات والإعلانات والإنذارات
+              </span>
+              <strong className="text-base sm:text-lg font-black text-teal-300 block mt-0.5">
+                {toAr(activeFollowUpTicketsCount)}
+                <span className="text-[10px] font-semibold text-teal-200/80 mr-1">
+                  / {toAr(totalFollowUpTicketsCount)}
+                </span>
+              </strong>
+            </div>
+            <div className="w-8 h-8 bg-teal-500/20 rounded-full flex items-center justify-center text-teal-300 shrink-0">
+              <ScrollText className="w-4 h-4" />
             </div>
           </div>
 
@@ -2065,6 +2432,56 @@ export default function AgendaPanel({
           </div>
 
         </div>
+
+        {/* Category Filter Tabs Bar (Visually distinguishing Sessions vs Requests/Announcements/Warnings Follow-up) */}
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-black text-slate-600 ml-1">التصنيف:</span>
+          {(
+            [
+              {
+                key: 'all',
+                label: 'الكل (الجلسات + المتابعة)',
+                activeClass: 'bg-slate-900 text-white border-slate-900',
+                idleClass: 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              },
+              {
+                key: 'regular',
+                label: 'جلسات المحاكم',
+                activeClass: 'bg-amber-500 text-slate-950 border-amber-500',
+                idleClass: 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100/70'
+              },
+              {
+                key: 'expert',
+                label: 'جلسات الخبراء',
+                activeClass: 'bg-indigo-600 text-white border-indigo-600',
+                idleClass: 'bg-indigo-50/70 text-indigo-900 border-indigo-200 hover:bg-indigo-100/70'
+              },
+              {
+                key: 'detention',
+                label: 'تجديد الحبس الاحتياطي',
+                activeClass: 'bg-rose-600 text-white border-rose-600',
+                idleClass: 'bg-rose-50/70 text-rose-900 border-rose-200 hover:bg-rose-100/70'
+              },
+              {
+                key: 'requests_followup',
+                label: `متابعة الطلبات والإعلانات والإنذارات (${toAr(totalFollowUpTicketsCount)})`,
+                activeClass: 'bg-teal-600 text-white border-teal-600 shadow-xs',
+                idleClass: 'bg-teal-50 text-teal-900 border-teal-200 hover:bg-teal-100'
+              }
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setFilterCategory(tab.key)}
+              className={`px-3 py-1.5 rounded-xl border text-[11px] font-black transition-all cursor-pointer ${
+                filterCategory === tab.key ? tab.activeClass : tab.idleClass
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Discovered Sessions Pending Integration Banner */}
@@ -2244,13 +2661,16 @@ export default function AgendaPanel({
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 min-h-[420px] shadow-2xs">
         
         {searchQuery.trim() !== '' ? (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+          <div className="space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-2">
               <h3 className="text-xs font-black text-slate-800 flex items-center gap-2">
                 <div className="w-6 h-6 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
                   <Search className="w-3.5 h-3.5 text-amber-700" />
                 </div>
-                <span>نتائج البحث العام في الأجندة ورصد الجلسات ({filteredSessions.length} جلسة مطابقة)</span>
+                <span>
+                  نتائج البحث العام في الأجندة ({filteredSessions.length} جلسة •{' '}
+                  {filteredAgendaTickets.length} تذكرة متابعة)
+                </span>
               </h3>
               <button 
                 onClick={() => setSearchQuery('')} 
@@ -2260,52 +2680,16 @@ export default function AgendaPanel({
               </button>
             </div>
             
-            {filteredSessions.length === 0 ? (
+            {filteredSessions.length === 0 && filteredAgendaTickets.length === 0 ? (
               <div className="text-center py-16 text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl space-y-3">
                 <AlertCircle className="w-10 h-10 text-slate-300 mx-auto" />
-                <p className="font-bold">لا توجد أي جلسات تطابق كلمة البحث "{searchQuery}" في الأجندة.</p>
+                <p className="font-bold">لا توجد أي جلسات أو تذاكر متابعة تطابق كلمة البحث "{searchQuery}" في الأجندة.</p>
               </div>
             ) : (
-              <div className="space-y-3.5">
-                {filteredSessions.map((session) => (
-                  <SessionCard
-                    key={session.id}
-                    session={session}
-                    cases={cases}
-                    currentUser={currentUser}
-                    todayStr={todayStr}
-                    sessions={sessions}
-                    onOpenOutcome={handleOpenOutcome}
-                    onOpenEditSession={handleOpenEditSession}
-                    onDeleteSession={onDeleteSession}
-                    onSearchCase={onSearchCase}
-                    onNavigateToTab={onNavigateToTab}
-                    onOpenCaseFile={onOpenCaseFile}
-                    onOpenDetentionModal={(c, initDate) => {
-                      const effCase = c?.isInvestigationActive ? c : (c ? { ...c, isInvestigationActive: true } : null);
-                      if (effCase) {
-                        setDetentionModalCase(effCase);
-                        setDetentionModalInitialDate(initDate);
-                      }
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            {/* VIEW: DAILY */}
-            {viewMode === 'daily' && (
-              <div className="space-y-4">
-                {dailySessionsList.length === 0 ? (
-                  <div className="text-center py-16 text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl space-y-3">
-                    <CalendarIcon className="w-10 h-10 text-slate-300 mx-auto" />
-                    <p className="font-bold">لا توجد جلسات مجدولة ليوم {dateFormattedStr} في الأجندة الفلترية.</p>
-                  </div>
-                ) : (
+              <>
+                {filteredSessions.length > 0 && (
                   <div className="space-y-3.5">
-                    {dailySessionsList.map((session) => (
+                    {filteredSessions.map((session) => (
                       <SessionCard
                         key={session.id}
                         session={session}
@@ -2320,8 +2704,9 @@ export default function AgendaPanel({
                         onNavigateToTab={onNavigateToTab}
                         onOpenCaseFile={onOpenCaseFile}
                         onOpenDetentionModal={(c, initDate) => {
-                          if (c?.isInvestigationActive) {
-                            setDetentionModalCase(c);
+                          const effCase = c?.isInvestigationActive ? c : (c ? { ...c, isInvestigationActive: true } : null);
+                          if (effCase) {
+                            setDetentionModalCase(effCase);
                             setDetentionModalInitialDate(initDate);
                           }
                         }}
@@ -2329,76 +2714,175 @@ export default function AgendaPanel({
                     ))}
                   </div>
                 )}
+
+                {(filterCategory === 'all' || filterCategory === 'requests_followup') &&
+                  (filteredAgendaTickets.length > 0 || filterCategory === 'requests_followup') &&
+                  renderAgendaTicketsSection(
+                    filteredAgendaTickets,
+                    'تذاكر متابعة الطلبات والإعلانات والإنذارات المطابقة للبحث (اضغط على التذكرة لفتح تفاصيل الإجراء)',
+                    'لا توجد تذاكر متابعة تطابق كلمة البحث الحالية.'
+                  )}
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* VIEW: DAILY */}
+            {viewMode === 'daily' && (
+              <div className="space-y-5">
+                {filterCategory !== 'requests_followup' && (
+                  <>
+                    {dailySessionsList.length === 0 && dailyTicketsList.length === 0 ? (
+                      <div className="text-center py-16 text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl space-y-3">
+                        <CalendarIcon className="w-10 h-10 text-slate-300 mx-auto" />
+                        <p className="font-bold">لا توجد جلسات أو تذاكر متابعة مجدولة ليوم {dateFormattedStr} في الأجندة.</p>
+                      </div>
+                    ) : dailySessionsList.length === 0 ? (
+                      <div className="text-center py-4 px-4 text-slate-500 text-xs bg-slate-50 border border-dashed border-slate-200 rounded-xl font-bold">
+                        لا توجد جلسات محاكم أو خبراء مجدولة ليوم {dateFormattedStr}.
+                      </div>
+                    ) : (
+                      <div className="space-y-3.5">
+                        {dailySessionsList.map((session) => (
+                          <SessionCard
+                            key={session.id}
+                            session={session}
+                            cases={cases}
+                            currentUser={currentUser}
+                            todayStr={todayStr}
+                            sessions={sessions}
+                            onOpenOutcome={handleOpenOutcome}
+                            onOpenEditSession={handleOpenEditSession}
+                            onDeleteSession={onDeleteSession}
+                            onSearchCase={onSearchCase}
+                            onNavigateToTab={onNavigateToTab}
+                            onOpenCaseFile={onOpenCaseFile}
+                            onOpenDetentionModal={(c, initDate) => {
+                              if (c?.isInvestigationActive) {
+                                setDetentionModalCase(c);
+                                setDetentionModalInitialDate(initDate);
+                              }
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {filterCategory === 'requests_followup'
+                  ? renderAgendaTicketsSection(
+                      dailyTicketsList.length > 0 ? dailyTicketsList : filteredAgendaTickets,
+                      dailyTicketsList.length > 0
+                        ? `تذاكر متابعة يوم ${dateFormattedStr} (اضغط على التذكرة لفتح تفاصيل الطلب أو الإعلان أو الإنذار المرتبط)`
+                        : `عرض جميع تذاكر متابعة الطلبات والإعلانات والإنذارات المسجلة (لا توجد تذاكر محددة ليوم ${dateFormattedStr})`,
+                      'لا توجد تذاكر متابعة مسجلة ضمن تصنيف الطلبات والإعلانات والإنذارات حتى الآن.'
+                    )
+                  : filterCategory === 'all' && dailyTicketsList.length > 0
+                  ? renderAgendaTicketsSection(
+                      dailyTicketsList,
+                      `تذاكر متابعة مجدولة ليوم ${dateFormattedStr} (مستقلة عن جلسات المحاكم والخبراء)`,
+                      ''
+                    )
+                  : null}
               </div>
             )}
 
             {/* VIEW: WEEKLY */}
             {viewMode === 'weekly' && (
-              <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
-                {weekDays.map((day) => {
-                  const dayStr = getLocalYYYYMMDD(day);
-                  const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dayStr);
-                  const isToday = dayStr === todayStr;
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
+                  {weekDays.map((day) => {
+                    const dayStr = getLocalYYYYMMDD(day);
+                    const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dayStr);
+                    const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dayStr);
+                    const isToday = dayStr === todayStr;
 
-                  return (
-                    <div 
-                      key={dayStr} 
-                      className={`p-3 rounded-2xl border flex flex-col justify-between min-h-[170px] transition-all ${
-                        isToday 
-                          ? 'bg-amber-500/10 border-amber-400 shadow-xs ring-1 ring-amber-400/30' 
-                          : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-2">
-                          <span className={`text-xs font-black ${isToday ? 'text-amber-950' : 'text-slate-800'}`}>
-                            {getDynamicDateString(day, { weekday: 'short' })}
-                          </span>
-                          <span className={`text-[10px] font-mono font-bold ${
-                            isToday 
-                              ? 'bg-amber-500 text-slate-950 font-black px-2 py-0.5 rounded-lg shadow-3xs' 
-                              : 'text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200'
-                          }`}>
-                            {toAr(day.getDate())}
-                          </span>
-                        </div>
+                    return (
+                      <div 
+                        key={dayStr} 
+                        className={`p-3 rounded-2xl border flex flex-col justify-between min-h-[170px] transition-all ${
+                          isToday 
+                            ? 'bg-amber-500/10 border-amber-400 shadow-xs ring-1 ring-amber-400/30' 
+                            : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-2">
+                            <span className={`text-xs font-black ${isToday ? 'text-amber-950' : 'text-slate-800'}`}>
+                              {getDynamicDateString(day, { weekday: 'short' })}
+                            </span>
+                            <span className={`text-[10px] font-mono font-bold ${
+                              isToday 
+                                ? 'bg-amber-500 text-slate-950 font-black px-2 py-0.5 rounded-lg shadow-3xs' 
+                                : 'text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200'
+                            }`}>
+                              {toAr(day.getDate())}
+                            </span>
+                          </div>
 
-                        <div className="space-y-1.5">
-                          {daySessions.map((s) => {
-                            const parentCase = cases.find(c => c.id === s.caseId);
-                            const eff = getEffectiveStageInfo(parentCase, s);
-                            const actualType = resolveSessionActualType(s, parentCase);
-                            return (
-                            <div 
-                              key={s.id} 
-                              onClick={() => {
-                                setViewMode('daily');
-                                setCurrentDateState(day);
-                              }}
-                              className={`p-2 rounded-xl border text-[10px] transition-all cursor-pointer ${
-                                s.status === 'completed' || !!s.decision
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                                  : isToday
-                                    ? 'bg-white border-amber-300 hover:border-amber-500 shadow-3xs'
-                                    : 'bg-white border-slate-200 hover:border-blue-400 shadow-3xs'
-                              }`}
-                            >
-                              <span className="font-black text-slate-900 block truncate">
-                                🕒 {s.time} - قضية {eff.caseNumber || s.caseNumber}
+                          <div className="space-y-1.5">
+                            {daySessions.map((s) => {
+                              const parentCase = cases.find(c => c.id === s.caseId);
+                              const eff = getEffectiveStageInfo(parentCase, s);
+                              const actualType = resolveSessionActualType(s, parentCase);
+                              return (
+                              <div 
+                                key={s.id} 
+                                onClick={() => {
+                                  setViewMode('daily');
+                                  setCurrentDateState(day);
+                                }}
+                                className={`p-2 rounded-xl border text-[10px] transition-all cursor-pointer ${
+                                  s.status === 'completed' || !!s.decision
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                    : isToday
+                                      ? 'bg-white border-amber-300 hover:border-amber-500 shadow-3xs'
+                                      : 'bg-white border-slate-200 hover:border-blue-400 shadow-3xs'
+                                }`}
+                              >
+                                <span className="font-black text-slate-900 block truncate">
+                                  🕒 {s.time} - قضية {eff.caseNumber || s.caseNumber}
+                                </span>
+                                <span className="text-slate-600 font-bold block truncate">{s.clientName}</span>
+                                <span className="text-slate-500 block truncate text-[9px]">{eff.court} ({actualType.label})</span>
+                              </div>
+                              );
+                            })}
+
+                            {dayTickets.map((t) => (
+                              <div
+                                key={t.id}
+                                onClick={() => handleOpenTicketDetails(t)}
+                                className={`p-2 rounded-xl border border-r-4 text-[10px] transition-all cursor-pointer shadow-3xs ${
+                                  t.status === 'تم التنفيذ'
+                                    ? 'bg-emerald-50/90 border-emerald-200 border-r-emerald-600 text-emerald-900'
+                                    : t.status === 'تم الإلغاء'
+                                    ? 'bg-rose-50/80 border-rose-200 border-r-rose-500 text-rose-900 opacity-80'
+                                    : 'bg-teal-50/95 border-teal-200 border-r-teal-600 hover:border-teal-400 text-teal-950'
+                                }`}
+                              >
+                                <span className="font-black text-teal-800 block truncate">
+                                  📌 متابعة {t.procedureType} ({t.referenceNumber})
+                                </span>
+                                <span className="font-bold text-slate-900 block truncate">{t.title}</span>
+                                <span className="text-[9px] font-black text-teal-700 block truncate">
+                                  {t.status}
+                                </span>
+                              </div>
+                            ))}
+
+                            {daySessions.length === 0 && dayTickets.length === 0 && (
+                              <span className="text-[10px] text-slate-400 block text-center py-6 font-medium">
+                                {filterCategory === 'requests_followup' ? 'لا توجد متابعات' : 'لا توجد جلسات'}
                               </span>
-                              <span className="text-slate-600 font-bold block truncate">{s.clientName}</span>
-                              <span className="text-slate-500 block truncate text-[9px]">{eff.court} ({actualType.label})</span>
-                            </div>
-                            );
-                          })}
-                          {daySessions.length === 0 && (
-                            <span className="text-[10px] text-slate-400 block text-center py-6 font-medium">لا توجد جلسات</span>
-                          )}
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -2423,6 +2907,7 @@ export default function AgendaPanel({
                     
                     const dStr = getLocalYYYYMMDD(day);
                     const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dStr);
+                    const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dStr);
                     const isToday = dStr === todayStr;
 
                     return (
@@ -2464,6 +2949,24 @@ export default function AgendaPanel({
                               +{daySessions.length - 2} جلسات أخرى
                             </span>
                           )}
+                          {dayTickets.slice(0, 2).map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenTicketDetails(t);
+                              }}
+                              className="w-full text-right block text-[9px] font-black px-1.5 py-0.5 rounded-lg truncate shadow-3xs bg-teal-100 hover:bg-teal-200 text-teal-950 border border-teal-300 cursor-pointer"
+                            >
+                              📌 {t.procedureType} | {t.title}
+                            </button>
+                          ))}
+                          {dayTickets.length > 2 && (
+                            <span className="text-[8px] text-teal-800 bg-teal-50 font-black block text-center rounded py-0.5">
+                              +{dayTickets.length - 2} تذكرة متابعة
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -2483,11 +2986,15 @@ export default function AgendaPanel({
                     const sDate = new Date(s.date);
                     return sDate.getFullYear() === selectedYear;
                   });
+                  const yearTickets = filteredAgendaTickets.filter(t => {
+                    const y = Number(String(t.followUpDate || '').slice(0, 4));
+                    return y === selectedYear;
+                  });
                   const completedYearSessions = yearSessions.filter(s => s.status === 'completed' || !!s.decision);
                   const pendingYearSessions = yearSessions.filter(s => s.status !== 'completed' && !s.decision);
 
                   return (
-                    <div className="bg-slate-900 text-white border border-slate-800 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-3 gap-4 text-center shadow-lg">
+                    <div className="bg-slate-900 text-white border border-slate-800 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-center shadow-lg">
                       <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700/80">
                         <span className="text-xs text-slate-400 block mb-1 font-medium">إجمالي الجلسات في {selectedYear}</span>
                         <strong className="text-xl text-white block font-black">{toAr(yearSessions.length)} جلسة</strong>
@@ -2499,6 +3006,10 @@ export default function AgendaPanel({
                       <div className="bg-amber-950/40 border border-amber-500/30 p-3 rounded-xl">
                         <span className="text-xs text-amber-300 block mb-1 font-medium">جلسات قادمة / معلقة</span>
                         <strong className="text-xl text-amber-400 block font-black">{toAr(pendingYearSessions.length)} جلسة</strong>
+                      </div>
+                      <div className="bg-teal-950/40 border border-teal-500/40 p-3 rounded-xl">
+                        <span className="text-xs text-teal-300 block mb-1 font-medium">متابعة الطلبات والإعلانات والإنذارات</span>
+                        <strong className="text-xl text-teal-300 block font-black">{toAr(yearTickets.length)} تذكرة</strong>
                       </div>
                     </div>
                   );
@@ -2514,6 +3025,10 @@ export default function AgendaPanel({
                       const sDate = new Date(s.date);
                       return sDate.getFullYear() === year && sDate.getMonth() === mIdx;
                     });
+                    const monthPrefix = `${year}-${String(mIdx + 1).padStart(2, '0')}`;
+                    const monthTickets = filteredAgendaTickets.filter(t =>
+                      String(t.followUpDate || '').startsWith(monthPrefix)
+                    );
 
                     const arabicMonthNames = [
                       'يناير (1)', 'فبراير (2)', 'مارس (3)', 'أبريل (4)', 'مايو (5)', 'يونيو (6)',
@@ -2527,15 +3042,22 @@ export default function AgendaPanel({
                       >
                         <div>
                           {/* Month Header */}
-                          <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-2.5">
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-2.5 gap-1 flex-wrap">
                             <h4 className="font-black text-slate-900 text-xs">
                               {arabicMonthNames[mIdx]}
                             </h4>
-                            {monthSessions.length > 0 && (
-                              <span className="text-[10px] font-black text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded-full shadow-3xs">
-                                {toAr(monthSessions.length)} جلسة
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {monthSessions.length > 0 && (
+                                <span className="text-[10px] font-black text-amber-900 bg-amber-100 px-2 py-0.5 rounded-full shadow-3xs">
+                                  {toAr(monthSessions.length)} جلسة
+                                </span>
+                              )}
+                              {monthTickets.length > 0 && (
+                                <span className="text-[10px] font-black text-teal-900 bg-teal-100 border border-teal-200 px-2 py-0.5 rounded-full shadow-3xs">
+                                  {toAr(monthTickets.length)} متابعة
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           {/* Mini Calendar Header (Days) */}
@@ -2556,7 +3078,9 @@ export default function AgendaPanel({
                               
                               const dStr = getLocalYYYYMMDD(day);
                               const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dStr);
+                              const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dStr);
                               const hasSessions = daySessions.length > 0;
+                              const hasTickets = dayTickets.length > 0;
                               const isToday = dStr === todayStr;
 
                               return (
@@ -2567,12 +3091,14 @@ export default function AgendaPanel({
                                     setCurrentDateState(day);
                                     setViewMode('daily');
                                   }}
-                                  title={`${getDynamicDateString(day, { day: 'numeric', month: 'numeric', year: 'numeric' })} - لديه ${toAr(daySessions.length)} جلسة`}
+                                  title={`${getDynamicDateString(day, { day: 'numeric', month: 'numeric', year: 'numeric' })} - ${toAr(daySessions.length)} جلسة • ${toAr(dayTickets.length)} متابعة`}
                                   className={`aspect-square rounded-lg text-[9px] font-mono flex items-center justify-center transition-all cursor-pointer ${
                                     isToday 
                                       ? 'bg-amber-500 text-slate-950 font-black scale-105 shadow-3xs ring-1 ring-amber-400' 
                                       : hasSessions 
                                         ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold border border-amber-300' 
+                                        : hasTickets
+                                        ? 'bg-teal-100 hover:bg-teal-200 text-teal-950 font-bold border border-teal-300'
                                         : 'text-slate-700 hover:bg-slate-100'
                                   }`}
                                 >
@@ -2583,10 +3109,10 @@ export default function AgendaPanel({
                           </div>
                         </div>
 
-                        {/* Month Sessions list quick peek if any */}
-                        {monthSessions.length > 0 && (
-                          <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1 max-h-[85px] overflow-y-auto">
-                            {monthSessions.slice(0, 3).map(s => (
+                        {/* Month Sessions & Follow-up Tickets quick peek if any */}
+                        {(monthSessions.length > 0 || monthTickets.length > 0) && (
+                          <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1 max-h-[95px] overflow-y-auto">
+                            {monthSessions.slice(0, 2).map(s => (
                               <div 
                                 key={s.id}
                                 onClick={() => {
@@ -2599,7 +3125,17 @@ export default function AgendaPanel({
                                 <span className="text-slate-500 text-[7px] font-mono whitespace-nowrap">{s.date.substring(5)}</span>
                               </div>
                             ))}
-                            {monthSessions.length > 3 && (
+                            {monthTickets.slice(0, 2).map(t => (
+                              <div
+                                key={t.id}
+                                onClick={() => handleOpenTicketDetails(t)}
+                                className="text-[8px] bg-teal-50 hover:bg-teal-100 text-teal-950 rounded-lg p-1 flex justify-between gap-1 items-center cursor-pointer border border-teal-200 transition-colors"
+                              >
+                                <span className="font-black truncate max-w-[95px]">📌 {t.title}</span>
+                                <span className="text-teal-700 text-[7px] font-mono whitespace-nowrap">{t.followUpDate.substring(5)}</span>
+                              </div>
+                            ))}
+                            {(monthSessions.length > 2 || monthTickets.length > 2) && (
                               <button
                                 onClick={() => {
                                   setCurrentDateState(new Date(year, mIdx, 1));
@@ -2607,7 +3143,7 @@ export default function AgendaPanel({
                                 }}
                                 className="text-[8px] text-amber-700 hover:text-amber-900 font-bold block text-center w-full mt-1"
                               >
-                                عرض كافة جلسات الشهر ({toAr(monthSessions.length)})
+                                عرض تفاصيل الشهر ({toAr(monthSessions.length)} جلسة / {toAr(monthTickets.length)} متابعة)
                               </button>
                             )}
                           </div>
@@ -3646,6 +4182,439 @@ export default function AgendaPanel({
           currentUser={currentUser}
           onUpdateSession={onUpdateSession}
           sessions={sessions}
+        />
+      )}
+
+      {/* Linked Request / Announcement / Warning Details Modal opened from an Agenda Ticket */}
+      {selectedAgendaTicket && (
+        <div
+          className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs z-[110] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => {
+            setSelectedAgendaTicketId(null);
+            setTicketDetailFeedback(null);
+            setTicketDetailError(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-teal-200 overflow-hidden my-auto animate-scaleUp max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+            dir="rtl"
+          >
+            {/* Modal Header */}
+            <div className="bg-gradient-to-l from-teal-900 via-teal-800 to-slate-900 text-white p-4 sm:p-5 flex items-start justify-between gap-3 shrink-0">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-teal-500/25 border border-teal-400/50 flex items-center justify-center text-teal-200 shrink-0">
+                  <ScrollText className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-teal-500 text-slate-950">
+                      متابعة الطلبات والإعلانات والإنذارات
+                    </span>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-white/15 text-teal-100 border border-white/20">
+                      {selectedAgendaTicket.procedureType} رقم{' '}
+                      {selectedTicketLinkedRecord?.referenceNumber ||
+                        selectedAgendaTicket.referenceNumber}
+                    </span>
+                  </div>
+                  <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+                    {selectedAgendaTicket.title}
+                  </h3>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAgendaTicketId(null);
+                  setTicketDetailFeedback(null);
+                  setTicketDetailError(null);
+                }}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              {ticketDetailError && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{ticketDetailError}</span>
+                </div>
+              )}
+
+              {ticketDetailFeedback && (
+                <div
+                  role="status"
+                  className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{ticketDetailFeedback}</span>
+                </div>
+              )}
+
+              {/* 1. Ticket Follow-up Card & Status Controls */}
+              <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-200/80 pb-2.5">
+                  <div className="flex items-center gap-2 text-xs font-black text-teal-950">
+                    <BookmarkCheck className="w-4 h-4 text-teal-700" />
+                    <span>بيانات تذكرة المتابعة بالأجندة</span>
+                  </div>
+                  <span
+                    className={`self-start sm:self-auto px-2.5 py-0.5 rounded-full border text-[11px] font-black ${
+                      getTicketStatusMeta(selectedAgendaTicket.status).badgeClass
+                    }`}
+                  >
+                    {selectedAgendaTicket.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="bg-white rounded-xl border border-teal-100 p-2.5">
+                    <span className="text-[10px] text-slate-500 block">تاريخ المتابعة</span>
+                    <strong className="font-mono font-black text-teal-900">
+                      {selectedAgendaTicket.followUpDate}
+                    </strong>
+                  </div>
+                  <div className="bg-white rounded-xl border border-teal-100 p-2.5">
+                    <span className="text-[10px] text-slate-500 block">معرّف السجل الأصلي المرتبط</span>
+                    <strong className="font-mono text-[11px] text-slate-700 break-all">
+                      {selectedAgendaTicket.recordId}
+                    </strong>
+                  </div>
+                </div>
+
+                {selectedAgendaTicket.followUpDetails && (
+                  <div className="bg-white rounded-xl border border-teal-100 p-3 text-xs">
+                    <span className="text-[10px] font-bold text-slate-500 block mb-1">
+                      تفاصيل المطلوب متابعته
+                    </span>
+                    <p className="text-slate-800 font-semibold leading-relaxed whitespace-pre-line">
+                      {selectedAgendaTicket.followUpDetails}
+                    </p>
+                  </div>
+                )}
+
+                {onUpdateAgendaTicketStatus && (
+                  <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-teal-900">
+                      تحديث حالة التذكرة (تُحفظ التذاكر المنفذة كسجل تاريخي):
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(['قيد المتابعة', 'تم التنفيذ', 'تم الإلغاء'] as AgendaTicketStatus[]).map(
+                        (st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            disabled={isUpdatingTicketStatus || selectedAgendaTicket.status === st}
+                            onClick={() =>
+                              void handleChangeTicketStatusInModal(selectedAgendaTicket, st)
+                            }
+                            className={`px-3 py-1.5 rounded-xl border text-[11px] font-black transition-all cursor-pointer disabled:opacity-55 ${
+                              selectedAgendaTicket.status === st
+                                ? getTicketStatusMeta(st).badgeClass
+                                : 'bg-white hover:bg-teal-100 text-slate-800 border-teal-200'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Original Linked Record Details */}
+              {selectedTicketLinkedRecord ? (
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-slate-900">
+                      <FileText className="w-4 h-4 text-amber-600" />
+                      <span>
+                        تفاصيل {selectedTicketLinkedRecord.procedureType} المرتبط
+                      </span>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-black">
+                      {selectedTicketLinkedRecord.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">نوع الإجراء</span>
+                      <strong className="font-black text-slate-900">
+                        {selectedTicketLinkedRecord.procedureType}
+                      </strong>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">رقم الإجراء</span>
+                      <strong className="font-mono font-black text-slate-900">
+                        {selectedTicketLinkedRecord.referenceNumber}
+                      </strong>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">تاريخ التحرير</span>
+                      <strong className="font-mono font-bold text-slate-800">
+                        {selectedTicketLinkedRecord.issueDate}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">موضوع الإجراء</span>
+                      <strong className="text-slate-900 font-black">
+                        {selectedTicketLinkedRecord.subject}
+                      </strong>
+                    </div>
+                    {selectedTicketLinkedRecord.description && (
+                      <div className="pt-1 border-t border-slate-100">
+                        <span className="text-[10px] text-slate-500 block">الوصف / المضمون</span>
+                        <p className="text-slate-700 font-medium leading-relaxed whitespace-pre-line">
+                          {selectedTicketLinkedRecord.description}
+                        </p>
+                      </div>
+                    )}
+                    {selectedTicketLinkedRecord.notes && (
+                      <div className="pt-1 border-t border-slate-100">
+                        <span className="text-[10px] text-slate-500 block">ملاحظات</span>
+                        <p className="text-slate-600 leading-relaxed whitespace-pre-line">
+                          {selectedTicketLinkedRecord.notes}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Procedure-specific metadata */}
+                  {selectedTicketLinkedRecord.procedureType === 'طلب' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">الجهة المقدَّم إليها الطلب</span>
+                        <strong className="font-bold text-slate-900">
+                          {selectedTicketLinkedRecord.submittedAuthority || '-'}
+                        </strong>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">تاريخ تقديم الطلب</span>
+                        <strong className="font-mono font-bold text-slate-800">
+                          {selectedTicketLinkedRecord.submissionDate || '-'}
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">قلم المحضرين المختص</span>
+                        <strong className="font-bold text-slate-900">
+                          {selectedTicketLinkedRecord.bailiffOffice || '-'}
+                        </strong>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">اسم المحضر المختص</span>
+                        <strong className="font-bold text-slate-900">
+                          {selectedTicketLinkedRecord.bailiffName || '-'}
+                        </strong>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">تاريخ التسليم للمحضرين</span>
+                        <strong className="font-mono font-bold text-slate-800">
+                          {selectedTicketLinkedRecord.bailiffDeliveryDate || '-'}
+                        </strong>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <span className="text-[10px] text-slate-500 block">عنوان الإجراء</span>
+                        <strong className="font-bold text-slate-800">
+                          {selectedTicketLinkedRecord.serviceAddress || '-'}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Linked Entity (Case / Client / Company) */}
+                  {selectedTicketLinkedRecord.linkedEntityType &&
+                    selectedTicketLinkedRecord.linkedEntityId && (
+                      <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-[11px] font-black text-amber-800 flex items-center gap-1.5">
+                            {selectedTicketLinkedRecord.linkedEntityType === 'case' ? (
+                              <Briefcase className="w-3.5 h-3.5" />
+                            ) : selectedTicketLinkedRecord.linkedEntityType === 'client' ? (
+                              <UserIcon className="w-3.5 h-3.5" />
+                            ) : (
+                              <Building2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              مرتبط بـ
+                              {selectedTicketLinkedRecord.linkedEntityType === 'case'
+                                ? 'قضية'
+                                : selectedTicketLinkedRecord.linkedEntityType === 'client'
+                                ? 'موكل'
+                                : 'شركة'}
+                            </span>
+                          </div>
+                          <div className="text-xs font-black text-slate-900">
+                            {selectedTicketLinkedRecord.linkedEntityName}
+                          </div>
+                          {selectedTicketLinkedRecord.linkedEntitySubLabel && (
+                            <div className="text-[11px] text-slate-600">
+                              {selectedTicketLinkedRecord.linkedEntitySubLabel}
+                            </div>
+                          )}
+                        </div>
+
+                        {selectedTicketLinkedRecord.linkedEntityType === 'case' && onOpenCaseFile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cid = selectedTicketLinkedRecord.linkedEntityId;
+                              setSelectedAgendaTicketId(null);
+                              onOpenCaseFile(cid);
+                            }}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 rounded-xl text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>فتح ملف القضية</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                  {/* Scoped Attachments for Request / Warning ONLY (never shown for Announcements) */}
+                  {selectedTicketLinkedRecord.procedureType !== 'إعلان' &&
+                    Array.isArray(selectedTicketLinkedRecord.attachments) &&
+                    selectedTicketLinkedRecord.attachments.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <div className="text-xs font-black text-slate-800">
+                          {selectedTicketLinkedRecord.procedureType === 'طلب'
+                            ? 'مستندات الطلب'
+                            : 'مستندات الإنذار'}{' '}
+                          ({selectedTicketLinkedRecord.attachments.length})
+                        </div>
+                        <div className="space-y-1.5">
+                          {selectedTicketLinkedRecord.attachments
+                            .filter(
+                              (att) =>
+                                att &&
+                                (!att.recordId || att.recordId === selectedTicketLinkedRecord.id) &&
+                                (!att.procedureType ||
+                                  att.procedureType === selectedTicketLinkedRecord.procedureType)
+                            )
+                            .map((att) => {
+                              const openHref = (() => {
+                                const raw = String(att.downloadURL || att.fileUrl || '').trim();
+                                if (!raw || raw === '#') return '#';
+                                return raw.startsWith('http://') || raw.startsWith('https://')
+                                  ? getProxiedUrl(raw)
+                                  : raw;
+                              })();
+                              return (
+                                <div
+                                  key={att.id}
+                                  className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                                >
+                                  <span className="font-bold text-slate-900 truncate">{att.name}</span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setTicketPreviewAttachment(att)}
+                                      className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      <span>معاينة</span>
+                                    </button>
+                                    <a
+                                      href={openHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2.5 py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>فتح</span>
+                                    </a>
+                                    <button
+                                      type="button"
+                                      onClick={() => void downloadFile(att)}
+                                      className="px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>تنزيل</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+                </div>
+              ) : (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 space-y-1">
+                  <div className="font-black">
+                    بيانات السجل المرتبط ({selectedAgendaTicket.procedureType} رقم{' '}
+                    {selectedAgendaTicket.referenceNumber})
+                  </div>
+                  {selectedAgendaTicket.linkedEntityName && (
+                    <div>العنصر المرتبط: {selectedAgendaTicket.linkedEntityName}</div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              {onNavigateToTab ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAgendaTicketId(null);
+                    onNavigateToTab('requests');
+                  }}
+                  className="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ScrollText className="w-3.5 h-3.5" />
+                  <span>فتح قسم الطلبات والإعلانات والإنذارات</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAgendaTicketId(null);
+                  setTicketDetailFeedback(null);
+                  setTicketDetailError(null);
+                }}
+                className="px-4 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {ticketPreviewAttachment && (
+        <DocumentViewerModal
+          file={{
+            id: ticketPreviewAttachment.id,
+            name: ticketPreviewAttachment.name,
+            type: ticketPreviewAttachment.type,
+            category:
+              ticketPreviewAttachment.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار',
+            size: ticketPreviewAttachment.size,
+            uploadDate: ticketPreviewAttachment.uploadDate,
+            uploadedBy: ticketPreviewAttachment.uploadedBy,
+            fileUrl: ticketPreviewAttachment.fileUrl,
+            downloadURL: ticketPreviewAttachment.downloadURL
+          }}
+          onClose={() => setTicketPreviewAttachment(null)}
         />
       )}
 

@@ -347,6 +347,35 @@
         "updatedByName": { "type": "string" }
       },
       "required": ["id", "tabKey", "procedureType", "referenceNumber", "issueDate", "subject", "status"]
+    },
+    "AgendaTicket": {
+      "title": "AgendaTicket",
+      "description": "Follow-up agenda tickets permanently bound to a RequestNotice record ID without creating court or expert sessions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "tabKey": { "type": "string", "enum": ["requests", "announcements", "warnings"] },
+        "procedureType": { "type": "string", "enum": ["طلب", "إعلان", "إنذار"] },
+        "referenceNumber": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 300 },
+        "linkedEntityType": { "type": "string", "enum": ["case", "client", "company", ""] },
+        "linkedEntityId": { "type": "string", "maxLength": 150 },
+        "linkedEntityName": { "type": "string", "maxLength": 400 },
+        "linkedEntitySubLabel": { "type": "string", "maxLength": 400 },
+        "followUpDate": { "type": "string", "maxLength": 30 },
+        "followUpDetails": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["قيد المتابعة", "تم التنفيذ", "تم الإلغاء"] },
+        "executedAt": { "type": "string" },
+        "cancelledAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "createdById": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "updatedById": { "type": "string" },
+        "updatedByName": { "type": "string" }
+      },
+      "required": ["id", "recordId", "tabKey", "procedureType", "referenceNumber", "title", "followUpDate", "status"]
     }
   },
   "firestore": {
@@ -447,6 +476,10 @@
     "requests_notices": {
       "schema": "RequestNotice",
       "description": "Judicial requests, legal announcements, and official warnings"
+    },
+    "agenda_tickets": {
+      "schema": "AgendaTicket",
+      "description": "Follow-up agenda tickets linked to requests, announcements, and warnings"
     }
   }
 }

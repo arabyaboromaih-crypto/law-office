@@ -31,9 +31,13 @@ import {
   Trash2,
   File as FileIcon,
   Image as ImageIcon,
-  Loader2
+  Loader2,
+  BookmarkCheck,
+  Clock
 } from 'lucide-react';
 import {
+  AgendaTicket,
+  AgendaTicketStatus,
   BailiffProcedureStatus,
   Case,
   Client,
@@ -61,11 +65,18 @@ export type RequestsSectionTab = RequestNoticeTabKey;
 
 interface RequestsNoticesPanelProps {
   records: RequestNoticeRecord[];
+  agendaTickets?: AgendaTicket[];
   cases: Case[];
   clients: Client[];
   companies: Company[];
   currentUser: User | null;
   onSaveRecord: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
   onUpdateAttachments?: (
     recordId: string,
     procedureType: 'طلب' | 'إنذار',
@@ -110,6 +121,43 @@ const BAILIFF_STATUSES: BailiffProcedureStatus[] = [
   'تم الإعلان',
   'لم يتم الإعلان'
 ];
+
+const AGENDA_TICKET_STATUSES: AgendaTicketStatus[] = [
+  'قيد المتابعة',
+  'تم التنفيذ',
+  'تم الإلغاء'
+];
+
+interface AgendaTicketDraft {
+  enabled: boolean;
+  editingTicketId: string | null;
+  title: string;
+  followUpDate: string;
+  followUpDetails: string;
+  status: AgendaTicketStatus;
+}
+
+function createInitialTicketDraft(): AgendaTicketDraft {
+  return {
+    enabled: false,
+    editingTicketId: null,
+    title: '',
+    followUpDate: getTodayCairoDate(),
+    followUpDetails: '',
+    status: 'قيد المتابعة'
+  };
+}
+
+function getTicketStatusBadgeClasses(status: AgendaTicketStatus | string): string {
+  switch (status) {
+    case 'تم التنفيذ':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    case 'تم الإلغاء':
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    default:
+      return 'bg-teal-50 text-teal-800 border-teal-300';
+  }
+}
 
 const INITIAL_FILTER_STATE: TabFilterState = {
   searchQuery: '',
@@ -403,11 +451,14 @@ function createWarningFormStateFromRecord(record: RequestNoticeRecord): WarningF
 
 export default function RequestsNoticesPanel({
   records,
+  agendaTickets = [],
   cases,
   clients,
   companies,
   currentUser,
   onSaveRecord,
+  onSaveAgendaTicket,
+  onUpdateAgendaTicketStatus,
   onUpdateAttachments
 }: RequestsNoticesPanelProps) {
   const [activeTab, setActiveTab] = useState<RequestsSectionTab>('requests');
@@ -439,6 +490,11 @@ export default function RequestsNoticesPanel({
   const [requestAttachments, setRequestAttachments] = useState<RequestNoticeAttachment[]>([]);
   const [warningAttachments, setWarningAttachments] = useState<RequestNoticeAttachment[]>([]);
 
+  // Agenda Ticket Draft inside active modal (optional per add/edit)
+  const [ticketDraft, setTicketDraft] = useState<AgendaTicketDraft>(createInitialTicketDraft);
+  const [updatingTicketId, setUpdatingTicketId] = useState<string | null>(null);
+  const [ticketInlineMessage, setTicketInlineMessage] = useState<string | null>(null);
+
   const [entitySearchQuery, setEntitySearchQuery] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -465,6 +521,22 @@ export default function RequestsNoticesPanel({
   // Confirmed database save success banner (shown ONLY after confirmed Firestore save)
   const [confirmedSuccessMessage, setConfirmedSuccessMessage] = useState<string | null>(null);
 
+  const ticketsByRecordId = useMemo(() => {
+    const map = new Map<string, AgendaTicket[]>();
+    const sorted = [...(agendaTickets || [])].sort((a, b) =>
+      (b.updatedAt || b.createdAt || b.followUpDate || '').localeCompare(
+        a.updatedAt || a.createdAt || a.followUpDate || ''
+      )
+    );
+    for (const ticket of sorted) {
+      if (!ticket.recordId) continue;
+      const list = map.get(ticket.recordId) || [];
+      list.push(ticket);
+      map.set(ticket.recordId, list);
+    }
+    return map;
+  }, [agendaTickets]);
+
   const docsModalRecord = useMemo(() => {
     if (!docsModalRecordId) return null;
     const found = records.find((r) => r.id === docsModalRecordId);
@@ -477,6 +549,8 @@ export default function RequestsNoticesPanel({
     setActiveFormModal(null);
     setEditingRecord(null);
     setFormRecordId('');
+    setTicketDraft(createInitialTicketDraft());
+    setTicketInlineMessage(null);
     setFormError(null);
     setFormUploadError(null);
     setFormUploadSuccess(null);
@@ -680,6 +754,8 @@ export default function RequestsNoticesPanel({
     setFormUploadError(null);
     setFormUploadSuccess(null);
     setConfirmedSuccessMessage(null);
+    setTicketDraft(createInitialTicketDraft());
+    setTicketInlineMessage(null);
   };
 
   // 1. Dedicated opener for Requests ONLY
@@ -919,21 +995,137 @@ export default function RequestsNoticesPanel({
     }
   };
 
+  const validateTicketDraftBeforeSubmit = (targetRecordId: string): string | null => {
+    if (!ticketDraft.enabled) return null;
+    const trimmedTitle = ticketDraft.title.trim();
+    const trimmedDate = ticketDraft.followUpDate.trim();
+    if (!trimmedTitle) {
+      return 'عند تفعيل «تذكرة الأجندة»، يرجى إدخال عنوان التذكرة.';
+    }
+    if (!trimmedDate) {
+      return 'عند تفعيل «تذكرة الأجندة»، يرجى تحديد تاريخ المتابعة.';
+    }
+    const existingForRecord = ticketsByRecordId.get(targetRecordId) || [];
+    const normTitle = normalizeRequestNoticeComparable(trimmedTitle);
+    const normDate = normalizeRequestNoticeComparable(trimmedDate);
+    const dup = existingForRecord.find(
+      (t) =>
+        t.id !== ticketDraft.editingTicketId &&
+        normalizeRequestNoticeComparable(t.title) === normTitle &&
+        normalizeRequestNoticeComparable(t.followUpDate) === normDate
+    );
+    if (dup) {
+      return `توجد تذكرة متابعة مسجلة مسبقاً لهذا السجل بنفس العنوان وتاريخ المتابعة (${trimmedDate}). لا يمكن تكرار التذكرة.`;
+    }
+    return null;
+  };
+
+  const handleInlineUpdateTicketStatus = async (
+    ticket: AgendaTicket,
+    nextStatus: AgendaTicketStatus
+  ) => {
+    if (!onUpdateAgendaTicketStatus || updatingTicketId || ticket.status === nextStatus) return;
+    setFormError(null);
+    setTicketInlineMessage(null);
+    setUpdatingTicketId(ticket.id);
+    try {
+      const updated = await onUpdateAgendaTicketStatus({
+        ticketId: ticket.id,
+        recordId: ticket.recordId,
+        status: nextStatus
+      });
+      setTicketInlineMessage(
+        `تم تحديث حالة تذكرة «${updated.title}» إلى «${updated.status}» والاحتفاظ بها في السجل التاريخي.`
+      );
+    } catch (err: any) {
+      setFormError(err?.message || 'تعذر تحديث حالة تذكرة الأجندة.');
+    } finally {
+      setUpdatingTicketId(null);
+    }
+  };
+
   const persistRecordStrictly = async (recordToSave: RequestNoticeRecord) => {
     isSubmittingRef.current = true;
     setIsSaving(true);
+    const wasEdit = Boolean(editingRecord);
 
     try {
-      const saved = await onSaveRecord(recordToSave, Boolean(editingRecord));
+      const saved = await onSaveRecord(recordToSave, wasEdit);
+
+      let savedTicketTitle: string | null = null;
+      if (ticketDraft.enabled && onSaveAgendaTicket) {
+        try {
+          const nowIso = new Date().toISOString();
+          const isEditingExistingTicket = Boolean(ticketDraft.editingTicketId);
+          const existingTicket = isEditingExistingTicket
+            ? (ticketsByRecordId.get(saved.id) || []).find(
+                (t) => t.id === ticketDraft.editingTicketId
+              )
+            : undefined;
+          const ticketId =
+            existingTicket?.id ||
+            `ag_tkt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+          const ticketPayload: AgendaTicket = {
+            id: ticketId,
+            recordId: saved.id,
+            tabKey: saved.tabKey,
+            procedureType: saved.procedureType,
+            referenceNumber: saved.referenceNumber,
+            title: ticketDraft.title.trim(),
+            linkedEntityType: saved.linkedEntityType,
+            linkedEntityId: saved.linkedEntityId,
+            linkedEntityName: saved.linkedEntityName,
+            linkedEntitySubLabel: saved.linkedEntitySubLabel || '',
+            followUpDate: ticketDraft.followUpDate,
+            followUpDetails: ticketDraft.followUpDetails.trim(),
+            status: ticketDraft.status || 'قيد المتابعة',
+            executedAt:
+              ticketDraft.status === 'تم التنفيذ'
+                ? existingTicket?.executedAt || nowIso
+                : existingTicket?.executedAt || '',
+            cancelledAt:
+              ticketDraft.status === 'تم الإلغاء'
+                ? existingTicket?.cancelledAt || nowIso
+                : existingTicket?.cancelledAt || '',
+            createdAt: existingTicket?.createdAt || nowIso,
+            updatedAt: nowIso,
+            createdById: existingTicket?.createdById || currentUser?.id || '',
+            createdByName: existingTicket?.createdByName || currentUser?.fullName || '',
+            updatedById: currentUser?.id || '',
+            updatedByName: currentUser?.fullName || ''
+          };
+
+          const savedTicket = await onSaveAgendaTicket(ticketPayload, isEditingExistingTicket);
+          savedTicketTitle = savedTicket.title;
+        } catch (ticketErr: any) {
+          // Keep newly saved parent record as editingRecord so retrying ticket does not re-create parent
+          setEditingRecord(saved);
+          setFormRecordId(saved.id);
+          setFormError(
+            `تم حفظ ${saved.procedureType} رقم (${saved.referenceNumber})، لكن تعذر حفظ تذكرة الأجندة: ${
+              ticketErr?.message || 'حدث خطأ غير متوقع.'
+            }`
+          );
+          return;
+        }
+      }
+
       setActiveFormModal(null);
       setEditingRecord(null);
       setFormRecordId('');
+      setTicketDraft(createInitialTicketDraft());
+      setTicketInlineMessage(null);
       setFormUploadError(null);
       setFormUploadSuccess(null);
       setEntitySearchQuery('');
       setActiveTab(getRecordTabKey(saved));
       setConfirmedSuccessMessage(
-        editingRecord
+        savedTicketTitle
+          ? `${
+              wasEdit ? 'تم حفظ تعديلات' : 'تم تسجيل'
+            } ${saved.procedureType} رقم (${saved.referenceNumber}) وإنشاء تذكرة الأجندة «${savedTicketTitle}» وتأكيد الحفظ في قاعدة البيانات بنجاح.`
+          : wasEdit
           ? `تم حفظ تعديلات ${saved.procedureType} رقم (${saved.referenceNumber}) وتأكيد تحديثها في قاعدة البيانات بنجاح.`
           : `تم حفظ ${saved.procedureType} رقم (${saved.referenceNumber}) وتأكيد تسجيله في قاعدة البيانات بنجاح.`
       );
@@ -983,6 +1175,12 @@ export default function RequestsNoticesPanel({
     const targetId = editingRecord
       ? editingRecord.id
       : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const ticketValidationErr = validateTicketDraftBeforeSubmit(targetId);
+    if (ticketValidationErr) {
+      setFormError(ticketValidationErr);
+      return;
+    }
 
     const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
     const localDuplicate = records.find(
@@ -1066,6 +1264,12 @@ export default function RequestsNoticesPanel({
     const targetId = editingRecord
       ? editingRecord.id
       : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const ticketValidationErr = validateTicketDraftBeforeSubmit(targetId);
+    if (ticketValidationErr) {
+      setFormError(ticketValidationErr);
+      return;
+    }
 
     const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
     const localDuplicate = records.find(
@@ -1151,6 +1355,12 @@ export default function RequestsNoticesPanel({
     const targetId = editingRecord
       ? editingRecord.id
       : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const ticketValidationErr = validateTicketDraftBeforeSubmit(targetId);
+    if (ticketValidationErr) {
+      setFormError(ticketValidationErr);
+      return;
+    }
 
     const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
     const localDuplicate = records.find(
@@ -1507,6 +1717,262 @@ export default function RequestsNoticesPanel({
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      </FormCard>
+    );
+  };
+
+  // Agenda Follow-up Ticket card renderer for Request, Announcement, and Warning modals
+  const renderAgendaTicketCard = (
+    procedureType: RequestNoticeProcedureType,
+    referenceNumber: string,
+    subject: string,
+    linkedState: SharedLinkedFields,
+    sectionTitle: string
+  ) => {
+    const existingTickets = editingRecord ? ticketsByRecordId.get(editingRecord.id) || [] : [];
+    const linkedSummary =
+      linkedState.linkedEntityType && linkedState.linkedEntityId
+        ? `${LINK_TYPE_LABELS[linkedState.linkedEntityType]}: ${linkedState.linkedEntityName}`
+        : 'بدون ارتباط';
+
+    const handleToggleDraft = (checked: boolean) => {
+      setFormError(null);
+      if (checked) {
+        const autoTitle =
+          ticketDraft.title.trim() ||
+          `متابعة ${procedureType}${referenceNumber.trim() ? ` رقم ${referenceNumber.trim()}` : ''}${
+            subject.trim() ? ` - ${subject.trim()}` : ''
+          }`;
+        setTicketDraft((p) => ({
+          ...p,
+          enabled: true,
+          title: autoTitle,
+          followUpDate: p.followUpDate || getTodayCairoDate(),
+          status: p.status || 'قيد المتابعة'
+        }));
+      } else {
+        setTicketDraft(createInitialTicketDraft());
+      }
+    };
+
+    return (
+      <FormCard
+        title={sectionTitle}
+        subtitle="جدولة تذكرة متابعة مستقلة في أجندة المكتب (دون إنشاء جلسة محكمة أو جلسة خبير)"
+        icon={BookmarkCheck}
+      >
+        <div className="space-y-4">
+          {ticketInlineMessage && (
+            <div
+              role="status"
+              className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{ticketInlineMessage}</span>
+            </div>
+          )}
+
+          {/* Historical & active linked tickets when editing */}
+          {editingRecord && existingTickets.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-black text-slate-800 flex items-center justify-between gap-2">
+                <span>تذاكر الأجندة المسجلة لهذا السجل ({existingTickets.length})</span>
+                <span className="text-[11px] font-semibold text-teal-700">
+                  تُحفظ التذاكر المنفذة والملغاة كسجل تاريخي
+                </span>
+              </div>
+
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                {existingTickets.map((t) => {
+                  const isBusy = updatingTicketId === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className="bg-teal-50/50 border border-teal-200/80 rounded-xl p-3 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black text-slate-900">{t.title}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-black ${getTicketStatusBadgeClasses(
+                                t.status
+                              )}`}
+                            >
+                              {t.status}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-teal-800">
+                              موعد المتابعة: {t.followUpDate}
+                            </span>
+                            {t.executedAt && t.status === 'تم التنفيذ' && (
+                              <>
+                                <span>•</span>
+                                <span className="text-emerald-700 font-semibold">
+                                  تم التنفيذ: {t.executedAt.slice(0, 10)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 flex-wrap shrink-0">
+                          {AGENDA_TICKET_STATUSES.map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              disabled={isBusy || isSaving || t.status === st}
+                              onClick={() => void handleInlineUpdateTicketStatus(t, st)}
+                              className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-55 ${
+                                t.status === st
+                                  ? getTicketStatusBadgeClasses(st)
+                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {st}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => {
+                              setFormError(null);
+                              setTicketDraft({
+                                enabled: true,
+                                editingTicketId: t.id,
+                                title: t.title,
+                                followUpDate: t.followUpDate,
+                                followUpDetails: t.followUpDetails || '',
+                                status: t.status
+                              });
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-slate-700 text-[10px] font-bold cursor-pointer"
+                          >
+                            تعديل
+                          </button>
+                        </div>
+                      </div>
+
+                      {t.followUpDetails && (
+                        <div className="text-[11px] text-slate-600 bg-white/80 border border-teal-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                          {t.followUpDetails}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Toggle to create (or edit) an agenda ticket */}
+          <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={ticketDraft.enabled}
+                onChange={(e) => handleToggleDraft(e.target.checked)}
+                className="w-4 h-4 accent-teal-600 rounded cursor-pointer"
+              />
+              <div>
+                <div className="text-xs sm:text-sm font-black text-teal-950">
+                  {ticketDraft.editingTicketId
+                    ? 'تعديل تذكرة الأجندة المحددة'
+                    : 'إنشاء تذكرة متابعة في أجندة المكتب'}
+                </div>
+                <div className="text-[11px] text-teal-800/80">
+                  تظهر في تصنيف «متابعة الطلبات والإعلانات والإنذارات» وترتبط بهذا السجل مباشرة
+                </div>
+              </div>
+            </label>
+
+            {ticketDraft.enabled && ticketDraft.editingTicketId && (
+              <button
+                type="button"
+                onClick={() => setTicketDraft(createInitialTicketDraft())}
+                className="px-2.5 py-1 bg-white border border-teal-300 text-teal-800 rounded-lg text-[11px] font-bold hover:bg-teal-100 cursor-pointer shrink-0"
+              >
+                إلغاء التعديل
+              </button>
+            )}
+          </div>
+
+          {ticketDraft.enabled && (
+            <div className="bg-white border border-teal-200 rounded-xl p-4 space-y-4">
+              {/* Auto-bound read-only linkage summary */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div>
+                  <span className="text-[11px] text-slate-500 block">نوع الإجراء المرتبط</span>
+                  <strong className="font-black text-teal-800">{procedureType}</strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">رقم الإجراء</span>
+                  <strong className="font-mono font-bold text-slate-900">
+                    {referenceNumber.trim() || 'يُربط برقم الإجراء أعلاه'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">الجهة / العنصر المرتبط</span>
+                  <strong className="font-bold text-slate-800 block truncate">{linkedSummary}</strong>
+                </div>
+              </div>
+
+              <FormField
+                label="١. عنوان التذكرة"
+                required
+                value={ticketDraft.title}
+                onChange={(e) =>
+                  setTicketDraft((p) => ({ ...p, title: e.target.value }))
+                }
+                placeholder={`مثال: متابعة ${procedureType} واستلام الرد / الصورة الرسمية`}
+              />
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="٢. تاريخ المتابعة"
+                  type="date"
+                  required
+                  value={ticketDraft.followUpDate}
+                  onChange={(e) =>
+                    setTicketDraft((p) => ({ ...p, followUpDate: e.target.value }))
+                  }
+                />
+
+                <FormField label="٣. حالة التذكرة" required>
+                  <select
+                    value={ticketDraft.status}
+                    onChange={(e) =>
+                      setTicketDraft((p) => ({
+                        ...p,
+                        status: e.target.value as AgendaTicketStatus
+                      }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {AGENDA_TICKET_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+
+              <FormField label="٤. تفاصيل المطلوب متابعته">
+                <textarea
+                  rows={2}
+                  value={ticketDraft.followUpDetails}
+                  onChange={(e) =>
+                    setTicketDraft((p) => ({ ...p, followUpDetails: e.target.value }))
+                  }
+                  placeholder="حدد الإجراء المطلوب متابعته في الموعد المحدد..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
             </div>
           )}
         </div>
@@ -1895,8 +2361,25 @@ export default function RequestsNoticesPanel({
                         </span>
                       </td>
 
-                      <td className="py-3 px-4 text-slate-500 max-w-[160px]">
-                        <span className="line-clamp-2">{record.notes || '-'}</span>
+                      <td className="py-3 px-4 text-slate-500 max-w-[190px]">
+                        <div className="space-y-1.5">
+                          <span className="line-clamp-2 block">{record.notes || '-'}</span>
+                          {(() => {
+                            const recTickets = ticketsByRecordId.get(record.id) || [];
+                            if (recTickets.length === 0) return null;
+                            const activeCount = recTickets.filter((t) => t.status === 'قيد المتابعة').length;
+                            return (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 bg-teal-50 text-teal-800 text-[10px] font-black">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {activeCount > 0
+                                    ? `${activeCount} تذكرة أجندة قيد المتابعة`
+                                    : `${recTickets.length} تذكرة بالأجندة`}
+                                </span>
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
 
                       {activeTab !== 'announcements' && (() => {
@@ -2196,6 +2679,15 @@ export default function RequestsNoticesPanel({
 
           {/* رابعاً: مستندات الطلب */}
           {renderFormAttachmentsCard('طلب', requestAttachments, requestFormFileInputRef)}
+
+          {/* خامساً: تذكرة الأجندة */}
+          {renderAgendaTicketCard(
+            'طلب',
+            requestFormState.referenceNumber,
+            requestFormState.subject,
+            requestFormState,
+            'خامساً: تذكرة الأجندة'
+          )}
         </form>
       </BaseModal>
 
@@ -2409,6 +2901,15 @@ export default function RequestsNoticesPanel({
               />
             </div>
           </FormCard>
+
+          {/* رابعاً: تذكرة الأجندة */}
+          {renderAgendaTicketCard(
+            'إعلان',
+            announcementFormState.referenceNumber,
+            announcementFormState.subject,
+            announcementFormState,
+            'رابعاً: تذكرة الأجندة'
+          )}
         </form>
       </BaseModal>
 
@@ -2629,6 +3130,15 @@ export default function RequestsNoticesPanel({
 
           {/* رابعاً: مستندات الإنذار */}
           {renderFormAttachmentsCard('إنذار', warningAttachments, warningFormFileInputRef)}
+
+          {/* خامساً: تذكرة الأجندة */}
+          {renderAgendaTicketCard(
+            'إنذار',
+            warningFormState.referenceNumber,
+            warningFormState.subject,
+            warningFormState,
+            'خامساً: تذكرة الأجندة'
+          )}
         </form>
       </BaseModal>
 

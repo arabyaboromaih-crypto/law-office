@@ -121,5 +121,34 @@ service cloud.firestore {
       allow create, update: if isValidRequestNoticeId(recordId) && isValidRequestNoticeData(request.resource.data);
       allow delete: if isValidRequestNoticeId(recordId);
     }
+
+    // Agenda Follow-up Tickets linked to Requests, Announcements & Warnings
+    function isValidAgendaTicketData(data, docId) {
+      return data.id is string && data.id == docId && isValidRequestNoticeId(data.id)
+        && data.recordId is string && isValidRequestNoticeId(data.recordId)
+        && data.procedureType in ['طلب', 'إعلان', 'إنذار']
+        && data.tabKey in ['requests', 'announcements', 'warnings']
+        && data.referenceNumber is string && data.referenceNumber.size() > 0 && data.referenceNumber.size() <= 200
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 300
+        && data.followUpDate is string && data.followUpDate.size() > 0 && data.followUpDate.size() <= 30
+        && (!('followUpDetails' in data) || (data.followUpDetails is string && data.followUpDetails.size() <= 3000))
+        && data.status in ['قيد المتابعة', 'تم التنفيذ', 'تم الإلغاء']
+        && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
+        && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
+        && (!('linkedEntityName' in data) || (data.linkedEntityName is string && data.linkedEntityName.size() <= 400));
+    }
+
+    match /agenda_tickets/{ticketId} {
+      allow read: if true;
+      allow create: if isValidRequestNoticeId(ticketId)
+        && isValidAgendaTicketData(request.resource.data, ticketId)
+        && exists(/databases/$(database)/documents/requests_notices/$(request.resource.data.recordId));
+      allow update: if isValidRequestNoticeId(ticketId)
+        && isValidAgendaTicketData(request.resource.data, ticketId)
+        && request.resource.data.recordId == resource.data.recordId
+        && request.resource.data.procedureType == resource.data.procedureType
+        && request.resource.data.tabKey == resource.data.tabKey;
+      allow delete: if false;
+    }
   }
 }

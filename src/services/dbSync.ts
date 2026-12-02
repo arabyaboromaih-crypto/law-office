@@ -12,9 +12,13 @@ import {
   setDoc,
   getDocFromServer,
   getDocsFromServer,
-  runTransaction
+  runTransaction,
+  query,
+  where
 } from "firebase/firestore";
 import type {
+  AgendaTicket,
+  AgendaTicketStatus,
   RequestNoticeAttachment,
   RequestNoticeProcedureType,
   RequestNoticeRecord
@@ -1007,7 +1011,38 @@ export async function saveRequestNoticeDoc(
     if (!verifiedSnap.exists()) {
       throw new Error('لم يتم تأكيد وجود السجل في قاعدة البيانات بعد الحفظ.');
     }
-    return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as RequestNoticeRecord;
+    const savedRecord = { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as RequestNoticeRecord;
+
+    // Keep metadata snapshots on linked agenda tickets consistent when editing parent record
+    if (options.isEdit) {
+      try {
+        const ticketsSnap = await getDocsFromServer(
+          query(collection(db, 'agenda_tickets'), where('recordId', '==', savedRecord.id))
+        );
+        if (!ticketsSnap.empty) {
+          const batch = writeBatch(db);
+          ticketsSnap.forEach((ticketDoc) => {
+            batch.set(
+              ticketDoc.ref,
+              sanitizeForFirestore({
+                referenceNumber: savedRecord.referenceNumber,
+                linkedEntityType: savedRecord.linkedEntityType || '',
+                linkedEntityId: savedRecord.linkedEntityId || '',
+                linkedEntityName: savedRecord.linkedEntityName || '',
+                linkedEntitySubLabel: savedRecord.linkedEntitySubLabel || '',
+                updatedAt: savedRecord.updatedAt || new Date().toISOString()
+              }),
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        }
+      } catch (syncErr) {
+        console.warn('Warning syncing linked agenda ticket snapshots after record edit:', syncErr);
+      }
+    }
+
+    return savedRecord;
   } catch (error: any) {
     handleFirestoreError(error, options.isEdit ? OperationType.UPDATE : OperationType.CREATE, `requests_notices/${record.id}`);
     throw error;
@@ -1115,4 +1150,191 @@ export async function saveRequestNoticeAttachmentsDoc(params: {
   }
 }
 
+const VALID_AGENDA_TICKET_STATUSES: AgendaTicketStatus[] = ['قيد المتابعة', 'تم التنفيذ', 'تم الإلغاء'];
+
+export async function saveAgendaTicketDoc(
+  ticket: AgendaTicket,
+  options: { isEdit: boolean }
+): Promise<AgendaTicket> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حفظ تذكرة الأجندة: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+
+  if (!ticket || !ticket.id || !ticket.recordId) {
+    throw new Error('بيانات تذكرة الأجندة غير مكتملة (معرّف التذكرة أو معرّف السجل الأصلي مفقود).');
+  }
+
+  const trimmedTitle = String(ticket.title || '').trim();
+  const trimmedDate = String(ticket.followUpDate || '').trim();
+  if (!trimmedTitle) {
+    throw new Error('يرجى إدخال عنوان تذكرة الأجندة.');
+  }
+  if (!trimmedDate) {
+    throw new Error('يرجى تحديد تاريخ المتابعة لتذكرة الأجندة.');
+  }
+  if (!VALID_AGENDA_TICKET_STATUSES.includes(ticket.status)) {
+    throw new Error('حالة تذكرة الأجندة غير صالحة.');
+  }
+
+  // 1. Verify parent RequestNoticeRecord exists on server and matches procedureType
+  const parentRef = doc(db, 'requests_notices', ticket.recordId);
+  let parentSnap;
+  try {
+    parentSnap = await getDocFromServer(parentRef);
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get')) {
+      throw new Error('تعذر التحقق من السجل الأصلي في قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت.');
+    }
+    throw readErr;
+  }
+
+  if (!parentSnap.exists()) {
+    throw new Error('السجل الأصلي المرتبط بالتذكرة غير موجود في قاعدة البيانات. يرجى حفظ السجل أولاً.');
+  }
+
+  const parentRecord = { id: parentSnap.id, ...(parentSnap.data() as any) } as RequestNoticeRecord;
+  if (parentRecord.procedureType !== ticket.procedureType || parentRecord.tabKey !== ticket.tabKey) {
+    throw new Error('لا يمكن ربط تذكرة الأجندة بنوع إجراء مختلف عن السجل الأصلي.');
+  }
+
+  // 2. Verify no duplicates or cross-record transfer
+  const ticketRef = doc(db, 'agenda_tickets', ticket.id);
+  const existingByIdSnap = await getDocFromServer(ticketRef);
+
+  if (options.isEdit) {
+    if (!existingByIdSnap.exists()) {
+      throw new Error('تذكرة الأجندة المطلوب تعديلها غير موجودة في قاعدة البيانات.');
+    }
+    const existingData = existingByIdSnap.data() as AgendaTicket;
+    if (existingData.recordId !== ticket.recordId || existingData.procedureType !== parentRecord.procedureType) {
+      throw new Error('لا يمكن نقل تذكرة الأجندة إلى سجل آخر أو تغيير نوع الإجراء المرتبط بها.');
+    }
+  } else if (existingByIdSnap.exists()) {
+    throw new Error('تم حفظ هذه التذكرة مسبقاً ولا يمكن تكرار حفظها.');
+  }
+
+  const sameRecordTicketsSnap = await getDocsFromServer(
+    query(collection(db, 'agenda_tickets'), where('recordId', '==', parentRecord.id))
+  );
+  const normNewTitle = normalizeRequestNoticeComparable(trimmedTitle);
+  const normNewDate = normalizeRequestNoticeComparable(trimmedDate);
+
+  let hasDuplicate = false;
+  sameRecordTicketsSnap.forEach((d) => {
+    if (d.id === ticket.id) return;
+    const item = d.data() as AgendaTicket;
+    if (
+      normalizeRequestNoticeComparable(item.title) === normNewTitle &&
+      normalizeRequestNoticeComparable(item.followUpDate) === normNewDate
+    ) {
+      hasDuplicate = true;
+    }
+  });
+
+  if (hasDuplicate) {
+    throw new Error(
+      `توجد تذكرة متابعة مسجلة مسبقاً لهذا ${parentRecord.procedureType} بنفس العنوان وتاريخ المتابعة (${trimmedDate}). لا يمكن تكرار التذكرة.`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const prevExisting = existingByIdSnap.exists() ? (existingByIdSnap.data() as AgendaTicket) : null;
+
+  const executedAt =
+    ticket.status === 'تم التنفيذ'
+      ? ticket.executedAt || prevExisting?.executedAt || nowIso
+      : prevExisting?.executedAt || '';
+  const cancelledAt =
+    ticket.status === 'تم الإلغاء'
+      ? ticket.cancelledAt || prevExisting?.cancelledAt || nowIso
+      : prevExisting?.cancelledAt || '';
+
+  const sanitizedTicket = sanitizeForFirestore({
+    ...ticket,
+    recordId: parentRecord.id,
+    tabKey: parentRecord.tabKey,
+    procedureType: parentRecord.procedureType,
+    referenceNumber: String(parentRecord.referenceNumber || ticket.referenceNumber || '').trim(),
+    linkedEntityType: parentRecord.linkedEntityType || '',
+    linkedEntityId: parentRecord.linkedEntityId || '',
+    linkedEntityName: parentRecord.linkedEntityName || '',
+    linkedEntitySubLabel: parentRecord.linkedEntitySubLabel || '',
+    title: trimmedTitle,
+    followUpDate: trimmedDate,
+    followUpDetails: String(ticket.followUpDetails || '').trim(),
+    status: ticket.status,
+    executedAt,
+    cancelledAt,
+    createdAt: prevExisting?.createdAt || ticket.createdAt || nowIso,
+    updatedAt: nowIso
+  }) as AgendaTicket;
+
+  try {
+    await setDoc(ticketRef, sanitizedTicket, { merge: options.isEdit });
+
+    const verifiedSnap = await getDocFromServer(ticketRef);
+    if (!verifiedSnap.exists()) {
+      throw new Error('لم يتم تأكيد حفظ تذكرة الأجندة في قاعدة البيانات.');
+    }
+
+    return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as AgendaTicket;
+  } catch (error: any) {
+    handleFirestoreError(
+      error,
+      options.isEdit ? OperationType.UPDATE : OperationType.CREATE,
+      `agenda_tickets/${ticket.id}`
+    );
+    throw error;
+  }
+}
+
+export async function updateAgendaTicketStatusDoc(params: {
+  ticketId: string;
+  recordId: string;
+  status: AgendaTicketStatus;
+  updatedById?: string;
+  updatedByName?: string;
+}): Promise<AgendaTicket> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر تحديث حالة التذكرة: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+  if (!params.ticketId || !params.recordId || !VALID_AGENDA_TICKET_STATUSES.includes(params.status)) {
+    throw new Error('بيانات تحديث حالة تذكرة الأجندة غير صالحة.');
+  }
+
+  const ticketRef = doc(db, 'agenda_tickets', params.ticketId);
+  const serverSnap = await getDocFromServer(ticketRef);
+
+  if (!serverSnap.exists()) {
+    throw new Error('تذكرة الأجندة غير موجودة في قاعدة البيانات.');
+  }
+
+  const existing = { id: serverSnap.id, ...(serverSnap.data() as any) } as AgendaTicket;
+  if (existing.recordId !== params.recordId) {
+    throw new Error('لا يمكن تحديث التذكرة لعدم تطابقها مع معرّف السجل الأصلي.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const patch = sanitizeForFirestore({
+    status: params.status,
+    executedAt: params.status === 'تم التنفيذ' ? existing.executedAt || nowIso : existing.executedAt || '',
+    cancelledAt: params.status === 'تم الإلغاء' ? existing.cancelledAt || nowIso : existing.cancelledAt || '',
+    updatedAt: nowIso,
+    updatedById: params.updatedById || existing.updatedById || '',
+    updatedByName: params.updatedByName || existing.updatedByName || ''
+  });
+
+  try {
+    await setDoc(ticketRef, patch, { merge: true });
+    const verifiedSnap = await getDocFromServer(ticketRef);
+    if (!verifiedSnap.exists()) {
+      throw new Error('لم يتم تأكيد تحديث حالة التذكرة في قاعدة البيانات.');
+    }
+    return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as AgendaTicket;
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.UPDATE, `agenda_tickets/${params.ticketId}`);
+    throw error;
+  }
+}
 

@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord 
+  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket 
 } from './types';
 import { 
   initialUsers as seedUsers,
@@ -64,7 +64,9 @@ import {
   deleteFirestoreDoc,
   getFirestoreDocs,
   saveRequestNoticeDoc,
-  saveRequestNoticeAttachmentsDoc
+  saveRequestNoticeAttachmentsDoc,
+  saveAgendaTicketDoc,
+  updateAgendaTicketStatusDoc
 } from './services/dbSync';
 import { reconnectFirestore } from './services/firebase';
 
@@ -89,6 +91,7 @@ export default function App() {
   const [opponents, setOpponents] = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [requestsNotices, setRequestsNotices] = useState<RequestNoticeRecord[]>([]);
+  const [agendaTickets, setAgendaTickets] = useState<AgendaTicket[]>([]);
   const [isUsersLoaded, setIsUsersLoaded] = useState(false);
   const [isCasesLoaded, setIsCasesLoaded] = useState(false);
   const [isSessionsLoaded, setIsSessionsLoaded] = useState(false);
@@ -505,6 +508,7 @@ export default function App() {
     syncCollection('opponents', setOpponents, seedOpponents);
     syncCollection('notifications', setNotifications, seedNotifications);
     syncCollection('requests_notices', setRequestsNotices, [] as RequestNoticeRecord[]);
+    syncCollection('agenda_tickets', setAgendaTickets, [] as AgendaTicket[]);
     syncCollection<any>('settings', (items) => {
       const list = Array.isArray(items) ? items : [];
       const savedSettings = list.find(i => i.id === 'office_settings') || defaultSettings;
@@ -3199,6 +3203,29 @@ export default function App() {
                 onSearchCase={setCasesSearchQuery}
                 onOpenCaseFile={handleOpenCaseFileFromAgenda}
                 onUpdateCase={handleUpdateCase}
+                agendaTickets={agendaTickets}
+                requestsNotices={requestsNotices}
+                onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const updated = await updateAgendaTicketStatusDoc({
+                    ticketId,
+                    recordId,
+                    status,
+                    updatedById: actingUser?.id,
+                    updatedByName: actingUser?.fullName
+                  });
+                  setAgendaTickets((prev) =>
+                    prev.map((t) => (t.id === updated.id ? updated : t))
+                  );
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      'edit',
+                      `تحديث حالة تذكرة الأجندة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`
+                    ).catch(() => {});
+                  }
+                  return updated;
+                }}
               />
               {agendaPreviewCaseId && (() => {
                 const previewCase = cases.find(c => c.id === agendaPreviewCaseId);
@@ -3225,6 +3252,7 @@ export default function App() {
             <div key={`requests-${numberingSystem}`}>
               <RequestsNoticesPanel
                 records={requestsNotices}
+                agendaTickets={agendaTickets}
                 cases={cases}
                 clients={clients}
                 companies={companies}
@@ -3237,6 +3265,22 @@ export default function App() {
                       ? prev.map((r) => (r.id === saved.id ? saved : r))
                       : [saved, ...prev];
                   });
+                  if (isEdit) {
+                    setAgendaTickets((prev) =>
+                      prev.map((t) =>
+                        t.recordId === saved.id
+                          ? {
+                              ...t,
+                              referenceNumber: saved.referenceNumber,
+                              linkedEntityType: saved.linkedEntityType,
+                              linkedEntityId: saved.linkedEntityId,
+                              linkedEntityName: saved.linkedEntityName,
+                              linkedEntitySubLabel: saved.linkedEntitySubLabel
+                            }
+                          : t
+                      )
+                    );
+                  }
                   const actingUser = currentUser || currentUserRef.current || sessionUser;
                   if (actingUser) {
                     await addAuditLog(
@@ -3246,6 +3290,45 @@ export default function App() {
                     ).catch(() => {});
                   }
                   return saved;
+                }}
+                onSaveAgendaTicket={async (ticket, isEdit) => {
+                  const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
+                  setAgendaTickets((prev) => {
+                    const exists = prev.some((t) => t.id === savedTicket.id);
+                    return exists
+                      ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
+                      : [savedTicket, ...prev];
+                  });
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      isEdit ? 'edit' : 'add',
+                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة أجندة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
+                    ).catch(() => {});
+                  }
+                  return savedTicket;
+                }}
+                onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const updated = await updateAgendaTicketStatusDoc({
+                    ticketId,
+                    recordId,
+                    status,
+                    updatedById: actingUser?.id,
+                    updatedByName: actingUser?.fullName
+                  });
+                  setAgendaTickets((prev) =>
+                    prev.map((t) => (t.id === updated.id ? updated : t))
+                  );
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      'edit',
+                      `تحديث حالة تذكرة الأجندة (${updated.title}) إلى: ${updated.status}`
+                    ).catch(() => {});
+                  }
+                  return updated;
                 }}
                 onUpdateAttachments={async (recordId, procedureType, attachments) => {
                   const actingUser = currentUser || currentUserRef.current || sessionUser;
