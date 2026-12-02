@@ -11,8 +11,10 @@ import {
   writeBatch,
   setDoc,
   getDocFromServer,
+  getDocsFromServer,
   runTransaction
 } from "firebase/firestore";
+import type { RequestNoticeRecord } from "../types";
 
 export enum OperationType {
   CREATE = "create",
@@ -881,4 +883,92 @@ export async function restoreFullSystemBackup(backupData: FullSystemBackupPayloa
     });
   }
 }
+
+export function normalizeRequestNoticeComparable(value?: string): string {
+  if (!value) return '';
+  return String(value)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export async function saveRequestNoticeDoc(
+  record: RequestNoticeRecord,
+  options: { isEdit: boolean }
+): Promise<RequestNoticeRecord> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر الحفظ: لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالشبكة والمحاولة مرة أخرى.');
+  }
+
+  if (!record || !record.id || !record.procedureType || !record.tabKey) {
+    throw new Error('بيانات السجل غير مكتملة، يرجى التحقق من الحقول الأساسية.');
+  }
+
+  const colRef = collection(db, 'requests_notices');
+  const docRef = doc(db, 'requests_notices', record.id);
+  const normRef = normalizeRequestNoticeComparable(record.referenceNumber);
+
+  // Check duplicates directly against server records before writing
+  let existingDocs: RequestNoticeRecord[] = [];
+  try {
+    const serverSnapshot = await getDocsFromServer(colRef);
+    serverSnapshot.forEach((d) => {
+      existingDocs.push({ id: d.id, ...(d.data() as any) } as RequestNoticeRecord);
+    });
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get documents from server')) {
+      throw new Error('تعذر التحقق من قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت والمحاولة مجدداً.');
+    }
+    throw readErr;
+  }
+
+  if (!options.isEdit) {
+    const sameId = existingDocs.find((d) => d.id === record.id);
+    if (sameId) {
+      throw new Error('تم حفظ هذا السجل مسبقاً ولا يمكن تكرار حفظه.');
+    }
+  }
+
+  const duplicate = existingDocs.find((d) => {
+    if (d.id === record.id) return false;
+    if (d.procedureType !== record.procedureType) return false;
+    const existingRef = normalizeRequestNoticeComparable(d.referenceNumber);
+    return normRef !== '' && existingRef === normRef;
+  });
+
+  if (duplicate) {
+    throw new Error(
+      `يوجد سجل مسجل مسبقاً بنفس نوع الإجراء (${record.procedureType}) ورقم القيد (${record.referenceNumber}). لا يمكن تكرار حفظ نفس السجل.`
+    );
+  }
+
+  const sanitized = sanitizeForFirestore({
+    ...record,
+    referenceNumber: String(record.referenceNumber || '').trim(),
+    subject: String(record.subject || '').trim(),
+    description: String(record.description || '').trim(),
+    notes: String(record.notes || '').trim(),
+    linkedEntityId: String(record.linkedEntityId || '').trim(),
+    linkedEntityName: String(record.linkedEntityName || '').trim(),
+    linkedEntitySubLabel: String(record.linkedEntitySubLabel || '').trim()
+  }) as RequestNoticeRecord;
+
+  try {
+    await setDoc(docRef, sanitized, { merge: options.isEdit });
+
+    // Confirm actual server persistence before returning success
+    const verifiedSnap = await getDocFromServer(docRef);
+    if (!verifiedSnap.exists()) {
+      throw new Error('لم يتم تأكيد وجود السجل في قاعدة البيانات بعد الحفظ.');
+    }
+    return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as RequestNoticeRecord;
+  } catch (error: any) {
+    handleFirestoreError(error, options.isEdit ? OperationType.UPDATE : OperationType.CREATE, `requests_notices/${record.id}`);
+    throw error;
+  }
+}
+
 

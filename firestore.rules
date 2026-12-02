@@ -90,5 +90,31 @@ service cloud.firestore {
     match /re_settings/{settingId} {
       allow read, write: if true;
     }
+
+    // Requests, Announcements & Warnings
+    function isValidRequestNoticeId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRequestNoticeData(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.procedureType in ['طلب', 'إعلان', 'إنذار']
+        && data.tabKey in ['requests', 'announcements', 'warnings']
+        && data.referenceNumber is string && data.referenceNumber.size() > 0 && data.referenceNumber.size() <= 200
+        && data.issueDate is string && data.issueDate.size() > 0 && data.issueDate.size() <= 30
+        && data.subject is string && data.subject.size() > 0 && data.subject.size() <= 500
+        && (!('description' in data) || (data.description is string && data.description.size() <= 5000))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 3000))
+        && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
+        && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
+        && (!('linkedEntityName' in data) || (data.linkedEntityName is string && data.linkedEntityName.size() <= 400))
+        && data.status is string && data.status.size() > 0 && data.status.size() <= 100;
+    }
+
+    match /requests_notices/{recordId} {
+      allow read: if true;
+      allow create, update: if isValidRequestNoticeId(recordId) && isValidRequestNoticeData(request.resource.data);
+      allow delete: if isValidRequestNoticeId(recordId);
+    }
   }
 }

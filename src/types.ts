@@ -1146,4 +1146,64 @@ export function sanitizeAndMigrateUserPermissions(user: User): User {
   };
 }
 
+export type RequestNoticeProcedureType = 'طلب' | 'إعلان' | 'إنذار';
+export type RequestNoticeTabKey = 'requests' | 'announcements' | 'warnings';
+export type RequestNoticeLinkedEntityType = 'case' | 'client' | 'company' | '';
+
+export type RequestProcedureStatus =
+  | 'قيد الإعداد'
+  | 'تم التقديم'
+  | 'تم القبول'
+  | 'تم الرفض'
+  | 'تم الفصل فيه';
+
+export type BailiffProcedureStatus =
+  | 'ما زال بقلم المحضرين'
+  | 'تم الاستلام'
+  | 'تم الإعلان'
+  | 'لم يتم الإعلان';
+
+export interface RequestNoticeRecord {
+  id: string;
+  tabKey: RequestNoticeTabKey;
+  procedureType: RequestNoticeProcedureType;
+
+  // أولاً: البيانات الأساسية
+  referenceNumber: string;
+  issueDate: string; // YYYY-MM-DD (تاريخ تحرير الإجراء)
+  subject: string; // موضوع الإجراء
+  description: string; // وصف الإجراء أو مضمونه
+  notes?: string; // ملاحظات إضافية
+
+  // ثانياً: ربط الإجراء
+  linkedEntityType: RequestNoticeLinkedEntityType;
+  linkedEntityId: string;
+  linkedEntityName: string;
+  linkedEntitySubLabel?: string;
+
+  // ثالثاً: بيانات الإعلان والإنذار
+  bailiffDeliveryDate?: string;
+  bailiffOffice?: string;
+  bailiffName?: string;
+  serviceAddress?: string;
+  bailiffStatus?: BailiffProcedureStatus | string;
+
+  // رابعاً: بيانات الطلبات
+  submittedAuthority?: string;
+  submissionDate?: string;
+  requestStatus?: RequestProcedureStatus | string;
+
+  // الحالة الموحدة
+  status: string;
+
+  // التتبع والحفظ
+  createdAt: string;
+  updatedAt: string;
+  createdById?: string;
+  createdByName?: string;
+  updatedById?: string;
+  updatedByName?: string;
+}
+
+
 

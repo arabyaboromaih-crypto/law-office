@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord 
+  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord 
 } from './types';
 import { 
   initialUsers as seedUsers,
@@ -62,7 +62,8 @@ import {
   addFirestoreDoc, 
   updateFirestoreDoc, 
   deleteFirestoreDoc,
-  getFirestoreDocs
+  getFirestoreDocs,
+  saveRequestNoticeDoc
 } from './services/dbSync';
 import { reconnectFirestore } from './services/firebase';
 
@@ -86,6 +87,7 @@ export default function App() {
   const [tasks, setTasks] = useState<LegalTask[]>([]);
   const [opponents, setOpponents] = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [requestsNotices, setRequestsNotices] = useState<RequestNoticeRecord[]>([]);
   const [isUsersLoaded, setIsUsersLoaded] = useState(false);
   const [isCasesLoaded, setIsCasesLoaded] = useState(false);
   const [isSessionsLoaded, setIsSessionsLoaded] = useState(false);
@@ -501,6 +503,7 @@ export default function App() {
     syncCollection('tasks', setTasks, seedTasks);
     syncCollection('opponents', setOpponents, seedOpponents);
     syncCollection('notifications', setNotifications, seedNotifications);
+    syncCollection('requests_notices', setRequestsNotices, [] as RequestNoticeRecord[]);
     syncCollection<any>('settings', (items) => {
       const list = Array.isArray(items) ? items : [];
       const savedSettings = list.find(i => i.id === 'office_settings') || defaultSettings;
@@ -3219,7 +3222,31 @@ export default function App() {
 
           {activeTab === 'requests' && (
             <div key={`requests-${numberingSystem}`}>
-              <RequestsNoticesPanel />
+              <RequestsNoticesPanel
+                records={requestsNotices}
+                cases={cases}
+                clients={clients}
+                companies={companies}
+                currentUser={currentUser}
+                onSaveRecord={async (record, isEdit) => {
+                  const saved = await saveRequestNoticeDoc(record, { isEdit });
+                  setRequestsNotices((prev) => {
+                    const exists = prev.some((r) => r.id === saved.id);
+                    return exists
+                      ? prev.map((r) => (r.id === saved.id ? saved : r))
+                      : [saved, ...prev];
+                  });
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      isEdit ? 'edit' : 'add',
+                      `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) - ${saved.subject}`
+                    ).catch(() => {});
+                  }
+                  return saved;
+                }}
+              />
             </div>
           )}
 
