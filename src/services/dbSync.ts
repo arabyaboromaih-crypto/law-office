@@ -14,7 +14,11 @@ import {
   getDocsFromServer,
   runTransaction
 } from "firebase/firestore";
-import type { RequestNoticeRecord } from "../types";
+import type {
+  RequestNoticeAttachment,
+  RequestNoticeProcedureType,
+  RequestNoticeRecord
+} from "../types";
 
 export enum OperationType {
   CREATE = "create",
@@ -945,15 +949,54 @@ export async function saveRequestNoticeDoc(
     );
   }
 
+  const expectedTabMap: Record<RequestNoticeProcedureType, RequestNoticeRecord['tabKey']> = {
+    'طلب': 'requests',
+    'إعلان': 'announcements',
+    'إنذار': 'warnings'
+  };
+  const canonicalTabKey = expectedTabMap[record.procedureType];
+  if (!canonicalTabKey || record.tabKey !== canonicalTabKey) {
+    throw new Error('عدم تطابق نوع الإجراء مع القسم المحدد للحفظ.');
+  }
+
+  const existingRecordById = existingDocs.find((d) => d.id === record.id);
+  if (options.isEdit && existingRecordById && existingRecordById.procedureType !== record.procedureType) {
+    throw new Error('لا يمكن تغيير نوع السجل أو نقله بين أقسام الطلبات والإعلانات والإنذارات.');
+  }
+
+  const rawAttachments =
+    record.attachments !== undefined
+      ? record.attachments
+      : options.isEdit && existingRecordById?.attachments
+      ? existingRecordById.attachments
+      : [];
+
+  const sanitizedAttachments = sanitizeRequestNoticeAttachments(
+    record.id,
+    record.procedureType,
+    rawAttachments
+  );
+
+  const isRequest = record.procedureType === 'طلب';
   const sanitized = sanitizeForFirestore({
     ...record,
+    tabKey: canonicalTabKey,
     referenceNumber: String(record.referenceNumber || '').trim(),
     subject: String(record.subject || '').trim(),
     description: String(record.description || '').trim(),
     notes: String(record.notes || '').trim(),
     linkedEntityId: String(record.linkedEntityId || '').trim(),
     linkedEntityName: String(record.linkedEntityName || '').trim(),
-    linkedEntitySubLabel: String(record.linkedEntitySubLabel || '').trim()
+    linkedEntitySubLabel: String(record.linkedEntitySubLabel || '').trim(),
+    bailiffDeliveryDate: isRequest ? '' : String(record.bailiffDeliveryDate || ''),
+    bailiffOffice: isRequest ? '' : String(record.bailiffOffice || '').trim(),
+    bailiffName: isRequest ? '' : String(record.bailiffName || '').trim(),
+    serviceAddress: isRequest ? '' : String(record.serviceAddress || '').trim(),
+    bailiffStatus: isRequest ? '' : String(record.bailiffStatus || record.status || 'ما زال بقلم المحضرين'),
+    submittedAuthority: isRequest ? String(record.submittedAuthority || '').trim() : '',
+    submissionDate: isRequest ? String(record.submissionDate || '') : '',
+    requestStatus: isRequest ? String(record.requestStatus || record.status || 'قيد الإعداد') : '',
+    attachments: sanitizedAttachments
   }) as RequestNoticeRecord;
 
   try {
@@ -967,6 +1010,107 @@ export async function saveRequestNoticeDoc(
     return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as RequestNoticeRecord;
   } catch (error: any) {
     handleFirestoreError(error, options.isEdit ? OperationType.UPDATE : OperationType.CREATE, `requests_notices/${record.id}`);
+    throw error;
+  }
+}
+
+export function sanitizeRequestNoticeAttachments(
+  recordId: string,
+  procedureType: RequestNoticeProcedureType,
+  attachments?: RequestNoticeAttachment[]
+): RequestNoticeAttachment[] {
+  if (procedureType === 'إعلان' || !Array.isArray(attachments)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const cleaned: RequestNoticeAttachment[] = [];
+
+  for (const item of attachments) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    const url = String(item.downloadURL || item.fileUrl || '').trim();
+    if (!url || url === '#') continue;
+    // Strict isolation: reject attachments belonging to another recordId or another procedureType
+    if (item.recordId && item.recordId !== recordId) continue;
+    if (item.procedureType && item.procedureType !== procedureType) continue;
+
+    seen.add(item.id);
+    cleaned.push({
+      ...item,
+      recordId,
+      procedureType,
+      fileUrl: url,
+      downloadURL: url
+    });
+  }
+
+  return cleaned;
+}
+
+export async function saveRequestNoticeAttachmentsDoc(params: {
+  recordId: string;
+  procedureType: 'طلب' | 'إنذار';
+  attachments: RequestNoticeAttachment[];
+  updatedById?: string;
+  updatedByName?: string;
+}): Promise<RequestNoticeRecord> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حفظ المستندات: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+  if (!params.recordId || (params.procedureType !== 'طلب' && params.procedureType !== 'إنذار')) {
+    throw new Error('معرّف السجل أو نوع الإجراء غير صالح لحفظ المستندات.');
+  }
+
+  const docRef = doc(db, 'requests_notices', params.recordId);
+
+  let serverSnap;
+  try {
+    serverSnap = await getDocFromServer(docRef);
+  } catch (readErr: any) {
+    throw new Error('تعذر الوصول إلى سجل قاعدة البيانات للتحقق قبل حفظ المستندات.');
+  }
+
+  if (!serverSnap.exists()) {
+    throw new Error('السجل غير موجود في قاعدة البيانات. يرجى حفظ السجل أولاً.');
+  }
+
+  const existingData = serverSnap.data() as RequestNoticeRecord;
+  if (existingData.procedureType !== params.procedureType) {
+    throw new Error('تعذر الحفظ: عدم تطابق نوع الإجراء مع السجل المحفوظ في قاعدة البيانات.');
+  }
+
+  const sanitizedAttachments = sanitizeRequestNoticeAttachments(
+    params.recordId,
+    params.procedureType,
+    params.attachments
+  );
+
+  const nowIso = new Date().toISOString();
+  const patch = sanitizeForFirestore({
+    attachments: sanitizedAttachments,
+    updatedAt: nowIso,
+    updatedById: params.updatedById || existingData.updatedById || '',
+    updatedByName: params.updatedByName || existingData.updatedByName || ''
+  });
+
+  try {
+    await setDoc(docRef, patch, { merge: true });
+
+    const verifiedSnap = await getDocFromServer(docRef);
+    if (!verifiedSnap.exists()) {
+      throw new Error('لم يتم تأكيد تحديث المستندات في قاعدة البيانات.');
+    }
+
+    const verifiedData = { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as RequestNoticeRecord;
+    const savedIds = new Set((verifiedData.attachments || []).map((a) => a.id));
+    for (const expected of sanitizedAttachments) {
+      if (!savedIds.has(expected.id)) {
+        throw new Error('لم يتم التحقق من حفظ جميع روابط المستندات في قاعدة البيانات.');
+      }
+    }
+
+    return verifiedData;
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.UPDATE, `requests_notices/${params.recordId}`);
     throw error;
   }
 }

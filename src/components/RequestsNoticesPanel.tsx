@@ -23,13 +23,22 @@ import {
   User as UserIcon,
   Building2,
   Save,
-  Check
+  Paperclip,
+  Upload,
+  Eye,
+  Download,
+  ExternalLink,
+  Trash2,
+  File as FileIcon,
+  Image as ImageIcon,
+  Loader2
 } from 'lucide-react';
 import {
   BailiffProcedureStatus,
   Case,
   Client,
   Company,
+  RequestNoticeAttachment,
   RequestNoticeLinkedEntityType,
   RequestNoticeProcedureType,
   RequestNoticeRecord,
@@ -38,8 +47,15 @@ import {
   User
 } from '../types';
 import { BaseModal, FormCard, FormField, FormGrid, PrimaryButton, SecondaryButton } from './FormComponents';
+import DocumentViewerModal from './DocumentViewerModal';
 import { useBackHandler } from '../utils/navigationManager';
-import { normalizeRequestNoticeComparable } from '../services/dbSync';
+import { normalizeRequestNoticeComparable, sanitizeRequestNoticeAttachments } from '../services/dbSync';
+import {
+  REQUEST_NOTICE_ALLOWED_EXTENSIONS,
+  downloadFile,
+  getProxiedUrl,
+  uploadAndVerifyRequestNoticeFile
+} from '../utils/fileStorage';
 
 export type RequestsSectionTab = RequestNoticeTabKey;
 
@@ -50,6 +66,11 @@ interface RequestsNoticesPanelProps {
   companies: Company[];
   currentUser: User | null;
   onSaveRecord: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onUpdateAttachments?: (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => Promise<RequestNoticeRecord>;
 }
 
 interface TabFilterState {
@@ -64,6 +85,7 @@ interface TabConfig {
   procedureType: RequestNoticeProcedureType;
   label: string;
   shortLabel: string;
+  addButtonLabel: string;
   description: string;
   icon: React.ComponentType<{ className?: string }>;
   searchPlaceholder: string;
@@ -102,11 +124,12 @@ const TAB_CONFIGS: Record<RequestsSectionTab, TabConfig> = {
     procedureType: 'طلب',
     label: 'الطلبات',
     shortLabel: 'الطلبات',
+    addButtonLabel: 'إضافة طلب جديد',
     description: 'سجل الطلبات القضائية والإدارية المقدمة للجهات والمحاكم المختصة',
     icon: FileText,
     searchPlaceholder: 'ابحث في الطلبات (رقم الطلب، الموضوع، الجهة، العنصر المرتبط)...',
     emptyTitle: 'لا توجد طلبات مسجلة في هذا التبويب حالياً',
-    emptySubtitle: 'اضغط على زر «إضافة جديد» لتسجيل أول طلب وربطه بالقضية أو الموكل أو الشركة.',
+    emptySubtitle: 'اضغط على زر «إضافة طلب جديد» لتسجيل أول طلب وربطه بالقضية أو الموكل أو الشركة.',
     statuses: REQUEST_STATUSES,
     defaultStatus: 'قيد الإعداد',
     refLabel: 'رقم الطلب'
@@ -116,11 +139,12 @@ const TAB_CONFIGS: Record<RequestsSectionTab, TabConfig> = {
     procedureType: 'إعلان',
     label: 'الإعلانات',
     shortLabel: 'الإعلانات',
+    addButtonLabel: 'إضافة إعلان جديد',
     description: 'متابعة الإعلانات القضائية وإعلانات صحف الدعاوى والأحكام عبر قلم المحضرين',
     icon: Megaphone,
     searchPlaceholder: 'ابحث في الإعلانات (رقم الإعلان، الموضوع، قلم المحضرين، المحضر)...',
     emptyTitle: 'لا توجد إعلانات مسجلة في هذا التبويب حالياً',
-    emptySubtitle: 'اضغط على زر «إضافة جديد» لتسجيل إعلان جديد ومتابعة تسليمه لقلم المحضرين.',
+    emptySubtitle: 'اضغط على زر «إضافة إعلان جديد» لتسجيل إعلان جديد ومتابعة تسليمه لقلم المحضرين.',
     statuses: BAILIFF_STATUSES,
     defaultStatus: 'ما زال بقلم المحضرين',
     refLabel: 'رقم الإعلان'
@@ -130,11 +154,12 @@ const TAB_CONFIGS: Record<RequestsSectionTab, TabConfig> = {
     procedureType: 'إنذار',
     label: 'الإنذارات',
     shortLabel: 'الإنذارات',
+    addButtonLabel: 'إضافة إنذار جديد',
     description: 'سجل الإنذارات الرسمية على يد محضر ومهل التنفيذ القانونية المقررة',
     icon: AlertTriangle,
     searchPlaceholder: 'ابحث في الإنذارات (رقم الإنذار، الموضوع، قلم المحضرين، العنوان)...',
     emptyTitle: 'لا توجد إنذارات مسجلة في هذا التبويب حالياً',
-    emptySubtitle: 'اضغط على زر «إضافة جديد» لتسجيل إنذار رسمي وربطه بالقضية أو الموكل أو الشركة.',
+    emptySubtitle: 'اضغط على زر «إضافة إنذار جديد» لتسجيل إنذار رسمي وربطه بالقضية أو الموكل أو الشركة.',
     statuses: BAILIFF_STATUSES,
     defaultStatus: 'ما زال بقلم المحضرين',
     refLabel: 'رقم الإنذار'
@@ -188,8 +213,51 @@ function getStatusBadgeClasses(status: string): string {
   }
 }
 
-interface FormState {
-  procedureType: RequestNoticeProcedureType;
+function getScopedRecordAttachments(record: RequestNoticeRecord): RequestNoticeAttachment[] {
+  if (record.procedureType === 'إعلان' || !Array.isArray(record.attachments)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const scoped: RequestNoticeAttachment[] = [];
+  for (const att of record.attachments) {
+    if (!att || !att.id || seen.has(att.id)) continue;
+    const url = String(att.downloadURL || att.fileUrl || '').trim();
+    if (!url || url === '#') continue;
+    if (att.recordId && att.recordId !== record.id) continue;
+    if (att.procedureType && att.procedureType !== record.procedureType) continue;
+    seen.add(att.id);
+    scoped.push({
+      ...att,
+      recordId: record.id,
+      procedureType: record.procedureType,
+      fileUrl: url,
+      downloadURL: url
+    });
+  }
+  return scoped;
+}
+
+function getAttachmentTypeBadge(type: RequestNoticeAttachment['type']): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (type) {
+    case 'pdf':
+      return { label: 'PDF', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200' };
+    case 'word':
+      return { label: 'Word', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200' };
+    default:
+      return { label: 'صورة', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  }
+}
+
+function getAttachmentOpenHref(att: RequestNoticeAttachment): string {
+  const raw = String(att.downloadURL || att.fileUrl || '').trim();
+  if (!raw || raw === '#') return '#';
+  return raw.startsWith('http://') || raw.startsWith('https://') ? getProxiedUrl(raw) : raw;
+}
+
+interface SharedLinkedFields {
   referenceNumber: string;
   issueDate: string;
   subject: string;
@@ -199,20 +267,66 @@ interface FormState {
   linkedEntityId: string;
   linkedEntityName: string;
   linkedEntitySubLabel: string;
-  bailiffDeliveryDate: string;
-  bailiffOffice: string;
-  bailiffName: string;
-  serviceAddress: string;
-  bailiffStatus: BailiffProcedureStatus | string;
+}
+
+interface RequestFormState extends SharedLinkedFields {
   submittedAuthority: string;
   submissionDate: string;
   requestStatus: RequestProcedureStatus | string;
 }
 
-function createInitialFormState(tab: RequestsSectionTab): FormState {
-  const procedureType = TAB_CONFIGS[tab].procedureType;
+interface AnnouncementFormState extends SharedLinkedFields {
+  bailiffDeliveryDate: string;
+  bailiffOffice: string;
+  bailiffName: string;
+  serviceAddress: string;
+  bailiffStatus: BailiffProcedureStatus | string;
+}
+
+interface WarningFormState extends SharedLinkedFields {
+  bailiffDeliveryDate: string;
+  bailiffOffice: string;
+  bailiffName: string;
+  serviceAddress: string;
+  bailiffStatus: BailiffProcedureStatus | string;
+}
+
+function createInitialRequestFormState(): RequestFormState {
   return {
-    procedureType,
+    referenceNumber: '',
+    issueDate: getTodayCairoDate(),
+    subject: '',
+    description: '',
+    notes: '',
+    linkedEntityType: '',
+    linkedEntityId: '',
+    linkedEntityName: '',
+    linkedEntitySubLabel: '',
+    submittedAuthority: '',
+    submissionDate: '',
+    requestStatus: 'قيد الإعداد'
+  };
+}
+
+function createRequestFormStateFromRecord(record: RequestNoticeRecord): RequestFormState {
+  return {
+    referenceNumber: record.referenceNumber || '',
+    issueDate: record.issueDate || '',
+    subject: record.subject || '',
+    description: record.description || '',
+    notes: record.notes || '',
+    linkedEntityType: record.linkedEntityType || '',
+    linkedEntityId: record.linkedEntityId || '',
+    linkedEntityName: record.linkedEntityName || '',
+    linkedEntitySubLabel: record.linkedEntitySubLabel || '',
+    submittedAuthority: record.submittedAuthority || '',
+    submissionDate: record.submissionDate || '',
+    requestStatus: record.requestStatus || record.status || 'قيد الإعداد'
+  };
+}
+
+function createInitialAnnouncementFormState(): AnnouncementFormState {
+  return {
     referenceNumber: '',
     issueDate: getTodayCairoDate(),
     subject: '',
@@ -226,16 +340,12 @@ function createInitialFormState(tab: RequestsSectionTab): FormState {
     bailiffOffice: '',
     bailiffName: '',
     serviceAddress: '',
-    bailiffStatus: 'ما زال بقلم المحضرين',
-    submittedAuthority: '',
-    submissionDate: '',
-    requestStatus: 'قيد الإعداد'
+    bailiffStatus: 'ما زال بقلم المحضرين'
   };
 }
 
-function createFormStateFromRecord(record: RequestNoticeRecord): FormState {
+function createAnnouncementFormStateFromRecord(record: RequestNoticeRecord): AnnouncementFormState {
   return {
-    procedureType: record.procedureType,
     referenceNumber: record.referenceNumber || '',
     issueDate: record.issueDate || '',
     subject: record.subject || '',
@@ -249,10 +359,45 @@ function createFormStateFromRecord(record: RequestNoticeRecord): FormState {
     bailiffOffice: record.bailiffOffice || '',
     bailiffName: record.bailiffName || '',
     serviceAddress: record.serviceAddress || '',
-    bailiffStatus: record.bailiffStatus || (record.procedureType !== 'طلب' ? record.status : '') || 'ما زال بقلم المحضرين',
-    submittedAuthority: record.submittedAuthority || '',
-    submissionDate: record.submissionDate || '',
-    requestStatus: record.requestStatus || (record.procedureType === 'طلب' ? record.status : '') || 'قيد الإعداد'
+    bailiffStatus: record.bailiffStatus || record.status || 'ما زال بقلم المحضرين'
+  };
+}
+
+function createInitialWarningFormState(): WarningFormState {
+  return {
+    referenceNumber: '',
+    issueDate: getTodayCairoDate(),
+    subject: '',
+    description: '',
+    notes: '',
+    linkedEntityType: '',
+    linkedEntityId: '',
+    linkedEntityName: '',
+    linkedEntitySubLabel: '',
+    bailiffDeliveryDate: '',
+    bailiffOffice: '',
+    bailiffName: '',
+    serviceAddress: '',
+    bailiffStatus: 'ما زال بقلم المحضرين'
+  };
+}
+
+function createWarningFormStateFromRecord(record: RequestNoticeRecord): WarningFormState {
+  return {
+    referenceNumber: record.referenceNumber || '',
+    issueDate: record.issueDate || '',
+    subject: record.subject || '',
+    description: record.description || '',
+    notes: record.notes || '',
+    linkedEntityType: record.linkedEntityType || '',
+    linkedEntityId: record.linkedEntityId || '',
+    linkedEntityName: record.linkedEntityName || '',
+    linkedEntitySubLabel: record.linkedEntitySubLabel || '',
+    bailiffDeliveryDate: record.bailiffDeliveryDate || '',
+    bailiffOffice: record.bailiffOffice || '',
+    bailiffName: record.bailiffName || '',
+    serviceAddress: record.serviceAddress || '',
+    bailiffStatus: record.bailiffStatus || record.status || 'ما زال بقلم المحضرين'
   };
 }
 
@@ -262,7 +407,8 @@ export default function RequestsNoticesPanel({
   clients,
   companies,
   currentUser,
-  onSaveRecord
+  onSaveRecord,
+  onUpdateAttachments
 }: RequestsNoticesPanelProps) {
   const [activeTab, setActiveTab] = useState<RequestsSectionTab>('requests');
 
@@ -273,27 +419,79 @@ export default function RequestsNoticesPanel({
     warnings: { ...INITIAL_FILTER_STATE }
   });
 
-  // Modal & Form State
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  // Separate Active Form Modal per section (requests | announcements | warnings)
+  const [activeFormModal, setActiveFormModal] = useState<RequestsSectionTab | null>(null);
   const [editingRecord, setEditingRecord] = useState<RequestNoticeRecord | null>(null);
-  const [formState, setFormState] = useState<FormState>(() => createInitialFormState('requests'));
+  const [formRecordId, setFormRecordId] = useState<string>('');
+
+  // Independent form state for each section
+  const [requestFormState, setRequestFormState] = useState<RequestFormState>(
+    createInitialRequestFormState
+  );
+  const [announcementFormState, setAnnouncementFormState] = useState<AnnouncementFormState>(
+    createInitialAnnouncementFormState
+  );
+  const [warningFormState, setWarningFormState] = useState<WarningFormState>(
+    createInitialWarningFormState
+  );
+
+  // Independent attachments state per section supporting documents ('طلب' & 'إنذار' ONLY)
+  const [requestAttachments, setRequestAttachments] = useState<RequestNoticeAttachment[]>([]);
+  const [warningAttachments, setWarningAttachments] = useState<RequestNoticeAttachment[]>([]);
+
   const [entitySearchQuery, setEntitySearchQuery] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const isSubmittingRef = useRef(false);
 
+  // Scoped Form Upload Status
+  const [isUploadingFormFiles, setIsUploadingFormFiles] = useState(false);
+  const [formUploadError, setFormUploadError] = useState<string | null>(null);
+  const [formUploadSuccess, setFormUploadSuccess] = useState<string | null>(null);
+  const requestFormFileInputRef = useRef<HTMLInputElement>(null);
+  const warningFormFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Dedicated Documents Management Modal State (for saved requests / warnings)
+  const [docsModalRecordId, setDocsModalRecordId] = useState<string | null>(null);
+  const [isUploadingDocsModal, setIsUploadingDocsModal] = useState(false);
+  const [isUpdatingDocsModal, setIsUpdatingDocsModal] = useState(false);
+  const [docsModalError, setDocsModalError] = useState<string | null>(null);
+  const [docsModalSuccess, setDocsModalSuccess] = useState<string | null>(null);
+  const docsModalFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Document Preview Modal State
+  const [previewAttachment, setPreviewAttachment] = useState<RequestNoticeAttachment | null>(null);
+
   // Confirmed database save success banner (shown ONLY after confirmed Firestore save)
   const [confirmedSuccessMessage, setConfirmedSuccessMessage] = useState<string | null>(null);
 
+  const docsModalRecord = useMemo(() => {
+    if (!docsModalRecordId) return null;
+    const found = records.find((r) => r.id === docsModalRecordId);
+    if (!found || found.procedureType === 'إعلان') return null;
+    return found;
+  }, [records, docsModalRecordId]);
+
   const handleCloseModal = () => {
-    if (isSaving) return;
-    setIsModalOpen(false);
+    if (isSaving || isUploadingFormFiles) return;
+    setActiveFormModal(null);
     setEditingRecord(null);
+    setFormRecordId('');
     setFormError(null);
+    setFormUploadError(null);
+    setFormUploadSuccess(null);
     setEntitySearchQuery('');
   };
 
-  useBackHandler(isModalOpen, handleCloseModal);
+  const handleCloseDocsModal = () => {
+    if (isUploadingDocsModal || isUpdatingDocsModal) return;
+    setDocsModalRecordId(null);
+    setDocsModalError(null);
+    setDocsModalSuccess(null);
+  };
+
+  useBackHandler(Boolean(activeFormModal), handleCloseModal);
+  useBackHandler(Boolean(docsModalRecord), handleCloseDocsModal);
 
   // Partition saved records per tab cleanly
   const recordsByTab = useMemo(() => {
@@ -346,6 +544,13 @@ export default function RequestsNoticesPanel({
   const filteredRecords = useMemo(() => {
     const q = normalizeRequestNoticeComparable(currentFilters.searchQuery);
     return currentRawRecords.filter((rec) => {
+      const scopedAttachmentNames =
+        rec.procedureType === 'إعلان'
+          ? ''
+          : getScopedRecordAttachments(rec)
+              .map((a) => a.name)
+              .join(' ');
+
       const searchableFields = [
         rec.referenceNumber,
         rec.subject,
@@ -357,7 +562,8 @@ export default function RequestsNoticesPanel({
         rec.bailiffOffice,
         rec.bailiffName,
         rec.serviceAddress,
-        rec.status
+        rec.status,
+        scopedAttachmentNames
       ]
         .filter(Boolean)
         .join(' ');
@@ -375,11 +581,20 @@ export default function RequestsNoticesPanel({
     });
   }, [currentRawRecords, currentFilters]);
 
-  // Searchable registered entities for linking section
+  const activeLinkedEntityType: RequestNoticeLinkedEntityType =
+    activeFormModal === 'requests'
+      ? requestFormState.linkedEntityType
+      : activeFormModal === 'announcements'
+      ? announcementFormState.linkedEntityType
+      : activeFormModal === 'warnings'
+      ? warningFormState.linkedEntityType
+      : '';
+
+  // Searchable registered entities for whichever dedicated modal is active
   const linkableEntities = useMemo(() => {
     const q = normalizeRequestNoticeComparable(entitySearchQuery);
 
-    if (formState.linkedEntityType === 'case') {
+    if (activeLinkedEntityType === 'case') {
       const items = (cases || []).map((c) => {
         const num = c.caseNumberFirstInstance || c.investigationNumber || c.totalCaseNumber || 'بدون رقم';
         const yr = c.caseYearFirstInstance || c.investigationYear || '';
@@ -403,7 +618,7 @@ export default function RequestsNoticesPanel({
         .sort((a, b) => Number(a.isArchived) - Number(b.isArchived));
     }
 
-    if (formState.linkedEntityType === 'client') {
+    if (activeLinkedEntityType === 'client') {
       const items = (clients || []).map((cl) => {
         const subLabel = [
           cl.phone ? `هاتف: ${cl.phone}` : '',
@@ -426,7 +641,7 @@ export default function RequestsNoticesPanel({
       return items.filter((item) => !q || item.searchBlob.includes(q));
     }
 
-    if (formState.linkedEntityType === 'company') {
+    if (activeLinkedEntityType === 'company') {
       const items = (companies || []).map((co) => {
         const subLabel = [
           co.commercialRegister ? `س.ت: ${co.commercialRegister}` : '',
@@ -453,162 +668,268 @@ export default function RequestsNoticesPanel({
     }
 
     return [];
-  }, [formState.linkedEntityType, entitySearchQuery, cases, clients, companies]);
+  }, [activeLinkedEntityType, entitySearchQuery, cases, clients, companies]);
 
   const handleTabSwitch = (tabId: RequestsSectionTab) => {
     setActiveTab(tabId);
   };
 
-  const handleOpenAddModal = () => {
-    setEditingRecord(null);
-    setFormState(createInitialFormState(activeTab));
+  const resetModalSessionFeedback = () => {
     setEntitySearchQuery('');
     setFormError(null);
+    setFormUploadError(null);
+    setFormUploadSuccess(null);
     setConfirmedSuccessMessage(null);
-    setIsModalOpen(true);
+  };
+
+  // 1. Dedicated opener for Requests ONLY
+  const handleOpenAddRequestModal = () => {
+    const newDraftId = `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setEditingRecord(null);
+    setFormRecordId(newDraftId);
+    setRequestFormState(createInitialRequestFormState());
+    setRequestAttachments([]);
+    resetModalSessionFeedback();
+    setActiveFormModal('requests');
+  };
+
+  // 2. Dedicated opener for Announcements ONLY
+  const handleOpenAddAnnouncementModal = () => {
+    const newDraftId = `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setEditingRecord(null);
+    setFormRecordId(newDraftId);
+    setAnnouncementFormState(createInitialAnnouncementFormState());
+    resetModalSessionFeedback();
+    setActiveFormModal('announcements');
+  };
+
+  // 3. Dedicated opener for Warnings ONLY
+  const handleOpenAddWarningModal = () => {
+    const newDraftId = `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setEditingRecord(null);
+    setFormRecordId(newDraftId);
+    setWarningFormState(createInitialWarningFormState());
+    setWarningAttachments([]);
+    resetModalSessionFeedback();
+    setActiveFormModal('warnings');
   };
 
   const handleOpenEditModal = (record: RequestNoticeRecord) => {
+    const tabKey = getRecordTabKey(record);
     setEditingRecord(record);
-    setFormState(createFormStateFromRecord(record));
-    setEntitySearchQuery('');
-    setFormError(null);
-    setConfirmedSuccessMessage(null);
-    setIsModalOpen(true);
+    setFormRecordId(record.id);
+    resetModalSessionFeedback();
+
+    if (tabKey === 'requests') {
+      setRequestFormState(createRequestFormStateFromRecord(record));
+      setRequestAttachments(getScopedRecordAttachments(record));
+      setActiveFormModal('requests');
+      return;
+    }
+
+    if (tabKey === 'announcements') {
+      setAnnouncementFormState(createAnnouncementFormStateFromRecord(record));
+      setActiveFormModal('announcements');
+      return;
+    }
+
+    setWarningFormState(createWarningFormStateFromRecord(record));
+    setWarningAttachments(getScopedRecordAttachments(record));
+    setActiveFormModal('warnings');
   };
 
-  const handleProcedureTypeChange = (nextType: RequestNoticeProcedureType) => {
-    setFormError(null);
-    setFormState((prev) => ({
-      ...prev,
-      procedureType: nextType
-    }));
+  const handleOpenDocsModal = (record: RequestNoticeRecord) => {
+    if (record.procedureType === 'إعلان') return;
+    setDocsModalRecordId(record.id);
+    setDocsModalError(null);
+    setDocsModalSuccess(null);
   };
 
-  const handleLinkTypeSelect = (nextType: RequestNoticeLinkedEntityType) => {
-    setFormError(null);
-    setEntitySearchQuery('');
-    setFormState((prev) => {
-      if (prev.linkedEntityType === nextType) return prev;
-      return {
-        ...prev,
-        linkedEntityType: nextType,
-        linkedEntityId: '',
-        linkedEntityName: '',
-        linkedEntitySubLabel: ''
-      };
-    });
-  };
+  const handleFormFileSelection = async (
+    kind: 'طلب' | 'إنذار',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files: File[] = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
 
-  const handleSelectEntity = (item: { id: string; name: string; subLabel: string }) => {
-    setFormError(null);
-    setFormState((prev) => ({
-      ...prev,
-      linkedEntityId: item.id,
-      linkedEntityName: item.name,
-      linkedEntitySubLabel: item.subLabel
-    }));
-  };
-
-  const handleSubmitForm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmittingRef.current || isSaving) return;
-
-    setFormError(null);
-
-    const trimmedRef = formState.referenceNumber.trim();
-    const trimmedSubject = formState.subject.trim();
-    const trimmedDesc = formState.description.trim();
-    const trimmedNotes = formState.notes.trim();
-
-    if (!trimmedRef) {
-      setFormError(`يرجى إدخال ${formState.procedureType === 'طلب' ? 'رقم الطلب' : formState.procedureType === 'إعلان' ? 'رقم الإعلان' : 'رقم الإنذار'}.`);
+    const currentRecordId = formRecordId || editingRecord?.id;
+    if (!currentRecordId) {
+      setFormUploadError('تعذر تحديد معرّف السجل لربط المستندات.');
       return;
     }
 
-    if (!formState.issueDate) {
-      setFormError('يرجى تحديد تاريخ تحرير الإجراء.');
-      return;
+    setFormUploadError(null);
+    setFormUploadSuccess(null);
+    setIsUploadingFormFiles(true);
+
+    const uploadedItems: RequestNoticeAttachment[] = [];
+    const failedErrors: string[] = [];
+
+    for (const file of files) {
+      try {
+        const attachment = await uploadAndVerifyRequestNoticeFile(file, {
+          recordId: currentRecordId,
+          procedureType: kind,
+          uploadedById: currentUser?.id,
+          uploadedBy: currentUser?.fullName
+        });
+        uploadedItems.push(attachment);
+      } catch (err: any) {
+        failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
+      }
     }
 
-    if (!trimmedSubject) {
-      setFormError('يرجى إدخال موضوع الإجراء.');
-      return;
+    if (uploadedItems.length > 0) {
+      if (kind === 'طلب') {
+        setRequestAttachments((prev) =>
+          sanitizeRequestNoticeAttachments(currentRecordId, 'طلب', [...prev, ...uploadedItems])
+        );
+      } else {
+        setWarningAttachments((prev) =>
+          sanitizeRequestNoticeAttachments(currentRecordId, 'إنذار', [...prev, ...uploadedItems])
+        );
+      }
     }
 
-    if (formState.linkedEntityType && !formState.linkedEntityId) {
-      setFormError(`تم اختيار ربط الإجراء بـ«${LINK_TYPE_LABELS[formState.linkedEntityType]}»، يرجى اختيار العنصر المطلوب من القائمة أو اختيار «بدون ارتباط».`);
-      return;
-    }
-
-    if (formState.procedureType === 'طلب' && !formState.submittedAuthority.trim()) {
-      setFormError('يرجى إدخال الجهة المقدَّم إليها الطلب.');
-      return;
-    }
-
-    const targetId = editingRecord
-      ? editingRecord.id
-      : `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-    // Client-side duplicate check before hitting DB
-    const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
-    const localDuplicate = records.find(
-      (r) =>
-        r.id !== targetId &&
-        r.procedureType === formState.procedureType &&
-        normalizeRequestNoticeComparable(r.referenceNumber) === normNewRef
-    );
-    if (localDuplicate) {
-      setFormError(
-        `يوجد سجل محفوظ مسبقاً بنفس نوع الإجراء (${formState.procedureType}) ورقم القيد (${trimmedRef}). لا يمكن تكرار حفظ نفس السجل.`
+    if (failedErrors.length > 0) {
+      setFormUploadError(failedErrors.join(' | '));
+    } else if (uploadedItems.length > 0) {
+      setFormUploadSuccess(
+        `تم رفع ${
+          uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+        } والتحقق من حفظ الملف ورابطه بنجاح. يرجى الضغط على «حفظ» لحفظ الربط في قاعدة البيانات.`
       );
-      return;
     }
 
-    const nowIso = new Date().toISOString();
-    const targetTabKey = PROCEDURE_TYPE_TO_TAB[formState.procedureType];
-    const isRequest = formState.procedureType === 'طلب';
-    const resolvedStatus = isRequest
-      ? (formState.requestStatus || 'قيد الإعداد')
-      : (formState.bailiffStatus || 'ما زال بقلم المحضرين');
+    setIsUploadingFormFiles(false);
+  };
 
-    const recordToSave: RequestNoticeRecord = {
-      id: targetId,
-      tabKey: targetTabKey,
-      procedureType: formState.procedureType,
-      referenceNumber: trimmedRef,
-      issueDate: formState.issueDate,
-      subject: trimmedSubject,
-      description: trimmedDesc,
-      notes: trimmedNotes,
-      linkedEntityType: formState.linkedEntityType,
-      linkedEntityId: formState.linkedEntityType ? formState.linkedEntityId : '',
-      linkedEntityName: formState.linkedEntityType ? formState.linkedEntityName : '',
-      linkedEntitySubLabel: formState.linkedEntityType ? formState.linkedEntitySubLabel : '',
-      bailiffDeliveryDate: isRequest ? '' : formState.bailiffDeliveryDate,
-      bailiffOffice: isRequest ? '' : formState.bailiffOffice.trim(),
-      bailiffName: isRequest ? '' : formState.bailiffName.trim(),
-      serviceAddress: isRequest ? '' : formState.serviceAddress.trim(),
-      bailiffStatus: isRequest ? '' : resolvedStatus,
-      submittedAuthority: isRequest ? formState.submittedAuthority.trim() : '',
-      submissionDate: isRequest ? formState.submissionDate : '',
-      requestStatus: isRequest ? resolvedStatus : '',
-      status: resolvedStatus,
-      createdAt: editingRecord?.createdAt || nowIso,
-      updatedAt: nowIso,
-      createdById: editingRecord?.createdById || currentUser?.id || '',
-      createdByName: editingRecord?.createdByName || currentUser?.fullName || '',
-      updatedById: currentUser?.id || '',
-      updatedByName: currentUser?.fullName || ''
-    };
+  const handleRemoveFormAttachment = (kind: 'طلب' | 'إنذار', attachmentId: string) => {
+    if (isUploadingFormFiles || isSaving) return;
+    setFormUploadError(null);
+    setFormUploadSuccess(null);
+    if (kind === 'طلب') {
+      setRequestAttachments((prev) => prev.filter((att) => att.id !== attachmentId));
+    } else {
+      setWarningAttachments((prev) => prev.filter((att) => att.id !== attachmentId));
+    }
+  };
 
+  const handleDocsModalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0 || !docsModalRecord || docsModalRecord.procedureType === 'إعلان') return;
+
+    const targetId = docsModalRecord.id;
+    const targetType: 'طلب' | 'إنذار' = docsModalRecord.procedureType;
+
+    setDocsModalError(null);
+    setDocsModalSuccess(null);
+    setIsUploadingDocsModal(true);
+
+    const uploadedItems: RequestNoticeAttachment[] = [];
+    const failedErrors: string[] = [];
+
+    for (const file of files) {
+      try {
+        const attachment = await uploadAndVerifyRequestNoticeFile(file, {
+          recordId: targetId,
+          procedureType: targetType,
+          uploadedById: currentUser?.id,
+          uploadedBy: currentUser?.fullName
+        });
+        uploadedItems.push(attachment);
+      } catch (err: any) {
+        failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
+      }
+    }
+
+    if (uploadedItems.length > 0) {
+      const existing = getScopedRecordAttachments(docsModalRecord);
+      const merged = sanitizeRequestNoticeAttachments(targetId, targetType, [...existing, ...uploadedItems]);
+      try {
+        if (onUpdateAttachments) {
+          await onUpdateAttachments(targetId, targetType, merged);
+        } else {
+          await onSaveRecord(
+            {
+              ...docsModalRecord,
+              attachments: merged,
+              updatedAt: new Date().toISOString()
+            },
+            true
+          );
+        }
+
+        if (failedErrors.length > 0) {
+          setDocsModalError(
+            `تم حفظ (${uploadedItems.length}) مستندات، وتعذر رفع: ${failedErrors.join(' | ')}`
+          );
+        } else {
+          setDocsModalSuccess(
+            `تم رفع ${
+              uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+            } وحفظها وتأكيد روابطها في قاعدة البيانات بنجاح.`
+          );
+        }
+      } catch (saveErr: any) {
+        setDocsModalError(
+          saveErr?.message ||
+            'تم رفع الملف لكن تعذر تأكيد حفظ رابطه في قاعدة البيانات. لم يتم اعتماد الحفظ.'
+        );
+      }
+    } else if (failedErrors.length > 0) {
+      setDocsModalError(failedErrors.join(' | '));
+    }
+
+    setIsUploadingDocsModal(false);
+  };
+
+  const handleDocsModalDelete = async (attachmentId: string) => {
+    if (!docsModalRecord || docsModalRecord.procedureType === 'إعلان') return;
+    if (isUploadingDocsModal || isUpdatingDocsModal) return;
+
+    const targetId = docsModalRecord.id;
+    const targetType: 'طلب' | 'إنذار' = docsModalRecord.procedureType;
+    const remaining = getScopedRecordAttachments(docsModalRecord).filter((a) => a.id !== attachmentId);
+
+    setDocsModalError(null);
+    setDocsModalSuccess(null);
+    setIsUpdatingDocsModal(true);
+
+    try {
+      if (onUpdateAttachments) {
+        await onUpdateAttachments(targetId, targetType, remaining);
+      } else {
+        await onSaveRecord(
+          {
+            ...docsModalRecord,
+            attachments: remaining,
+            updatedAt: new Date().toISOString()
+          },
+          true
+        );
+      }
+      setDocsModalSuccess('تم حذف المستند وتأكيد تحديث القائمة في قاعدة البيانات بنجاح.');
+    } catch (err: any) {
+      setDocsModalError(err?.message || 'تعذر حذف المستند من قاعدة البيانات.');
+    } finally {
+      setIsUpdatingDocsModal(false);
+    }
+  };
+
+  const persistRecordStrictly = async (recordToSave: RequestNoticeRecord) => {
     isSubmittingRef.current = true;
     setIsSaving(true);
 
     try {
       const saved = await onSaveRecord(recordToSave, Boolean(editingRecord));
-      setIsModalOpen(false);
+      setActiveFormModal(null);
       setEditingRecord(null);
+      setFormRecordId('');
+      setFormUploadError(null);
+      setFormUploadSuccess(null);
       setEntitySearchQuery('');
       setActiveTab(getRecordTabKey(saved));
       setConfirmedSuccessMessage(
@@ -626,8 +947,574 @@ export default function RequestsNoticesPanel({
     }
   };
 
+  // Dedicated Submit Handler 1: Requests ONLY ('طلب' -> 'requests')
+  const handleSubmitRequestForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current || isSaving || isUploadingFormFiles) return;
+
+    setFormError(null);
+    const trimmedRef = requestFormState.referenceNumber.trim();
+    const trimmedSubject = requestFormState.subject.trim();
+    const trimmedAuthority = requestFormState.submittedAuthority.trim();
+
+    if (!trimmedRef) {
+      setFormError('يرجى إدخال رقم الطلب.');
+      return;
+    }
+    if (!requestFormState.issueDate) {
+      setFormError('يرجى تحديد تاريخ تحرير الطلب.');
+      return;
+    }
+    if (!trimmedSubject) {
+      setFormError('يرجى إدخال موضوع الطلب.');
+      return;
+    }
+    if (requestFormState.linkedEntityType && !requestFormState.linkedEntityId) {
+      setFormError(
+        `تم اختيار ربط الطلب بـ«${LINK_TYPE_LABELS[requestFormState.linkedEntityType]}»، يرجى اختيار العنصر المطلوب من القائمة أو اختيار «بدون ارتباط».`
+      );
+      return;
+    }
+    if (!trimmedAuthority) {
+      setFormError('يرجى إدخال الجهة المقدَّم إليها الطلب.');
+      return;
+    }
+
+    const targetId = editingRecord
+      ? editingRecord.id
+      : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
+    const localDuplicate = records.find(
+      (r) =>
+        r.id !== targetId &&
+        r.procedureType === 'طلب' &&
+        normalizeRequestNoticeComparable(r.referenceNumber) === normNewRef
+    );
+    if (localDuplicate) {
+      setFormError(
+        `يوجد طلب محفوظ مسبقاً بنفس رقم القيد (${trimmedRef}). لا يمكن تكرار حفظ نفس السجل.`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedStatus = requestFormState.requestStatus || 'قيد الإعداد';
+
+    const recordToSave: RequestNoticeRecord = {
+      id: targetId,
+      tabKey: 'requests',
+      procedureType: 'طلب',
+      referenceNumber: trimmedRef,
+      issueDate: requestFormState.issueDate,
+      subject: trimmedSubject,
+      description: requestFormState.description.trim(),
+      notes: requestFormState.notes.trim(),
+      linkedEntityType: requestFormState.linkedEntityType,
+      linkedEntityId: requestFormState.linkedEntityType ? requestFormState.linkedEntityId : '',
+      linkedEntityName: requestFormState.linkedEntityType ? requestFormState.linkedEntityName : '',
+      linkedEntitySubLabel: requestFormState.linkedEntityType ? requestFormState.linkedEntitySubLabel : '',
+      bailiffDeliveryDate: '',
+      bailiffOffice: '',
+      bailiffName: '',
+      serviceAddress: '',
+      bailiffStatus: '',
+      submittedAuthority: trimmedAuthority,
+      submissionDate: requestFormState.submissionDate,
+      requestStatus: resolvedStatus,
+      status: resolvedStatus,
+      attachments: sanitizeRequestNoticeAttachments(targetId, 'طلب', requestAttachments),
+      createdAt: editingRecord?.createdAt || nowIso,
+      updatedAt: nowIso,
+      createdById: editingRecord?.createdById || currentUser?.id || '',
+      createdByName: editingRecord?.createdByName || currentUser?.fullName || '',
+      updatedById: currentUser?.id || '',
+      updatedByName: currentUser?.fullName || ''
+    };
+
+    await persistRecordStrictly(recordToSave);
+  };
+
+  // Dedicated Submit Handler 2: Announcements ONLY ('إعلان' -> 'announcements')
+  const handleSubmitAnnouncementForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current || isSaving) return;
+
+    setFormError(null);
+    const trimmedRef = announcementFormState.referenceNumber.trim();
+    const trimmedSubject = announcementFormState.subject.trim();
+
+    if (!trimmedRef) {
+      setFormError('يرجى إدخال رقم الإعلان.');
+      return;
+    }
+    if (!announcementFormState.issueDate) {
+      setFormError('يرجى تحديد تاريخ تحرير الإعلان.');
+      return;
+    }
+    if (!trimmedSubject) {
+      setFormError('يرجى إدخال موضوع الإعلان.');
+      return;
+    }
+    if (announcementFormState.linkedEntityType && !announcementFormState.linkedEntityId) {
+      setFormError(
+        `تم اختيار ربط الإعلان بـ«${LINK_TYPE_LABELS[announcementFormState.linkedEntityType]}»، يرجى اختيار العنصر المطلوب من القائمة أو اختيار «بدون ارتباط».`
+      );
+      return;
+    }
+
+    const targetId = editingRecord
+      ? editingRecord.id
+      : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
+    const localDuplicate = records.find(
+      (r) =>
+        r.id !== targetId &&
+        r.procedureType === 'إعلان' &&
+        normalizeRequestNoticeComparable(r.referenceNumber) === normNewRef
+    );
+    if (localDuplicate) {
+      setFormError(
+        `يوجد إعلان محفوظ مسبقاً بنفس رقم القيد (${trimmedRef}). لا يمكن تكرار حفظ نفس السجل.`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedStatus = announcementFormState.bailiffStatus || 'ما زال بقلم المحضرين';
+
+    const recordToSave: RequestNoticeRecord = {
+      id: targetId,
+      tabKey: 'announcements',
+      procedureType: 'إعلان',
+      referenceNumber: trimmedRef,
+      issueDate: announcementFormState.issueDate,
+      subject: trimmedSubject,
+      description: announcementFormState.description.trim(),
+      notes: announcementFormState.notes.trim(),
+      linkedEntityType: announcementFormState.linkedEntityType,
+      linkedEntityId: announcementFormState.linkedEntityType ? announcementFormState.linkedEntityId : '',
+      linkedEntityName: announcementFormState.linkedEntityType ? announcementFormState.linkedEntityName : '',
+      linkedEntitySubLabel: announcementFormState.linkedEntityType
+        ? announcementFormState.linkedEntitySubLabel
+        : '',
+      bailiffDeliveryDate: announcementFormState.bailiffDeliveryDate,
+      bailiffOffice: announcementFormState.bailiffOffice.trim(),
+      bailiffName: announcementFormState.bailiffName.trim(),
+      serviceAddress: announcementFormState.serviceAddress.trim(),
+      bailiffStatus: resolvedStatus,
+      submittedAuthority: '',
+      submissionDate: '',
+      requestStatus: '',
+      status: resolvedStatus,
+      attachments: [],
+      createdAt: editingRecord?.createdAt || nowIso,
+      updatedAt: nowIso,
+      createdById: editingRecord?.createdById || currentUser?.id || '',
+      createdByName: editingRecord?.createdByName || currentUser?.fullName || '',
+      updatedById: currentUser?.id || '',
+      updatedByName: currentUser?.fullName || ''
+    };
+
+    await persistRecordStrictly(recordToSave);
+  };
+
+  // Dedicated Submit Handler 3: Warnings ONLY ('إنذار' -> 'warnings')
+  const handleSubmitWarningForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current || isSaving || isUploadingFormFiles) return;
+
+    setFormError(null);
+    const trimmedRef = warningFormState.referenceNumber.trim();
+    const trimmedSubject = warningFormState.subject.trim();
+
+    if (!trimmedRef) {
+      setFormError('يرجى إدخال رقم الإنذار.');
+      return;
+    }
+    if (!warningFormState.issueDate) {
+      setFormError('يرجى تحديد تاريخ تحرير الإنذار.');
+      return;
+    }
+    if (!trimmedSubject) {
+      setFormError('يرجى إدخال موضوع الإنذار.');
+      return;
+    }
+    if (warningFormState.linkedEntityType && !warningFormState.linkedEntityId) {
+      setFormError(
+        `تم اختيار ربط الإنذار بـ«${LINK_TYPE_LABELS[warningFormState.linkedEntityType]}»، يرجى اختيار العنصر المطلوب من القائمة أو اختيار «بدون ارتباط».`
+      );
+      return;
+    }
+
+    const targetId = editingRecord
+      ? editingRecord.id
+      : formRecordId || `rn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const normNewRef = normalizeRequestNoticeComparable(trimmedRef);
+    const localDuplicate = records.find(
+      (r) =>
+        r.id !== targetId &&
+        r.procedureType === 'إنذار' &&
+        normalizeRequestNoticeComparable(r.referenceNumber) === normNewRef
+    );
+    if (localDuplicate) {
+      setFormError(
+        `يوجد إنذار محفوظ مسبقاً بنفس رقم القيد (${trimmedRef}). لا يمكن تكرار حفظ نفس السجل.`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedStatus = warningFormState.bailiffStatus || 'ما زال بقلم المحضرين';
+
+    const recordToSave: RequestNoticeRecord = {
+      id: targetId,
+      tabKey: 'warnings',
+      procedureType: 'إنذار',
+      referenceNumber: trimmedRef,
+      issueDate: warningFormState.issueDate,
+      subject: trimmedSubject,
+      description: warningFormState.description.trim(),
+      notes: warningFormState.notes.trim(),
+      linkedEntityType: warningFormState.linkedEntityType,
+      linkedEntityId: warningFormState.linkedEntityType ? warningFormState.linkedEntityId : '',
+      linkedEntityName: warningFormState.linkedEntityType ? warningFormState.linkedEntityName : '',
+      linkedEntitySubLabel: warningFormState.linkedEntityType ? warningFormState.linkedEntitySubLabel : '',
+      bailiffDeliveryDate: warningFormState.bailiffDeliveryDate,
+      bailiffOffice: warningFormState.bailiffOffice.trim(),
+      bailiffName: warningFormState.bailiffName.trim(),
+      serviceAddress: warningFormState.serviceAddress.trim(),
+      bailiffStatus: resolvedStatus,
+      submittedAuthority: '',
+      submissionDate: '',
+      requestStatus: '',
+      status: resolvedStatus,
+      attachments: sanitizeRequestNoticeAttachments(targetId, 'إنذار', warningAttachments),
+      createdAt: editingRecord?.createdAt || nowIso,
+      updatedAt: nowIso,
+      createdById: editingRecord?.createdById || currentUser?.id || '',
+      createdByName: editingRecord?.createdByName || currentUser?.fullName || '',
+      updatedById: currentUser?.id || '',
+      updatedByName: currentUser?.fullName || ''
+    };
+
+    await persistRecordStrictly(recordToSave);
+  };
+
+  // Dedicated add opener matching the active tab (no generic add handler)
+  const openAddForTab = (tab: RequestsSectionTab) => {
+    if (tab === 'requests') {
+      handleOpenAddRequestModal();
+    } else if (tab === 'announcements') {
+      handleOpenAddAnnouncementModal();
+    } else {
+      handleOpenAddWarningModal();
+    }
+  };
+
+  // Isolated entity-linker card renderer bound explicitly to a single form's state
+  const renderEntityLinkerCard = (
+    sectionTitle: string,
+    sectionSubtitle: string,
+    state: SharedLinkedFields,
+    onSelectLinkType: (nextType: RequestNoticeLinkedEntityType) => void,
+    onSelectItem: (item: { id: string; name: string; subLabel: string }) => void,
+    onClearSelection: () => void
+  ) => (
+    <FormCard title={sectionTitle} subtitle={sectionSubtitle} icon={Link2}>
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {(
+            [
+              { key: '', label: 'بدون ارتباط', icon: X },
+              { key: 'case', label: 'قضية', icon: Briefcase },
+              { key: 'client', label: 'موكل', icon: UserIcon },
+              { key: 'company', label: 'شركة', icon: Building2 }
+            ] as const
+          ).map((item) => {
+            const active = state.linkedEntityType === item.key;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key || 'none'}
+                type="button"
+                onClick={() => {
+                  setFormError(null);
+                  setEntitySearchQuery('');
+                  onSelectLinkType(item.key);
+                }}
+                className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {state.linkedEntityType && state.linkedEntityId && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-[11px] font-black text-amber-800">
+                العنصر المرتبط المحدد ({LINK_TYPE_LABELS[state.linkedEntityType]})
+              </div>
+              <div className="text-xs sm:text-sm font-black text-slate-900">
+                {state.linkedEntityName}
+              </div>
+              {state.linkedEntitySubLabel && (
+                <div className="text-[11px] text-slate-600">{state.linkedEntitySubLabel}</div>
+              )}
+              <div className="text-[10px] font-mono text-slate-500">
+                ID: {state.linkedEntityId}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearSelection}
+              className="px-2.5 py-1 bg-white border border-amber-300 text-amber-900 rounded-lg text-[11px] font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+            >
+              تغيير
+            </button>
+          </div>
+        )}
+
+        {state.linkedEntityType && (
+          <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/70">
+            <div className="p-2.5 bg-white border-b border-slate-200 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute right-5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={entitySearchQuery}
+                onChange={(e) => setEntitySearchQuery(e.target.value)}
+                placeholder={
+                  state.linkedEntityType === 'case'
+                    ? 'ابحث في القضايا (رقم القضية، السنة، الموكل، الخصم، المحكمة)...'
+                    : state.linkedEntityType === 'client'
+                    ? 'ابحث في الموكلين (الاسم، الهاتف، الرقم القومي)...'
+                    : 'ابحث في الشركات (اسم الشركة، السجل التجاري، النشاط)...'
+                }
+                className="w-full min-h-[38px] pr-8 pl-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="max-h-52 overflow-y-auto divide-y divide-slate-200/70">
+              {linkableEntities.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500 font-semibold">
+                  لا توجد بيانات مسجلة مطابقة للبحث في {LINK_TYPE_LABELS[state.linkedEntityType]}.
+                </div>
+              ) : (
+                linkableEntities.map((item) => {
+                  const isSelected = state.linkedEntityId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setFormError(null);
+                        onSelectItem(item);
+                      }}
+                      className={`w-full text-right p-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-amber-50/90 text-slate-950'
+                          : 'bg-white hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-bold text-slate-900 truncate">
+                          {item.name}
+                        </div>
+                        {item.subLabel && (
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {item.subLabel}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border shrink-0 ${
+                          isSelected
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {isSelected ? 'محدد' : 'اختيار'}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </FormCard>
+  );
+
+  // Scoped attachments card ONLY for 'طلب' and 'إنذار' (never called by Announcements modal)
+  const renderFormAttachmentsCard = (
+    kind: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[],
+    inputRef: React.RefObject<HTMLInputElement | null>
+  ) => {
+    const sectionTitle = kind === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار';
+    const sectionSubtitle =
+      kind === 'طلب'
+        ? 'إرفاق ملفات PDF أو Word أو الصور الخاصة بهذا الطلب ومعاينتها وتنزيلها'
+        : 'إرفاق ملفات PDF أو Word أو الصور الخاصة بهذا الإنذار ومعاينتها وتنزيلها';
+
+    return (
+      <FormCard title={sectionTitle} subtitle={sectionSubtitle} icon={Paperclip}>
+        <div className="space-y-3.5">
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept={REQUEST_NOTICE_ALLOWED_EXTENSIONS.join(',')}
+            onChange={(e) => void handleFormFileSelection(kind, e)}
+            className="hidden"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-slate-50 border border-dashed border-slate-300 rounded-xl">
+            <div className="space-y-0.5">
+              <div className="text-xs font-black text-slate-800">
+                إرفاق ملف واحد أو عدة ملفات ({sectionTitle})
+              </div>
+              <div className="text-[11px] text-slate-500">
+                الصيغ المدعومة: PDF و Word (.doc / .docx) والصور • مربوط بالمعرّف:{' '}
+                <span className="font-mono text-slate-700">{formRecordId}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isUploadingFormFiles || isSaving}
+              onClick={() => inputRef.current?.click()}
+              className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
+            >
+              {isUploadingFormFiles ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري الرفع والتحقق...</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-4 h-4" />
+                  <span>اختيار وإرفاق ملفات</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {formUploadError && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{formUploadError}</span>
+            </div>
+          )}
+
+          {formUploadSuccess && (
+            <div
+              role="status"
+              className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{formUploadSuccess}</span>
+            </div>
+          )}
+
+          {attachments.length === 0 ? (
+            <div className="text-center py-4 px-3 bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
+              لا توجد مستندات مرفقة حالياً ضمن {sectionTitle}.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {attachments.map((att) => {
+                const badge = getAttachmentTypeBadge(att.type);
+                const AttachmentTypeIcon =
+                  att.type === 'image' ? ImageIcon : att.type === 'pdf' ? FileText : FileIcon;
+                return (
+                  <div
+                    key={att.id}
+                    className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+                        <AttachmentTypeIcon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-black text-slate-900 break-all">
+                            {att.name}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                          <span>{att.size}</span>
+                          <span>•</span>
+                          <span className="font-mono">{att.uploadDate}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewAttachment(att)}
+                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>معاينة</span>
+                      </button>
+                      <a
+                        href={getAttachmentOpenHref(att)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>فتح</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void downloadFile(att)}
+                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>تنزيل</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingFormFiles || isSaving}
+                        onClick={() => handleRemoveFormAttachment(kind, att.id)}
+                        className="min-h-[32px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </FormCard>
+    );
+  };
+
   const CurrentTabIcon = currentConfig.icon;
-  const isFormRequest = formState.procedureType === 'طلب';
 
   return (
     <div className="space-y-4 animate-fadeIn" dir="rtl">
@@ -764,11 +1651,11 @@ export default function RequestsNoticesPanel({
 
             <button
               type="button"
-              onClick={handleOpenAddModal}
+              onClick={() => openAddForTab(activeTab)}
               className="min-h-[42px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs sm:text-sm px-4 py-2 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs whitespace-nowrap shrink-0 self-start sm:self-auto"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>إضافة جديد</span>
+              <span>{currentConfig.addButtonLabel}</span>
             </button>
           </div>
 
@@ -880,13 +1767,19 @@ export default function RequestsNoticesPanel({
                   <th className="py-3 px-4 whitespace-nowrap">الارتباط</th>
                   <th className="py-3 px-4 whitespace-nowrap">الحالة</th>
                   <th className="py-3 px-4 whitespace-nowrap">ملاحظات</th>
+                  {activeTab === 'requests' && (
+                    <th className="py-3 px-4 whitespace-nowrap">مستندات الطلب</th>
+                  )}
+                  {activeTab === 'warnings' && (
+                    <th className="py-3 px-4 whitespace-nowrap">مستندات الإنذار</th>
+                  )}
                   <th className="py-3 px-4 whitespace-nowrap text-center">إجراء</th>
                 </tr>
               </thead>
               <tbody className="text-xs text-slate-700 divide-y divide-slate-100">
                 {filteredRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-12 px-4 text-center">
+                    <td colSpan={activeTab === 'announcements' ? 9 : 10} className="py-12 px-4 text-center">
                       <div className="max-w-md mx-auto space-y-3">
                         <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mx-auto">
                           <CurrentTabIcon className="w-6 h-6" />
@@ -916,11 +1809,11 @@ export default function RequestsNoticesPanel({
                           ) : (
                             <button
                               type="button"
-                              onClick={handleOpenAddModal}
+                              onClick={() => openAddForTab(activeTab)}
                               className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              <span>إضافة جديد</span>
+                              <span>{currentConfig.addButtonLabel}</span>
                             </button>
                           )}
                         </div>
@@ -1006,6 +1899,85 @@ export default function RequestsNoticesPanel({
                         <span className="line-clamp-2">{record.notes || '-'}</span>
                       </td>
 
+                      {activeTab !== 'announcements' && (() => {
+                        const rowAttachments = getScopedRecordAttachments(record);
+                        return (
+                          <td className="py-3 px-4 min-w-[230px] max-w-[300px]">
+                            <div className="space-y-2">
+                              {rowAttachments.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  {rowAttachments.map((att) => {
+                                    const badge = getAttachmentTypeBadge(att.type);
+                                    return (
+                                      <div
+                                        key={att.id}
+                                        className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0 flex items-center gap-1.5">
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded border text-[9px] font-black shrink-0 ${badge.badgeClass}`}
+                                          >
+                                            {badge.label}
+                                          </span>
+                                          <span
+                                            className="text-[11px] font-bold text-slate-800 truncate"
+                                            title={att.name}
+                                          >
+                                            {att.name}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewAttachment(att)}
+                                            title="معاينة"
+                                            className="p-1 rounded bg-white hover:bg-amber-50 border border-slate-200 text-slate-700 hover:text-amber-700 cursor-pointer"
+                                          >
+                                            <Eye className="w-3 h-3" />
+                                          </button>
+                                          <a
+                                            href={getAttachmentOpenHref(att)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title="فتح"
+                                            className="p-1 rounded bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 hover:text-blue-700 inline-flex items-center justify-center"
+                                          >
+                                            <ExternalLink className="w-3 h-3" />
+                                          </a>
+                                          <button
+                                            type="button"
+                                            onClick={() => void downloadFile(att)}
+                                            title="تنزيل"
+                                            className="p-1 rounded bg-white hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 cursor-pointer"
+                                          >
+                                            <Download className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-slate-400">لا توجد مستندات مرفقة</div>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDocsModal(record)}
+                                className="min-h-[30px] px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-900 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                <Paperclip className="w-3 h-3" />
+                                <span>
+                                  {rowAttachments.length > 0
+                                    ? `إدارة المستندات (${rowAttachments.length})`
+                                    : 'إرفاق مستندات'}
+                                </span>
+                              </button>
+                            </div>
+                          </td>
+                        );
+                      })()}
+
                       <td className="py-3 px-4 text-center whitespace-nowrap">
                         <button
                           type="button"
@@ -1025,40 +1997,44 @@ export default function RequestsNoticesPanel({
         </div>
       </section>
 
-      {/* Add / Edit Modal (Scrollable on Mobile & Desktop with Sticky Footer) */}
+      {/* ١. نموذج مستقل ومخصص لقسم الطلبات فقط */}
       <BaseModal
-        isOpen={isModalOpen}
+        isOpen={activeFormModal === 'requests'}
         onClose={handleCloseModal}
         title={
           editingRecord
-            ? `تعديل ${editingRecord.procedureType} (${editingRecord.referenceNumber})`
-            : `إضافة ${formState.procedureType} جديد`
+            ? `تعديل الطلب (${editingRecord.referenceNumber})`
+            : 'إضافة طلب جديد'
         }
         description={
           editingRecord
-            ? 'تحديث بيانات السجل مع الحفاظ على معرّفه وارتباطاته المسجلة'
-            : 'إدخال البيانات الأساسية وربط الإجراء بالبيانات الفعلية المسجلة في النظام'
+            ? 'تحديث بيانات الطلب مع الحفاظ على معرّفه وارتباطاته ومستنداته'
+            : 'نموذج مستقل مخصص لتسجيل الطلبات القضائية والإدارية وربطها بالنظام'
         }
-        icon={CurrentTabIcon}
+        icon={FileText}
         size="2xl"
         footerActions={
           <div className="w-full flex items-center justify-end gap-2.5">
-            <SecondaryButton type="button" onClick={handleCloseModal} disabled={isSaving}>
+            <SecondaryButton
+              type="button"
+              onClick={handleCloseModal}
+              disabled={isSaving || isUploadingFormFiles}
+            >
               إلغاء
             </SecondaryButton>
             <PrimaryButton
               type="submit"
-              form="request-notice-form"
+              form="request-only-form"
               icon={Save}
               isLoading={isSaving}
-              disabled={isSaving}
+              disabled={isSaving || isUploadingFormFiles}
             >
-              {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ'}
+              {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ الطلب'}
             </PrimaryButton>
           </div>
         }
       >
-        <form id="request-notice-form" onSubmit={handleSubmitForm} className="space-y-5">
+        <form id="request-only-form" onSubmit={handleSubmitRequestForm} className="space-y-5">
           {formError && (
             <div
               role="alert"
@@ -1069,360 +2045,792 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
-          {/* أولاً: البيانات الأساسية */}
+          {/* أولاً: البيانات الأساسية للطلب */}
           <FormCard
-            title="أولاً: البيانات الأساسية"
-            subtitle="تحديد نوع الإجراء وبيانات القيد والموضوع والمضمون"
+            title="أولاً: البيانات الأساسية للطلب"
+            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الطلبات"
             icon={FileText}
           >
             <div className="space-y-4">
-              {/* ١. نوع الإجراء */}
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs sm:text-[13px] font-bold text-slate-800">
-                    ١. نوع الإجراء <span className="text-red-500">*</span>
-                  </label>
-                  <span className="text-[11px] text-slate-500 font-semibold">
-                    {editingRecord ? 'ثابت حسب السجل المحفوظ' : 'محدد تلقائياً وفق التبويب'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['طلب', 'إعلان', 'إنذار'] as RequestNoticeProcedureType[]).map((typeOption) => {
-                    const active = formState.procedureType === typeOption;
-                    const disabledOption = Boolean(editingRecord) && !active;
-                    return (
-                      <button
-                        key={typeOption}
-                        type="button"
-                        disabled={disabledOption || isSaving}
-                        onClick={() => !editingRecord && handleProcedureTypeChange(typeOption)}
-                        className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all flex items-center justify-center gap-1.5 ${
-                          active
-                            ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs font-black'
-                            : disabledOption
-                            ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
-                        }`}
-                      >
-                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        <span>{typeOption}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
+                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
+                  طلب — تبويب الطلبات فقط
+                </span>
               </div>
 
               <FormGrid cols={2}>
-                {/* ٢. رقم الطلب أو الإعلان أو الإنذار */}
                 <FormField
-                  label={`٢. ${
-                    isFormRequest
-                      ? 'رقم الطلب'
-                      : formState.procedureType === 'إعلان'
-                      ? 'رقم الإعلان'
-                      : 'رقم الإنذار'
-                  }`}
+                  label="١. رقم الطلب"
                   required
-                  value={formState.referenceNumber}
-                  onChange={(e) => setFormState((p) => ({ ...p, referenceNumber: e.target.value }))}
-                  placeholder={`أدخل ${
-                    isFormRequest
-                      ? 'رقم الطلب'
-                      : formState.procedureType === 'إعلان'
-                      ? 'رقم الإعلان'
-                      : 'رقم الإنذار'
-                  }`}
+                  value={requestFormState.referenceNumber}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, referenceNumber: e.target.value }))
+                  }
+                  placeholder="أدخل رقم الطلب"
                 />
-
-                {/* ٣. تاريخ تحرير الإجراء */}
                 <FormField
-                  label="٣. تاريخ تحرير الإجراء"
+                  label="٢. تاريخ تحرير الطلب"
                   type="date"
                   required
-                  value={formState.issueDate}
-                  onChange={(e) => setFormState((p) => ({ ...p, issueDate: e.target.value }))}
+                  value={requestFormState.issueDate}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, issueDate: e.target.value }))
+                  }
                 />
               </FormGrid>
 
-              {/* ٤. موضوع الإجراء */}
               <FormField
-                label="٤. موضوع الإجراء"
+                label="٣. موضوع الطلب"
                 required
-                value={formState.subject}
-                onChange={(e) => setFormState((p) => ({ ...p, subject: e.target.value }))}
-                placeholder={`أدخل موضوع ${formState.procedureType}`}
+                value={requestFormState.subject}
+                onChange={(e) =>
+                  setRequestFormState((p) => ({ ...p, subject: e.target.value }))
+                }
+                placeholder="أدخل موضوع الطلب"
               />
 
-              {/* ٥. وصف الإجراء أو مضمونه */}
-              <FormField label="٥. وصف الإجراء أو مضمونه">
+              <FormField label="٤. وصف الطلب أو مضمونه">
                 <textarea
                   rows={3}
-                  value={formState.description}
-                  onChange={(e) => setFormState((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="اكتب وصفاً تفصيلياً لمضمون الإجراء..."
+                  value={requestFormState.description}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, description: e.target.value }))
+                  }
+                  placeholder="اكتب وصفاً تفصيلياً لمضمون الطلب..."
                   className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
                 />
               </FormField>
 
-              {/* ٦. ملاحظات إضافية */}
-              <FormField label="٦. ملاحظات إضافية">
+              <FormField label="٥. ملاحظات إضافية">
                 <textarea
                   rows={2}
-                  value={formState.notes}
-                  onChange={(e) => setFormState((p) => ({ ...p, notes: e.target.value }))}
-                  placeholder="أي ملاحظات إضافية تتعلق بالإجراء..."
+                  value={requestFormState.notes}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, notes: e.target.value }))
+                  }
+                  placeholder="أي ملاحظات إضافية تتعلق بالطلب..."
                   className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
                 />
               </FormField>
             </div>
           </FormCard>
 
-          {/* ثانياً: ربط الإجراء */}
+          {/* ثانياً: ربط الطلب */}
+          {renderEntityLinkerCard(
+            'ثانياً: ربط الطلب',
+            'اربط الطلب بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            requestFormState,
+            (nextType) =>
+              setRequestFormState((p) =>
+                p.linkedEntityType === nextType
+                  ? p
+                  : {
+                      ...p,
+                      linkedEntityType: nextType,
+                      linkedEntityId: '',
+                      linkedEntityName: '',
+                      linkedEntitySubLabel: ''
+                    }
+              ),
+            (item) =>
+              setRequestFormState((p) => ({
+                ...p,
+                linkedEntityId: item.id,
+                linkedEntityName: item.name,
+                linkedEntitySubLabel: item.subLabel
+              })),
+            () =>
+              setRequestFormState((p) => ({
+                ...p,
+                linkedEntityId: '',
+                linkedEntityName: '',
+                linkedEntitySubLabel: ''
+              }))
+          )}
+
+          {/* ثالثاً: بيانات تقديم الطلب */}
           <FormCard
-            title="ثانياً: ربط الإجراء"
-            subtitle="اربط الإجراء بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف"
-            icon={Link2}
+            title="ثالثاً: بيانات الطلب"
+            subtitle="بيانات الجهة المقدَّم إليها الطلب وتاريخ التقديم وحالته"
+            icon={ScrollText}
           >
             <div className="space-y-4">
-              {/* اختيار نوع الارتباط */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(
-                  [
-                    { key: '', label: 'بدون ارتباط', icon: X },
-                    { key: 'case', label: 'قضية', icon: Briefcase },
-                    { key: 'client', label: 'موكل', icon: UserIcon },
-                    { key: 'company', label: 'شركة', icon: Building2 }
-                  ] as const
-                ).map((item) => {
-                  const active = formState.linkedEntityType === item.key;
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.key || 'none'}
-                      type="button"
-                      onClick={() => handleLinkTypeSelect(item.key)}
-                      className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                        active
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <FormField
+                label="١. الجهة المقدَّم إليها الطلب"
+                required
+                value={requestFormState.submittedAuthority}
+                onChange={(e) =>
+                  setRequestFormState((p) => ({ ...p, submittedAuthority: e.target.value }))
+                }
+                placeholder="مثال: محكمة جنوب القاهرة / نيابة المعادي / مصلحة الشهر العقاري"
+              />
 
-              {/* عرض العنصر المختار حالياً */}
-              {formState.linkedEntityType && formState.linkedEntityId && (
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start justify-between gap-3">
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="text-[11px] font-black text-amber-800">
-                      العنصر المرتبط المحدد ({LINK_TYPE_LABELS[formState.linkedEntityType]})
-                    </div>
-                    <div className="text-xs sm:text-sm font-black text-slate-900">
-                      {formState.linkedEntityName}
-                    </div>
-                    {formState.linkedEntitySubLabel && (
-                      <div className="text-[11px] text-slate-600">{formState.linkedEntitySubLabel}</div>
-                    )}
-                    <div className="text-[10px] font-mono text-slate-500">
-                      ID: {formState.linkedEntityId}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormState((p) => ({
-                        ...p,
-                        linkedEntityId: '',
-                        linkedEntityName: '',
-                        linkedEntitySubLabel: ''
-                      }))
+              <FormGrid cols={2}>
+                <FormField
+                  label="٢. تاريخ تقديم الطلب"
+                  type="date"
+                  value={requestFormState.submissionDate}
+                  onChange={(e) =>
+                    setRequestFormState((p) => ({ ...p, submissionDate: e.target.value }))
+                  }
+                />
+                <FormField label="٣. حالة الطلب" required>
+                  <select
+                    value={requestFormState.requestStatus}
+                    onChange={(e) =>
+                      setRequestFormState((p) => ({ ...p, requestStatus: e.target.value }))
                     }
-                    className="px-2.5 py-1 bg-white border border-amber-300 text-amber-900 rounded-lg text-[11px] font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
                   >
-                    تغيير
-                  </button>
-                </div>
-              )}
-
-              {/* البحث والاختيار من البيانات المسجلة فعلياً */}
-              {formState.linkedEntityType && (
-                <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/70">
-                  <div className="p-2.5 bg-white border-b border-slate-200 relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute right-5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={entitySearchQuery}
-                      onChange={(e) => setEntitySearchQuery(e.target.value)}
-                      placeholder={
-                        formState.linkedEntityType === 'case'
-                          ? 'ابحث في القضايا (رقم القضية، السنة، الموكل، الخصم، المحكمة)...'
-                          : formState.linkedEntityType === 'client'
-                          ? 'ابحث في الموكلين (الاسم، الهاتف، الرقم القومي)...'
-                          : 'ابحث في الشركات (اسم الشركة، السجل التجاري، النشاط)...'
-                      }
-                      className="w-full min-h-[38px] pr-8 pl-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-200/70">
-                    {linkableEntities.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-slate-500 font-semibold">
-                        لا توجد بيانات مسجلة مطابقة للبحث في {LINK_TYPE_LABELS[formState.linkedEntityType]}.
-                      </div>
-                    ) : (
-                      linkableEntities.map((item) => {
-                        const isSelected = formState.linkedEntityId === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleSelectEntity(item)}
-                            className={`w-full text-right p-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-amber-50/90 text-slate-950'
-                                : 'bg-white hover:bg-slate-50 text-slate-800'
-                            }`}
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="text-xs font-bold text-slate-900 truncate">
-                                {item.name}
-                              </div>
-                              {item.subLabel && (
-                                <div className="text-[11px] text-slate-500 truncate">
-                                  {item.subLabel}
-                                </div>
-                              )}
-                            </div>
-                            <span
-                              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border shrink-0 ${
-                                isSelected
-                                  ? 'bg-amber-500 text-slate-950 border-amber-500'
-                                  : 'bg-slate-100 text-slate-700 border-slate-200'
-                              }`}
-                            >
-                              {isSelected ? 'محدد' : 'اختيار'}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
+                    {REQUEST_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
             </div>
           </FormCard>
 
-          {/* ثالثاً: بيانات الإعلان والإنذار (تظهر فقط عند اختيار إعلان أو إنذار) */}
-          {!isFormRequest && (
-            <FormCard
-              title="ثالثاً: بيانات الإعلان والإنذار"
-              subtitle="بيانات قلم المحضرين وعنوان وحالة الإجراء"
-              icon={Megaphone}
-            >
-              <div className="space-y-4">
-                <FormGrid cols={2}>
-                  <FormField
-                    label="١. تاريخ تسليم الإعلان أو الإنذار للمحضرين"
-                    type="date"
-                    value={formState.bailiffDeliveryDate}
-                    onChange={(e) =>
-                      setFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
-                    }
-                  />
-                  <FormField
-                    label="٢. قلم المحضرين المختص"
-                    value={formState.bailiffOffice}
-                    onChange={(e) => setFormState((p) => ({ ...p, bailiffOffice: e.target.value }))}
-                    placeholder="مثال: قلم محضرين المعادي"
-                  />
-                </FormGrid>
-
-                <FormGrid cols={2}>
-                  <FormField
-                    label="٣. اسم المحضر المختص"
-                    value={formState.bailiffName}
-                    onChange={(e) => setFormState((p) => ({ ...p, bailiffName: e.target.value }))}
-                    placeholder="اسم المحضر المسؤول عن التنفيذ"
-                  />
-                  <FormField label="٥. حالة الإجراء" required>
-                    <select
-                      value={formState.bailiffStatus}
-                      onChange={(e) =>
-                        setFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
-                      }
-                      className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                    >
-                      {BAILIFF_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </FormField>
-                </FormGrid>
-
-                <FormField
-                  label="٤. عنوان الإعلان أو الإنذار"
-                  value={formState.serviceAddress}
-                  onChange={(e) => setFormState((p) => ({ ...p, serviceAddress: e.target.value }))}
-                  placeholder="أدخل عنوان المعلن إليه أو المنذر إليه بالتفصيل"
-                />
-              </div>
-            </FormCard>
-          )}
-
-          {/* رابعاً: بيانات الطلبات (تظهر فقط عند اختيار طلب) */}
-          {isFormRequest && (
-            <FormCard
-              title="رابعاً: بيانات الطلبات"
-              subtitle="بيانات الجهة المقدَّم إليها الطلب وتاريخ التقديم وحالته"
-              icon={ScrollText}
-            >
-              <div className="space-y-4">
-                <FormField
-                  label="١. الجهة المقدَّم إليها الطلب"
-                  required
-                  value={formState.submittedAuthority}
-                  onChange={(e) =>
-                    setFormState((p) => ({ ...p, submittedAuthority: e.target.value }))
-                  }
-                  placeholder="مثال: محكمة جنوب القاهرة / نيابة المعادي / مصلحة الشهر العقاري"
-                />
-
-                <FormGrid cols={2}>
-                  <FormField
-                    label="٢. تاريخ تقديم الطلب"
-                    type="date"
-                    value={formState.submissionDate}
-                    onChange={(e) =>
-                      setFormState((p) => ({ ...p, submissionDate: e.target.value }))
-                    }
-                  />
-                  <FormField label="٣. حالة الطلب" required>
-                    <select
-                      value={formState.requestStatus}
-                      onChange={(e) =>
-                        setFormState((p) => ({ ...p, requestStatus: e.target.value }))
-                      }
-                      className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                    >
-                      {REQUEST_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </FormField>
-                </FormGrid>
-              </div>
-            </FormCard>
-          )}
+          {/* رابعاً: مستندات الطلب */}
+          {renderFormAttachmentsCard('طلب', requestAttachments, requestFormFileInputRef)}
         </form>
       </BaseModal>
+
+      {/* ٢. نموذج مستقل ومخصص لقسم الإعلانات فقط */}
+      <BaseModal
+        isOpen={activeFormModal === 'announcements'}
+        onClose={handleCloseModal}
+        title={
+          editingRecord
+            ? `تعديل الإعلان (${editingRecord.referenceNumber})`
+            : 'إضافة إعلان جديد'
+        }
+        description={
+          editingRecord
+            ? 'تحديث بيانات الإعلان مع الحفاظ على معرّفه وارتباطاته المسجلة'
+            : 'نموذج مستقل مخصص لتسجيل الإعلانات القضائية ومتابعتها عبر قلم المحضرين'
+        }
+        icon={Megaphone}
+        size="2xl"
+        footerActions={
+          <div className="w-full flex items-center justify-end gap-2.5">
+            <SecondaryButton type="button" onClick={handleCloseModal} disabled={isSaving}>
+              إلغاء
+            </SecondaryButton>
+            <PrimaryButton
+              type="submit"
+              form="announcement-only-form"
+              icon={Save}
+              isLoading={isSaving}
+              disabled={isSaving}
+            >
+              {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ الإعلان'}
+            </PrimaryButton>
+          </div>
+        }
+      >
+        <form id="announcement-only-form" onSubmit={handleSubmitAnnouncementForm} className="space-y-5">
+          {formError && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3.5 flex items-start gap-2.5 text-xs sm:text-sm font-bold"
+            >
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{formError}</span>
+            </div>
+          )}
+
+          {/* أولاً: البيانات الأساسية للإعلان */}
+          <FormCard
+            title="أولاً: البيانات الأساسية للإعلان"
+            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الإعلانات"
+            icon={Megaphone}
+          >
+            <div className="space-y-4">
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
+                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
+                  إعلان — تبويب الإعلانات فقط
+                </span>
+              </div>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="١. رقم الإعلان"
+                  required
+                  value={announcementFormState.referenceNumber}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, referenceNumber: e.target.value }))
+                  }
+                  placeholder="أدخل رقم الإعلان"
+                />
+                <FormField
+                  label="٢. تاريخ تحرير الإعلان"
+                  type="date"
+                  required
+                  value={announcementFormState.issueDate}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, issueDate: e.target.value }))
+                  }
+                />
+              </FormGrid>
+
+              <FormField
+                label="٣. موضوع الإعلان"
+                required
+                value={announcementFormState.subject}
+                onChange={(e) =>
+                  setAnnouncementFormState((p) => ({ ...p, subject: e.target.value }))
+                }
+                placeholder="أدخل موضوع الإعلان"
+              />
+
+              <FormField label="٤. وصف الإعلان أو مضمونه">
+                <textarea
+                  rows={3}
+                  value={announcementFormState.description}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, description: e.target.value }))
+                  }
+                  placeholder="اكتب وصفاً تفصيلياً لمضمون الإعلان..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
+
+              <FormField label="٥. ملاحظات إضافية">
+                <textarea
+                  rows={2}
+                  value={announcementFormState.notes}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, notes: e.target.value }))
+                  }
+                  placeholder="أي ملاحظات إضافية تتعلق بالإعلان..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
+            </div>
+          </FormCard>
+
+          {/* ثانياً: ربط الإعلان */}
+          {renderEntityLinkerCard(
+            'ثانياً: ربط الإعلان',
+            'اربط الإعلان بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            announcementFormState,
+            (nextType) =>
+              setAnnouncementFormState((p) =>
+                p.linkedEntityType === nextType
+                  ? p
+                  : {
+                      ...p,
+                      linkedEntityType: nextType,
+                      linkedEntityId: '',
+                      linkedEntityName: '',
+                      linkedEntitySubLabel: ''
+                    }
+              ),
+            (item) =>
+              setAnnouncementFormState((p) => ({
+                ...p,
+                linkedEntityId: item.id,
+                linkedEntityName: item.name,
+                linkedEntitySubLabel: item.subLabel
+              })),
+            () =>
+              setAnnouncementFormState((p) => ({
+                ...p,
+                linkedEntityId: '',
+                linkedEntityName: '',
+                linkedEntitySubLabel: ''
+              }))
+          )}
+
+          {/* ثالثاً: بيانات الإعلان والمحضرين */}
+          <FormCard
+            title="ثالثاً: بيانات الإعلان والمحضرين"
+            subtitle="بيانات قلم المحضرين وعنوان المعلن إليه وحالة الإعلان"
+            icon={Megaphone}
+          >
+            <div className="space-y-4">
+              <FormGrid cols={2}>
+                <FormField
+                  label="١. تاريخ تسليم الإعلان للمحضرين"
+                  type="date"
+                  value={announcementFormState.bailiffDeliveryDate}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
+                  }
+                />
+                <FormField
+                  label="٢. قلم المحضرين المختص"
+                  value={announcementFormState.bailiffOffice}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
+                  }
+                  placeholder="مثال: قلم محضرين المعادي"
+                />
+              </FormGrid>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="٣. اسم المحضر المختص"
+                  value={announcementFormState.bailiffName}
+                  onChange={(e) =>
+                    setAnnouncementFormState((p) => ({ ...p, bailiffName: e.target.value }))
+                  }
+                  placeholder="اسم المحضر المسؤول عن الإعلان"
+                />
+                <FormField label="٥. حالة الإعلان" required>
+                  <select
+                    value={announcementFormState.bailiffStatus}
+                    onChange={(e) =>
+                      setAnnouncementFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {BAILIFF_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+
+              <FormField
+                label="٤. عنوان الإعلان"
+                value={announcementFormState.serviceAddress}
+                onChange={(e) =>
+                  setAnnouncementFormState((p) => ({ ...p, serviceAddress: e.target.value }))
+                }
+                placeholder="أدخل عنوان المعلن إليه بالتفصيل"
+              />
+            </div>
+          </FormCard>
+        </form>
+      </BaseModal>
+
+      {/* ٣. نموذج مستقل ومخصص لقسم الإنذارات فقط */}
+      <BaseModal
+        isOpen={activeFormModal === 'warnings'}
+        onClose={handleCloseModal}
+        title={
+          editingRecord
+            ? `تعديل الإنذار (${editingRecord.referenceNumber})`
+            : 'إضافة إنذار جديد'
+        }
+        description={
+          editingRecord
+            ? 'تحديث بيانات الإنذار مع الحفاظ على معرّفه وارتباطاته ومستنداته'
+            : 'نموذج مستقل مخصص لتسجيل الإنذارات الرسمية ومتابعتها عبر قلم المحضرين'
+        }
+        icon={AlertTriangle}
+        size="2xl"
+        footerActions={
+          <div className="w-full flex items-center justify-end gap-2.5">
+            <SecondaryButton
+              type="button"
+              onClick={handleCloseModal}
+              disabled={isSaving || isUploadingFormFiles}
+            >
+              إلغاء
+            </SecondaryButton>
+            <PrimaryButton
+              type="submit"
+              form="warning-only-form"
+              icon={Save}
+              isLoading={isSaving}
+              disabled={isSaving || isUploadingFormFiles}
+            >
+              {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ الإنذار'}
+            </PrimaryButton>
+          </div>
+        }
+      >
+        <form id="warning-only-form" onSubmit={handleSubmitWarningForm} className="space-y-5">
+          {formError && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3.5 flex items-start gap-2.5 text-xs sm:text-sm font-bold"
+            >
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{formError}</span>
+            </div>
+          )}
+
+          {/* أولاً: البيانات الأساسية للإنذار */}
+          <FormCard
+            title="أولاً: البيانات الأساسية للإنذار"
+            subtitle="بيانات القيد والموضوع والمضمون الخاصة بقسم الإنذارات"
+            icon={AlertTriangle}
+          >
+            <div className="space-y-4">
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-700">نوع الإجراء المحدد للقسم:</span>
+                <span className="font-black text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg">
+                  إنذار — تبويب الإنذارات فقط
+                </span>
+              </div>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="١. رقم الإنذار"
+                  required
+                  value={warningFormState.referenceNumber}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, referenceNumber: e.target.value }))
+                  }
+                  placeholder="أدخل رقم الإنذار"
+                />
+                <FormField
+                  label="٢. تاريخ تحرير الإنذار"
+                  type="date"
+                  required
+                  value={warningFormState.issueDate}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, issueDate: e.target.value }))
+                  }
+                />
+              </FormGrid>
+
+              <FormField
+                label="٣. موضوع الإنذار"
+                required
+                value={warningFormState.subject}
+                onChange={(e) =>
+                  setWarningFormState((p) => ({ ...p, subject: e.target.value }))
+                }
+                placeholder="أدخل موضوع الإنذار"
+              />
+
+              <FormField label="٤. وصف الإنذار أو مضمونه">
+                <textarea
+                  rows={3}
+                  value={warningFormState.description}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, description: e.target.value }))
+                  }
+                  placeholder="اكتب وصفاً تفصيلياً لمضمون الإنذار..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
+
+              <FormField label="٥. ملاحظات إضافية">
+                <textarea
+                  rows={2}
+                  value={warningFormState.notes}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, notes: e.target.value }))
+                  }
+                  placeholder="أي ملاحظات إضافية تتعلق بالإنذار..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
+            </div>
+          </FormCard>
+
+          {/* ثانياً: ربط الإنذار */}
+          {renderEntityLinkerCard(
+            'ثانياً: ربط الإنذار',
+            'اربط الإنذار بقضية أو موكل أو شركة مسجلة فعلياً مع حفظ المعرّف',
+            warningFormState,
+            (nextType) =>
+              setWarningFormState((p) =>
+                p.linkedEntityType === nextType
+                  ? p
+                  : {
+                      ...p,
+                      linkedEntityType: nextType,
+                      linkedEntityId: '',
+                      linkedEntityName: '',
+                      linkedEntitySubLabel: ''
+                    }
+              ),
+            (item) =>
+              setWarningFormState((p) => ({
+                ...p,
+                linkedEntityId: item.id,
+                linkedEntityName: item.name,
+                linkedEntitySubLabel: item.subLabel
+              })),
+            () =>
+              setWarningFormState((p) => ({
+                ...p,
+                linkedEntityId: '',
+                linkedEntityName: '',
+                linkedEntitySubLabel: ''
+              }))
+          )}
+
+          {/* ثالثاً: بيانات الإنذار والمحضرين */}
+          <FormCard
+            title="ثالثاً: بيانات الإنذار والمحضرين"
+            subtitle="بيانات قلم المحضرين وعنوان المنذر إليه وحالة الإنذار"
+            icon={AlertTriangle}
+          >
+            <div className="space-y-4">
+              <FormGrid cols={2}>
+                <FormField
+                  label="١. تاريخ تسليم الإنذار للمحضرين"
+                  type="date"
+                  value={warningFormState.bailiffDeliveryDate}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffDeliveryDate: e.target.value }))
+                  }
+                />
+                <FormField
+                  label="٢. قلم المحضرين المختص"
+                  value={warningFormState.bailiffOffice}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffOffice: e.target.value }))
+                  }
+                  placeholder="مثال: قلم محضرين المعادي"
+                />
+              </FormGrid>
+
+              <FormGrid cols={2}>
+                <FormField
+                  label="٣. اسم المحضر المختص"
+                  value={warningFormState.bailiffName}
+                  onChange={(e) =>
+                    setWarningFormState((p) => ({ ...p, bailiffName: e.target.value }))
+                  }
+                  placeholder="اسم المحضر المسؤول عن تنفيذ الإنذار"
+                />
+                <FormField label="٥. حالة الإنذار" required>
+                  <select
+                    value={warningFormState.bailiffStatus}
+                    onChange={(e) =>
+                      setWarningFormState((p) => ({ ...p, bailiffStatus: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {BAILIFF_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </FormGrid>
+
+              <FormField
+                label="٤. عنوان الإنذار"
+                value={warningFormState.serviceAddress}
+                onChange={(e) =>
+                  setWarningFormState((p) => ({ ...p, serviceAddress: e.target.value }))
+                }
+                placeholder="أدخل عنوان المنذر إليه بالتفصيل"
+              />
+            </div>
+          </FormCard>
+
+          {/* رابعاً: مستندات الإنذار */}
+          {renderFormAttachmentsCard('إنذار', warningAttachments, warningFormFileInputRef)}
+        </form>
+      </BaseModal>
+
+      {/* Dedicated Documents Management Modal for Saved Requests / Warnings (Never for Announcements) */}
+      <BaseModal
+        isOpen={Boolean(docsModalRecord)}
+        onClose={handleCloseDocsModal}
+        title={docsModalRecord?.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار'}
+        description={
+          docsModalRecord
+            ? `${docsModalRecord.procedureType} رقم (${docsModalRecord.referenceNumber}) • ${docsModalRecord.subject} • ID: ${docsModalRecord.id}`
+            : ''
+        }
+        icon={Paperclip}
+        size="xl"
+        footerActions={
+          <div className="w-full flex items-center justify-end">
+            <SecondaryButton
+              type="button"
+              onClick={handleCloseDocsModal}
+              disabled={isUploadingDocsModal || isUpdatingDocsModal}
+            >
+              إغلاق
+            </SecondaryButton>
+          </div>
+        }
+      >
+        {docsModalRecord && docsModalRecord.procedureType !== 'إعلان' && (() => {
+          const modalAttachments = getScopedRecordAttachments(docsModalRecord);
+          const modalSectionTitle =
+            docsModalRecord.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار';
+
+          return (
+            <div className="space-y-4">
+              <input
+                ref={docsModalFileInputRef}
+                type="file"
+                multiple
+                accept={REQUEST_NOTICE_ALLOWED_EXTENSIONS.join(',')}
+                onChange={handleDocsModalUpload}
+                className="hidden"
+              />
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-slate-50 border border-dashed border-slate-300 rounded-xl">
+                <div className="space-y-0.5">
+                  <div className="text-xs sm:text-sm font-black text-slate-900">
+                    إضافة مستندات جديدة إلى {modalSectionTitle}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    يدعم ملفات PDF وWord والصور • يتم الحفظ الفوري في التخزين السحابي وقاعدة البيانات برقم السجل:{' '}
+                    <span className="font-mono text-slate-700">{docsModalRecord.id}</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                  onClick={() => docsModalFileInputRef.current?.click()}
+                  className="min-h-[42px] px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                >
+                  {isUploadingDocsModal ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>جاري الرفع والحفظ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" />
+                      <span>رفع مستندات جديدة</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {docsModalError && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3.5 flex items-start gap-2.5 text-xs font-bold"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{docsModalError}</span>
+                </div>
+              )}
+
+              {docsModalSuccess && (
+                <div
+                  role="status"
+                  className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3.5 flex items-start gap-2.5 text-xs font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{docsModalSuccess}</span>
+                </div>
+              )}
+
+              {modalAttachments.length === 0 ? (
+                <div className="py-8 px-4 text-center bg-white border border-slate-200 rounded-xl text-xs text-slate-500 font-semibold">
+                  لا توجد مستندات مرفقة حالياً في {modalSectionTitle}. استخدم زر «رفع مستندات جديدة» أعلاه لإرفاق ملف واحد أو عدة ملفات.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {modalAttachments.map((att) => {
+                    const badge = getAttachmentTypeBadge(att.type);
+                    const AttachmentTypeIcon =
+                      att.type === 'image' ? ImageIcon : att.type === 'pdf' ? FileText : FileIcon;
+                    return (
+                      <div
+                        key={att.id}
+                        className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="flex items-start sm:items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+                            <AttachmentTypeIcon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs sm:text-sm font-black text-slate-900 break-all">
+                                {att.name}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
+                              >
+                                {badge.label}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                              <span>{att.size}</span>
+                              <span>•</span>
+                              <span className="font-mono">{att.uploadDate}</span>
+                              {att.uploadedBy && (
+                                <>
+                                  <span>•</span>
+                                  <span>{att.uploadedBy}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAttachment(att)}
+                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>معاينة</span>
+                          </button>
+                          <a
+                            href={getAttachmentOpenHref(att)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>فتح</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void downloadFile(att)}
+                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>تنزيل</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                            onClick={() => void handleDocsModalDelete(att.id)}
+                            className="min-h-[34px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </BaseModal>
+
+      {/* Attachment Preview Modal (rendered last so it stacks cleanly above BaseModal) */}
+      {previewAttachment && (
+        <DocumentViewerModal
+          file={{
+            id: previewAttachment.id,
+            name: previewAttachment.name,
+            type: previewAttachment.type,
+            category:
+              previewAttachment.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار',
+            size: previewAttachment.size,
+            uploadDate: previewAttachment.uploadDate,
+            uploadedBy: previewAttachment.uploadedBy,
+            fileUrl: previewAttachment.fileUrl,
+            downloadURL: previewAttachment.downloadURL
+          }}
+          onClose={() => setPreviewAttachment(null)}
+        />
+      )}
     </div>
   );
 }

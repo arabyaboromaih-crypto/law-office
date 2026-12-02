@@ -108,6 +108,11 @@ service cloud.firestore {
         && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
         && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
         && (!('linkedEntityName' in data) || (data.linkedEntityName is string && data.linkedEntityName.size() <= 400))
+        && (!('attachments' in data) || (
+          data.attachments is list
+          && data.attachments.size() <= 50
+          && (data.procedureType != 'إعلان' || data.attachments.size() == 0)
+        ))
         && data.status is string && data.status.size() > 0 && data.status.size() <= 100;
     }
 

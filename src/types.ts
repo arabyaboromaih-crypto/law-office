@@ -1163,6 +1163,24 @@ export type BailiffProcedureStatus =
   | 'تم الإعلان'
   | 'لم يتم الإعلان';
 
+export interface RequestNoticeAttachment {
+  id: string;
+  recordId: string;
+  procedureType: 'طلب' | 'إنذار';
+  name: string;
+  type: 'pdf' | 'word' | 'image';
+  mimeType?: string;
+  size: string;
+  sizeBytes?: number;
+  fileUrl: string;
+  downloadURL: string;
+  storagePath?: string;
+  uploadDate: string;
+  uploadedAt: string;
+  uploadedById?: string;
+  uploadedBy?: string;
+}
+
 export interface RequestNoticeRecord {
   id: string;
   tabKey: RequestNoticeTabKey;
@@ -1192,6 +1210,9 @@ export interface RequestNoticeRecord {
   submittedAuthority?: string;
   submissionDate?: string;
   requestStatus?: RequestProcedureStatus | string;
+
+  // المستندات المرفقة (مقتصرة على الطلبات والإنذارات ومرتبطة بمعرّف السجل)
+  attachments?: RequestNoticeAttachment[];
 
   // الحالة الموحدة
   status: string;

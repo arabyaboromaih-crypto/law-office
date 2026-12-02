@@ -338,6 +338,7 @@
         "submissionDate": { "type": "string", "maxLength": 30 },
         "requestStatus": { "type": "string", "maxLength": 100 },
         "status": { "type": "string", "maxLength": 100 },
+        "attachments": { "type": "array", "description": "Attached PDF, Word, or image documents scoped to request or warning record ID" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" },
         "createdById": { "type": "string" },

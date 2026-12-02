@@ -483,5 +483,133 @@ export async function downloadFile(file: {
   setTimeout(() => URL.revokeObjectURL(textUrl), 1500);
 }
 
+export const REQUEST_NOTICE_ALLOWED_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.bmp'
+];
+
+export function detectRequestNoticeAttachmentType(
+  fileName: string,
+  mimeType?: string
+): 'pdf' | 'word' | 'image' | null {
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  const mime = (mimeType || '').toLowerCase();
+
+  if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+  if (
+    ext === 'doc' ||
+    ext === 'docx' ||
+    mime === 'application/msword' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'word';
+  }
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext) || mime.startsWith('image/')) {
+    return 'image';
+  }
+  return null;
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export async function uploadAndVerifyRequestNoticeFile(
+  file: File,
+  params: {
+    recordId: string;
+    procedureType: 'طلب' | 'إنذار';
+    uploadedById?: string;
+    uploadedBy?: string;
+  }
+) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالشبكة قبل رفع المستند.');
+  }
+
+  if (!params.recordId) {
+    throw new Error('معرّف السجل مطلوب لربط المستند قبل الرفع.');
+  }
+
+  const validation = validateFile(file, REQUEST_NOTICE_ALLOWED_EXTENSIONS);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'صيغة أو حجم الملف غير مدعوم.');
+  }
+
+  const detectedType = detectRequestNoticeAttachmentType(file.name, file.type);
+  if (!detectedType) {
+    throw new Error('يُسمح فقط برفع ملفات PDF وWord والصور.');
+  }
+
+  let fileToUpload = file;
+  if (detectedType === 'image' && file.type && !file.type.includes('svg')) {
+    try {
+      fileToUpload = await compressImage(file);
+    } catch {
+      fileToUpload = file;
+    }
+  }
+
+  // 1. Upload to Cloudflare R2 (presigned URL + /api/upload server fallback)
+  const downloadURL = await uploadToR2(fileToUpload);
+  if (!downloadURL || (!downloadURL.startsWith('http://') && !downloadURL.startsWith('https://'))) {
+    throw new Error('لم يتم استلام رابط تخزين سحابي صالح للملف.');
+  }
+
+  // 2. Verify that the uploaded file is actually accessible through the app storage proxy
+  const verifyUrl = getProxiedUrl(downloadURL);
+  const verifyResponse = await fetch(verifyUrl, { method: 'HEAD' });
+  if (!verifyResponse.ok) {
+    throw new Error('تعذر التحقق من حفظ الملف والوصول إلى رابطه في التخزين السحابي.');
+  }
+
+  const attachmentId = `rnatt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  // 3. Cache blob in IndexedDB for instant local preview/download
+  try {
+    await saveFileToIndexedDB(attachmentId, fileToUpload);
+  } catch {
+    // Non-blocking: cloud URL is already verified
+  }
+
+  const nowIso = new Date().toISOString();
+  let uploadDate = nowIso.slice(0, 10);
+  try {
+    uploadDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  } catch {
+    // Fallback to ISO date
+  }
+
+  return {
+    id: attachmentId,
+    recordId: params.recordId,
+    procedureType: params.procedureType,
+    name: file.name,
+    type: detectedType,
+    mimeType: file.type || '',
+    size: formatAttachmentSize(fileToUpload.size),
+    sizeBytes: fileToUpload.size,
+    fileUrl: downloadURL,
+    downloadURL,
+    storagePath: `requests_notices/${params.recordId}/${attachmentId}`,
+    uploadDate,
+    uploadedAt: nowIso,
+    uploadedById: params.uploadedById || '',
+    uploadedBy: params.uploadedBy || 'المكتب'
+  };
+}
+
+
 
 

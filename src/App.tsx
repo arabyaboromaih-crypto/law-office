@@ -63,7 +63,8 @@ import {
   updateFirestoreDoc, 
   deleteFirestoreDoc,
   getFirestoreDocs,
-  saveRequestNoticeDoc
+  saveRequestNoticeDoc,
+  saveRequestNoticeAttachmentsDoc
 } from './services/dbSync';
 import { reconnectFirestore } from './services/firebase';
 
@@ -3242,6 +3243,27 @@ export default function App() {
                       actingUser,
                       isEdit ? 'edit' : 'add',
                       `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) - ${saved.subject}`
+                    ).catch(() => {});
+                  }
+                  return saved;
+                }}
+                onUpdateAttachments={async (recordId, procedureType, attachments) => {
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const saved = await saveRequestNoticeAttachmentsDoc({
+                    recordId,
+                    procedureType,
+                    attachments,
+                    updatedById: actingUser?.id,
+                    updatedByName: actingUser?.fullName
+                  });
+                  setRequestsNotices((prev) =>
+                    prev.map((r) => (r.id === saved.id ? saved : r))
+                  );
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      'edit',
+                      `تحديث مستندات ${procedureType} رقم (${saved.referenceNumber}) - عدد المرفقات: ${(saved.attachments || []).length}`
                     ).catch(() => {});
                   }
                   return saved;
