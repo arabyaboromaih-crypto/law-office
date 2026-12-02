@@ -148,7 +148,7 @@ service cloud.firestore {
         && request.resource.data.recordId == resource.data.recordId
         && request.resource.data.procedureType == resource.data.procedureType
         && request.resource.data.tabKey == resource.data.tabKey;
-      allow delete: if false;
+      allow delete: if isValidRequestNoticeId(ticketId);
     }
   }
 }

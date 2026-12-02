@@ -33,7 +33,8 @@ import {
   Image as ImageIcon,
   Loader2,
   BookmarkCheck,
-  Clock
+  Clock,
+  CalendarPlus
 } from 'lucide-react';
 import {
   AgendaTicket,
@@ -77,6 +78,10 @@ interface RequestsNoticesPanelProps {
     recordId: string;
     status: AgendaTicketStatus;
   }) => Promise<AgendaTicket>;
+  onDeleteAgendaTicket?: (params: {
+    ticketId: string;
+    recordId: string;
+  }) => Promise<void>;
   onUpdateAttachments?: (
     recordId: string,
     procedureType: 'طلب' | 'إنذار',
@@ -128,6 +133,13 @@ const AGENDA_TICKET_STATUSES: AgendaTicketStatus[] = [
   'تم الإلغاء'
 ];
 
+interface ExtraFollowUpDraft {
+  key: string;
+  followUpDate: string;
+  title: string;
+  followUpDetails: string;
+}
+
 interface AgendaTicketDraft {
   enabled: boolean;
   editingTicketId: string | null;
@@ -135,6 +147,7 @@ interface AgendaTicketDraft {
   followUpDate: string;
   followUpDetails: string;
   status: AgendaTicketStatus;
+  extraFollowUps: ExtraFollowUpDraft[];
 }
 
 function createInitialTicketDraft(): AgendaTicketDraft {
@@ -144,7 +157,8 @@ function createInitialTicketDraft(): AgendaTicketDraft {
     title: '',
     followUpDate: getTodayCairoDate(),
     followUpDetails: '',
-    status: 'قيد المتابعة'
+    status: 'قيد المتابعة',
+    extraFollowUps: []
   };
 }
 
@@ -459,6 +473,7 @@ export default function RequestsNoticesPanel({
   onSaveRecord,
   onSaveAgendaTicket,
   onUpdateAgendaTicketStatus,
+  onDeleteAgendaTicket,
   onUpdateAttachments
 }: RequestsNoticesPanelProps) {
   const [activeTab, setActiveTab] = useState<RequestsSectionTab>('requests');
@@ -521,13 +536,36 @@ export default function RequestsNoticesPanel({
   // Confirmed database save success banner (shown ONLY after confirmed Firestore save)
   const [confirmedSuccessMessage, setConfirmedSuccessMessage] = useState<string | null>(null);
 
+  // Record Details Modal State
+  const [detailsRecordId, setDetailsRecordId] = useState<string | null>(null);
+
+  // Dedicated Add / Edit Follow-up Ticket Modal State (opened via «إضافة تذكرة للأجندة» or «تعديل التذكرة»)
+  const [ticketModalRecordId, setTicketModalRecordId] = useState<string | null>(null);
+  const [editingStandaloneTicket, setEditingStandaloneTicket] = useState<AgendaTicket | null>(null);
+  const [ticketModalTitle, setTicketModalTitle] = useState('');
+  const [ticketModalDate, setTicketModalDate] = useState(() => getTodayCairoDate());
+  const [ticketModalDetails, setTicketModalDetails] = useState('');
+  const [ticketModalStatus, setTicketModalStatus] = useState<AgendaTicketStatus>('قيد المتابعة');
+  const [ticketModalExtraDates, setTicketModalExtraDates] = useState<ExtraFollowUpDraft[]>([]);
+  const [ticketModalError, setTicketModalError] = useState<string | null>(null);
+  const [isSavingTicketModal, setIsSavingTicketModal] = useState(false);
+
+  // Isolated Ticket Deletion Confirmation Modal State
+  const [ticketPendingDelete, setTicketPendingDelete] = useState<AgendaTicket | null>(null);
+  const [isDeletingTicket, setIsDeletingTicket] = useState(false);
+  const [ticketDeleteError, setTicketDeleteError] = useState<string | null>(null);
+
+  // Feedback message inside Details Modal
+  const [detailsFeedbackMessage, setDetailsFeedbackMessage] = useState<string | null>(null);
+  const [detailsErrorMessage, setDetailsErrorMessage] = useState<string | null>(null);
+
   const ticketsByRecordId = useMemo(() => {
     const map = new Map<string, AgendaTicket[]>();
-    const sorted = [...(agendaTickets || [])].sort((a, b) =>
-      (b.updatedAt || b.createdAt || b.followUpDate || '').localeCompare(
-        a.updatedAt || a.createdAt || a.followUpDate || ''
-      )
-    );
+    const sorted = [...(agendaTickets || [])].sort((a, b) => {
+      const dateCmp = (a.followUpDate || '').localeCompare(b.followUpDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+    });
     for (const ticket of sorted) {
       if (!ticket.recordId) continue;
       const list = map.get(ticket.recordId) || [];
@@ -537,6 +575,16 @@ export default function RequestsNoticesPanel({
     return map;
   }, [agendaTickets]);
 
+  const detailsRecord = useMemo(() => {
+    if (!detailsRecordId) return null;
+    return records.find((r) => r.id === detailsRecordId) || null;
+  }, [records, detailsRecordId]);
+
+  const ticketModalRecord = useMemo(() => {
+    if (!ticketModalRecordId) return null;
+    return records.find((r) => r.id === ticketModalRecordId) || null;
+  }, [records, ticketModalRecordId]);
+
   const docsModalRecord = useMemo(() => {
     if (!docsModalRecordId) return null;
     const found = records.find((r) => r.id === docsModalRecordId);
@@ -545,7 +593,7 @@ export default function RequestsNoticesPanel({
   }, [records, docsModalRecordId]);
 
   const handleCloseModal = () => {
-    if (isSaving || isUploadingFormFiles) return;
+    if (isSaving || isUploadingFormFiles || ticketModalRecordId || ticketPendingDelete) return;
     setActiveFormModal(null);
     setEditingRecord(null);
     setFormRecordId('');
@@ -564,8 +612,32 @@ export default function RequestsNoticesPanel({
     setDocsModalSuccess(null);
   };
 
-  useBackHandler(Boolean(activeFormModal), handleCloseModal);
-  useBackHandler(Boolean(docsModalRecord), handleCloseDocsModal);
+  const handleCloseDetailsModal = () => {
+    if (ticketModalRecordId || ticketPendingDelete || previewAttachment || docsModalRecordId) return;
+    setDetailsRecordId(null);
+    setDetailsFeedbackMessage(null);
+    setDetailsErrorMessage(null);
+  };
+
+  const handleCloseTicketModal = () => {
+    if (isSavingTicketModal) return;
+    setTicketModalRecordId(null);
+    setEditingStandaloneTicket(null);
+    setTicketModalError(null);
+    setTicketModalExtraDates([]);
+  };
+
+  const handleCloseDeleteTicketModal = () => {
+    if (isDeletingTicket) return;
+    setTicketPendingDelete(null);
+    setTicketDeleteError(null);
+  };
+
+  useBackHandler(Boolean(activeFormModal) && !ticketModalRecordId && !ticketPendingDelete && !previewAttachment, handleCloseModal);
+  useBackHandler(Boolean(docsModalRecord) && !previewAttachment, handleCloseDocsModal);
+  useBackHandler(Boolean(detailsRecord) && !ticketModalRecordId && !ticketPendingDelete && !previewAttachment && !docsModalRecord, handleCloseDetailsModal);
+  useBackHandler(Boolean(ticketModalRecord), handleCloseTicketModal);
+  useBackHandler(Boolean(ticketPendingDelete), handleCloseDeleteTicketModal);
 
   // Partition saved records per tab cleanly
   const recordsByTab = useMemo(() => {
@@ -821,6 +893,271 @@ export default function RequestsNoticesPanel({
     setDocsModalSuccess(null);
   };
 
+  const handleOpenDetailsModal = (record: RequestNoticeRecord) => {
+    setDetailsFeedbackMessage(null);
+    setDetailsErrorMessage(null);
+    setDetailsRecordId(record.id);
+  };
+
+  const buildDefaultTicketSubject = (record: RequestNoticeRecord) => {
+    return `متابعة ${record.procedureType}${record.referenceNumber ? ` رقم ${record.referenceNumber}` : ''}${
+      record.subject ? ` - ${record.subject}` : ''
+    }`;
+  };
+
+  const handleOpenAddTicketModalForRecord = (record: RequestNoticeRecord, initialExtraRow = false) => {
+    setEditingStandaloneTicket(null);
+    setTicketModalTitle(buildDefaultTicketSubject(record));
+    setTicketModalDate(getTodayCairoDate());
+    setTicketModalDetails('');
+    setTicketModalStatus('قيد المتابعة');
+    setTicketModalExtraDates(
+      initialExtraRow
+        ? [
+            {
+              key: `extra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              followUpDate: '',
+              title: '',
+              followUpDetails: ''
+            }
+          ]
+        : []
+    );
+    setTicketModalError(null);
+    setTicketModalRecordId(record.id);
+  };
+
+  const handleOpenEditTicketModal = (ticket: AgendaTicket, record: RequestNoticeRecord) => {
+    setEditingStandaloneTicket(ticket);
+    setTicketModalTitle(ticket.title);
+    setTicketModalDate(ticket.followUpDate);
+    setTicketModalDetails(ticket.followUpDetails || '');
+    setTicketModalStatus(ticket.status || 'قيد المتابعة');
+    setTicketModalExtraDates([]);
+    setTicketModalError(null);
+    setTicketModalRecordId(record.id);
+  };
+
+  const handleAddExtraDateToTicketModal = () => {
+    setTicketModalError(null);
+    setTicketModalExtraDates((prev) => [
+      ...prev,
+      {
+        key: `extra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        followUpDate: '',
+        title: '',
+        followUpDetails: ''
+      }
+    ]);
+  };
+
+  const handleSaveTicketModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveAgendaTicket || !ticketModalRecord || isSavingTicketModal) return;
+
+    const mainTitle = ticketModalTitle.trim();
+    const mainDate = ticketModalDate.trim();
+    const mainDetails = ticketModalDetails.trim();
+
+    if (!mainTitle) {
+      setTicketModalError('يرجى إدخال موضوع التذكرة.');
+      return;
+    }
+    if (!mainDate) {
+      setTicketModalError('يرجى تحديد تاريخ المتابعة.');
+      return;
+    }
+
+    const existingForRecord = ticketsByRecordId.get(ticketModalRecord.id) || [];
+
+    // Edit existing ticket mode
+    if (editingStandaloneTicket) {
+      const normTitle = normalizeRequestNoticeComparable(mainTitle);
+      const normDate = normalizeRequestNoticeComparable(mainDate);
+      const dup = existingForRecord.find(
+        (t) =>
+          t.id !== editingStandaloneTicket.id &&
+          normalizeRequestNoticeComparable(t.title) === normTitle &&
+          normalizeRequestNoticeComparable(t.followUpDate) === normDate
+      );
+      if (dup) {
+        setTicketModalError(
+          `توجد تذكرة متابعة أخرى مسجلة مسبقاً بنفس الموضوع وتاريخ المتابعة (${mainDate}).`
+        );
+        return;
+      }
+
+      setIsSavingTicketModal(true);
+      setTicketModalError(null);
+      try {
+        const nowIso = new Date().toISOString();
+        const updatedPayload: AgendaTicket = {
+          ...editingStandaloneTicket,
+          recordId: ticketModalRecord.id,
+          tabKey: ticketModalRecord.tabKey,
+          procedureType: ticketModalRecord.procedureType,
+          referenceNumber: ticketModalRecord.referenceNumber,
+          linkedEntityType: ticketModalRecord.linkedEntityType,
+          linkedEntityId: ticketModalRecord.linkedEntityId,
+          linkedEntityName: ticketModalRecord.linkedEntityName,
+          linkedEntitySubLabel: ticketModalRecord.linkedEntitySubLabel || '',
+          title: mainTitle,
+          followUpDate: mainDate,
+          followUpDetails: mainDetails,
+          status: ticketModalStatus,
+          executedAt:
+            ticketModalStatus === 'تم التنفيذ'
+              ? editingStandaloneTicket.executedAt || nowIso
+              : editingStandaloneTicket.executedAt || '',
+          cancelledAt:
+            ticketModalStatus === 'تم الإلغاء'
+              ? editingStandaloneTicket.cancelledAt || nowIso
+              : editingStandaloneTicket.cancelledAt || '',
+          updatedAt: nowIso,
+          updatedById: currentUser?.id || '',
+          updatedByName: currentUser?.fullName || ''
+        };
+
+        const saved = await onSaveAgendaTicket(updatedPayload, true);
+        setTicketModalRecordId(null);
+        setEditingStandaloneTicket(null);
+        setTicketModalExtraDates([]);
+        const msg = `تم تعديل تذكرة المتابعة «${saved.title}» بتاريخ (${saved.followUpDate}) وتأكيد الحفظ في قاعدة البيانات.`;
+        setDetailsFeedbackMessage(msg);
+        setTicketInlineMessage(msg);
+        setConfirmedSuccessMessage(msg);
+      } catch (err: any) {
+        setTicketModalError(err?.message || 'تعذر حفظ تعديلات تذكرة المتابعة في قاعدة البيانات.');
+      } finally {
+        setIsSavingTicketModal(false);
+      }
+      return;
+    }
+
+    // Add new ticket(s) mode (supports 1 primary ticket + optional extra follow-up dates)
+    const pendingEntries: Array<{ title: string; followUpDate: string; followUpDetails: string }> = [
+      { title: mainTitle, followUpDate: mainDate, followUpDetails: mainDetails }
+    ];
+
+    for (let i = 0; i < ticketModalExtraDates.length; i++) {
+      const extra = ticketModalExtraDates[i];
+      const extraDate = extra.followUpDate.trim();
+      const extraTitle = extra.title.trim() || mainTitle;
+      const extraDetails = extra.followUpDetails.trim() || mainDetails;
+      if (!extraDate) {
+        setTicketModalError(`يرجى تحديد التاريخ في خانة «تاريخ متابعة آخر #${i + 1}» أو إزالتها قبل الحفظ.`);
+        return;
+      }
+      pendingEntries.push({
+        title: extraTitle,
+        followUpDate: extraDate,
+        followUpDetails: extraDetails
+      });
+    }
+
+    // Check duplicates against existing tickets and among batch entries
+    const seenKeys = new Set<string>();
+    for (const entry of pendingEntries) {
+      const compKey = `${normalizeRequestNoticeComparable(entry.title)}__${normalizeRequestNoticeComparable(
+        entry.followUpDate
+      )}`;
+      if (seenKeys.has(compKey)) {
+        setTicketModalError(
+          `توجد تواريخ متابعة مكررة بنفس الموضوع (${entry.title}) والتاريخ (${entry.followUpDate}). يرجى تحديد تاريخ مختلف لكل تذكرة.`
+        );
+        return;
+      }
+      seenKeys.add(compKey);
+
+      const dupExisting = existingForRecord.find(
+        (t) =>
+          normalizeRequestNoticeComparable(t.title) === normalizeRequestNoticeComparable(entry.title) &&
+          normalizeRequestNoticeComparable(t.followUpDate) ===
+            normalizeRequestNoticeComparable(entry.followUpDate)
+      );
+      if (dupExisting) {
+        setTicketModalError(
+          `توجد تذكرة متابعة مسجلة مسبقاً لهذا السجل بنفس الموضوع وتاريخ المتابعة (${entry.followUpDate}).`
+        );
+        return;
+      }
+    }
+
+    setIsSavingTicketModal(true);
+    setTicketModalError(null);
+    try {
+      const savedTickets: AgendaTicket[] = [];
+      for (let i = 0; i < pendingEntries.length; i++) {
+        const entry = pendingEntries[i];
+        const nowIso = new Date().toISOString();
+        const uniqueId = `ag_tkt_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}`;
+        const ticketPayload: AgendaTicket = {
+          id: uniqueId,
+          recordId: ticketModalRecord.id,
+          tabKey: ticketModalRecord.tabKey,
+          procedureType: ticketModalRecord.procedureType,
+          referenceNumber: ticketModalRecord.referenceNumber,
+          title: entry.title,
+          linkedEntityType: ticketModalRecord.linkedEntityType,
+          linkedEntityId: ticketModalRecord.linkedEntityId,
+          linkedEntityName: ticketModalRecord.linkedEntityName,
+          linkedEntitySubLabel: ticketModalRecord.linkedEntitySubLabel || '',
+          followUpDate: entry.followUpDate,
+          followUpDetails: entry.followUpDetails,
+          status: 'قيد المتابعة',
+          executedAt: '',
+          cancelledAt: '',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdById: currentUser?.id || '',
+          createdByName: currentUser?.fullName || '',
+          updatedById: currentUser?.id || '',
+          updatedByName: currentUser?.fullName || ''
+        };
+        const saved = await onSaveAgendaTicket(ticketPayload, false);
+        savedTickets.push(saved);
+      }
+
+      setTicketModalRecordId(null);
+      setEditingStandaloneTicket(null);
+      setTicketModalExtraDates([]);
+      const msg =
+        savedTickets.length === 1
+          ? `تم حفظ تذكرة المتابعة «${savedTickets[0].title}» بتاريخ (${savedTickets[0].followUpDate}) وتأكيد ظهورها في الأجندة.`
+          : `تم حفظ (${savedTickets.length}) تذاكر متابعة مستقلة للـ${ticketModalRecord.procedureType} رقم (${ticketModalRecord.referenceNumber}) وتأكيد حفظها في قاعدة البيانات.`;
+      setDetailsFeedbackMessage(msg);
+      setTicketInlineMessage(msg);
+      setConfirmedSuccessMessage(msg);
+    } catch (err: any) {
+      setTicketModalError(err?.message || 'تعذر حفظ تذكرة المتابعة في قاعدة البيانات.');
+    } finally {
+      setIsSavingTicketModal(false);
+    }
+  };
+
+  const handleConfirmDeleteTicket = async () => {
+    if (!ticketPendingDelete || !onDeleteAgendaTicket || isDeletingTicket) return;
+    setTicketDeleteError(null);
+    setIsDeletingTicket(true);
+    try {
+      await onDeleteAgendaTicket({
+        ticketId: ticketPendingDelete.id,
+        recordId: ticketPendingDelete.recordId
+      });
+      const deletedTitle = ticketPendingDelete.title;
+      const deletedDate = ticketPendingDelete.followUpDate;
+      setTicketPendingDelete(null);
+      const msg = `تم حذف تذكرة المتابعة «${deletedTitle}» (${deletedDate}) فقط، مع الإبقاء على السجل الأصلي وباقي التذاكر دون تأثر.`;
+      setDetailsFeedbackMessage(msg);
+      setTicketInlineMessage(msg);
+      setConfirmedSuccessMessage(msg);
+    } catch (err: any) {
+      setTicketDeleteError(err?.message || 'تعذر حذف تذكرة المتابعة من قاعدة البيانات.');
+    } finally {
+      setIsDeletingTicket(false);
+    }
+  };
+
   const handleFormFileSelection = async (
     kind: 'طلب' | 'إنذار',
     e: React.ChangeEvent<HTMLInputElement>
@@ -1000,22 +1337,47 @@ export default function RequestsNoticesPanel({
     const trimmedTitle = ticketDraft.title.trim();
     const trimmedDate = ticketDraft.followUpDate.trim();
     if (!trimmedTitle) {
-      return 'عند تفعيل «تذكرة الأجندة»، يرجى إدخال عنوان التذكرة.';
+      return 'عند تفعيل «تذكرة الأجندة»، يرجى إدخال موضوع التذكرة.';
     }
     if (!trimmedDate) {
       return 'عند تفعيل «تذكرة الأجندة»، يرجى تحديد تاريخ المتابعة.';
     }
+
+    const entries = [
+      { title: trimmedTitle, followUpDate: trimmedDate },
+      ...ticketDraft.extraFollowUps.map((ex, idx) => ({
+        idx,
+        title: ex.title.trim() || trimmedTitle,
+        followUpDate: ex.followUpDate.trim()
+      }))
+    ];
+
+    for (let i = 0; i < ticketDraft.extraFollowUps.length; i++) {
+      if (!ticketDraft.extraFollowUps[i].followUpDate.trim()) {
+        return `يرجى تحديد التاريخ في خانة «تاريخ متابعة آخر #${i + 1}» أو إزالتها قبل الحفظ.`;
+      }
+    }
+
     const existingForRecord = ticketsByRecordId.get(targetRecordId) || [];
-    const normTitle = normalizeRequestNoticeComparable(trimmedTitle);
-    const normDate = normalizeRequestNoticeComparable(trimmedDate);
-    const dup = existingForRecord.find(
-      (t) =>
-        t.id !== ticketDraft.editingTicketId &&
-        normalizeRequestNoticeComparable(t.title) === normTitle &&
-        normalizeRequestNoticeComparable(t.followUpDate) === normDate
-    );
-    if (dup) {
-      return `توجد تذكرة متابعة مسجلة مسبقاً لهذا السجل بنفس العنوان وتاريخ المتابعة (${trimmedDate}). لا يمكن تكرار التذكرة.`;
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      const normTitle = normalizeRequestNoticeComparable(entry.title);
+      const normDate = normalizeRequestNoticeComparable(entry.followUpDate);
+      const key = `${normTitle}__${normDate}`;
+      if (seen.has(key)) {
+        return `لا يمكن تكرار نفس موضوع التذكرة وتاريخ المتابعة (${entry.followUpDate}).`;
+      }
+      seen.add(key);
+
+      const dup = existingForRecord.find(
+        (t) =>
+          t.id !== ticketDraft.editingTicketId &&
+          normalizeRequestNoticeComparable(t.title) === normTitle &&
+          normalizeRequestNoticeComparable(t.followUpDate) === normDate
+      );
+      if (dup) {
+        return `توجد تذكرة متابعة مسجلة مسبقاً لهذا السجل بنفس العنوان وتاريخ المتابعة (${entry.followUpDate}). لا يمكن تكرار التذكرة.`;
+      }
     }
     return null;
   };
@@ -1026,7 +1388,9 @@ export default function RequestsNoticesPanel({
   ) => {
     if (!onUpdateAgendaTicketStatus || updatingTicketId || ticket.status === nextStatus) return;
     setFormError(null);
+    setDetailsErrorMessage(null);
     setTicketInlineMessage(null);
+    setDetailsFeedbackMessage(null);
     setUpdatingTicketId(ticket.id);
     try {
       const updated = await onUpdateAgendaTicketStatus({
@@ -1034,11 +1398,13 @@ export default function RequestsNoticesPanel({
         recordId: ticket.recordId,
         status: nextStatus
       });
-      setTicketInlineMessage(
-        `تم تحديث حالة تذكرة «${updated.title}» إلى «${updated.status}» والاحتفاظ بها في السجل التاريخي.`
-      );
+      const msg = `تم تحديث حالة تذكرة «${updated.title}» إلى «${updated.status}» والاحتفاظ بها في السجل التاريخي.`;
+      setTicketInlineMessage(msg);
+      setDetailsFeedbackMessage(msg);
     } catch (err: any) {
-      setFormError(err?.message || 'تعذر تحديث حالة تذكرة الأجندة.');
+      const errMsg = err?.message || 'تعذر تحديث حالة تذكرة الأجندة.';
+      setFormError(errMsg);
+      setDetailsErrorMessage(errMsg);
     } finally {
       setUpdatingTicketId(null);
     }
@@ -1052,22 +1418,23 @@ export default function RequestsNoticesPanel({
     try {
       const saved = await onSaveRecord(recordToSave, wasEdit);
 
-      let savedTicketTitle: string | null = null;
+      const savedTicketTitles: string[] = [];
       if (ticketDraft.enabled && onSaveAgendaTicket) {
         try {
-          const nowIso = new Date().toISOString();
           const isEditingExistingTicket = Boolean(ticketDraft.editingTicketId);
           const existingTicket = isEditingExistingTicket
             ? (ticketsByRecordId.get(saved.id) || []).find(
                 (t) => t.id === ticketDraft.editingTicketId
               )
             : undefined;
-          const ticketId =
+
+          const nowIso = new Date().toISOString();
+          const mainTicketId =
             existingTicket?.id ||
             `ag_tkt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-          const ticketPayload: AgendaTicket = {
-            id: ticketId,
+          const mainPayload: AgendaTicket = {
+            id: mainTicketId,
             recordId: saved.id,
             tabKey: saved.tabKey,
             procedureType: saved.procedureType,
@@ -1096,14 +1463,47 @@ export default function RequestsNoticesPanel({
             updatedByName: currentUser?.fullName || ''
           };
 
-          const savedTicket = await onSaveAgendaTicket(ticketPayload, isEditingExistingTicket);
-          savedTicketTitle = savedTicket.title;
+          const savedMain = await onSaveAgendaTicket(mainPayload, isEditingExistingTicket);
+          savedTicketTitles.push(savedMain.title);
+
+          // Save any extra follow-up dates added as independent tickets (never replacing main or prior tickets)
+          if (!isEditingExistingTicket && ticketDraft.extraFollowUps.length > 0) {
+            for (let i = 0; i < ticketDraft.extraFollowUps.length; i++) {
+              const ex = ticketDraft.extraFollowUps[i];
+              const exNowIso = new Date().toISOString();
+              const exPayload: AgendaTicket = {
+                id: `ag_tkt_${Date.now()}_ex${i}_${Math.random().toString(36).slice(2, 7)}`,
+                recordId: saved.id,
+                tabKey: saved.tabKey,
+                procedureType: saved.procedureType,
+                referenceNumber: saved.referenceNumber,
+                title: ex.title.trim() || ticketDraft.title.trim(),
+                linkedEntityType: saved.linkedEntityType,
+                linkedEntityId: saved.linkedEntityId,
+                linkedEntityName: saved.linkedEntityName,
+                linkedEntitySubLabel: saved.linkedEntitySubLabel || '',
+                followUpDate: ex.followUpDate.trim(),
+                followUpDetails: ex.followUpDetails.trim() || ticketDraft.followUpDetails.trim(),
+                status: 'قيد المتابعة',
+                executedAt: '',
+                cancelledAt: '',
+                createdAt: exNowIso,
+                updatedAt: exNowIso,
+                createdById: currentUser?.id || '',
+                createdByName: currentUser?.fullName || '',
+                updatedById: currentUser?.id || '',
+                updatedByName: currentUser?.fullName || ''
+              };
+              const savedEx = await onSaveAgendaTicket(exPayload, false);
+              savedTicketTitles.push(savedEx.title);
+            }
+          }
         } catch (ticketErr: any) {
           // Keep newly saved parent record as editingRecord so retrying ticket does not re-create parent
           setEditingRecord(saved);
           setFormRecordId(saved.id);
           setFormError(
-            `تم حفظ ${saved.procedureType} رقم (${saved.referenceNumber})، لكن تعذر حفظ تذكرة الأجندة: ${
+            `تم حفظ ${saved.procedureType} رقم (${saved.referenceNumber})، لكن تعذر حفظ تذكرة المتابعة: ${
               ticketErr?.message || 'حدث خطأ غير متوقع.'
             }`
           );
@@ -1121,10 +1521,14 @@ export default function RequestsNoticesPanel({
       setEntitySearchQuery('');
       setActiveTab(getRecordTabKey(saved));
       setConfirmedSuccessMessage(
-        savedTicketTitle
+        savedTicketTitles.length > 0
           ? `${
               wasEdit ? 'تم حفظ تعديلات' : 'تم تسجيل'
-            } ${saved.procedureType} رقم (${saved.referenceNumber}) وإنشاء تذكرة الأجندة «${savedTicketTitle}» وتأكيد الحفظ في قاعدة البيانات بنجاح.`
+            } ${saved.procedureType} رقم (${saved.referenceNumber}) وحفظ ${
+              savedTicketTitles.length === 1
+                ? `تذكرة المتابعة «${savedTicketTitles[0]}»`
+                : `(${savedTicketTitles.length}) تذاكر متابعة بالأجندة`
+            } وتأكيد الحفظ في قاعدة البيانات بنجاح.`
           : wasEdit
           ? `تم حفظ تعديلات ${saved.procedureType} رقم (${saved.referenceNumber}) وتأكيد تحديثها في قاعدة البيانات بنجاح.`
           : `تم حفظ ${saved.procedureType} رقم (${saved.referenceNumber}) وتأكيد تسجيله في قاعدة البيانات بنجاح.`
@@ -1724,7 +2128,7 @@ export default function RequestsNoticesPanel({
     );
   };
 
-  // Agenda Follow-up Ticket card renderer for Request, Announcement, and Warning modals
+  // Agenda Follow-up Ticket card renderer inside Add/Edit Record Modal
   const renderAgendaTicketCard = (
     procedureType: RequestNoticeProcedureType,
     referenceNumber: string,
@@ -1761,7 +2165,7 @@ export default function RequestsNoticesPanel({
     return (
       <FormCard
         title={sectionTitle}
-        subtitle="جدولة تذكرة متابعة مستقلة في أجندة المكتب (دون إنشاء جلسة محكمة أو جلسة خبير)"
+        subtitle="جدولة تذاكر متابعة مستقلة في أجندة المكتب (دون إنشاء جلسة محكمة أو جلسة خبير)"
         icon={BookmarkCheck}
       >
         <div className="space-y-4">
@@ -1775,23 +2179,59 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
+          {/* Dedicated «إضافة تذكرة للأجندة» toolbar when editing an already-saved record */}
+          {editingRecord && onSaveAgendaTicket && (
+            <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-black text-teal-950">
+                  إدارة تذاكر المتابعة لهذا {procedureType}
+                </div>
+                <div className="text-[11px] text-teal-800/85">
+                  أضف تذكرة متابعة جديدة أو تاريخ متابعة إضافي مع الاحتفاظ بجميع التذاكر السابقة
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => handleOpenAddTicketModalForRecord(editingRecord, false)}
+                  className="min-h-[38px] px-3.5 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  <span>إضافة تذكرة للأجندة</span>
+                </button>
+                {existingTickets.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleOpenAddTicketModalForRecord(editingRecord, false)}
+                    className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-teal-50 border border-teal-300 text-teal-900 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة تاريخ متابعة آخر</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Historical & active linked tickets when editing */}
           {editingRecord && existingTickets.length > 0 && (
             <div className="space-y-2">
               <div className="text-xs font-black text-slate-800 flex items-center justify-between gap-2">
-                <span>تذاكر الأجندة المسجلة لهذا السجل ({existingTickets.length})</span>
+                <span>تذاكر المتابعة المسجلة ({existingTickets.length})</span>
                 <span className="text-[11px] font-semibold text-teal-700">
-                  تُحفظ التذاكر المنفذة والملغاة كسجل تاريخي
+                  تظهر كل تذكرة في يومها المحدد بالأجندة
                 </span>
               </div>
 
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
                 {existingTickets.map((t) => {
                   const isBusy = updatingTicketId === t.id;
                   return (
                     <div
                       key={t.id}
-                      className="bg-teal-50/50 border border-teal-200/80 rounded-xl p-3 space-y-2"
+                      className="bg-white border border-teal-200 rounded-xl p-3 space-y-2"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="min-w-0 space-y-0.5">
@@ -1806,13 +2246,13 @@ export default function RequestsNoticesPanel({
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-600 flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-teal-800">
-                              موعد المتابعة: {t.followUpDate}
+                            <span className="font-mono tabular-nums font-bold text-teal-800">
+                              تاريخ المتابعة: {t.followUpDate}
                             </span>
                             {t.executedAt && t.status === 'تم التنفيذ' && (
                               <>
                                 <span>•</span>
-                                <span className="text-emerald-700 font-semibold">
+                                <span className="text-emerald-700 font-semibold font-mono tabular-nums">
                                   تم التنفيذ: {t.executedAt.slice(0, 10)}
                                 </span>
                               </>
@@ -1820,7 +2260,7 @@ export default function RequestsNoticesPanel({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 flex-wrap shrink-0">
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                           {AGENDA_TICKET_STATUSES.map((st) => (
                             <button
                               key={st}
@@ -1830,35 +2270,42 @@ export default function RequestsNoticesPanel({
                               className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-55 ${
                                 t.status === st
                                   ? getTicketStatusBadgeClasses(st)
-                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
                               }`}
                             >
                               {st}
                             </button>
                           ))}
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => {
-                              setFormError(null);
-                              setTicketDraft({
-                                enabled: true,
-                                editingTicketId: t.id,
-                                title: t.title,
-                                followUpDate: t.followUpDate,
-                                followUpDetails: t.followUpDetails || '',
-                                status: t.status
-                              });
-                            }}
-                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-slate-700 text-[10px] font-bold cursor-pointer"
-                          >
-                            تعديل
-                          </button>
+                          {onSaveAgendaTicket && (
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleOpenEditTicketModal(t, editingRecord)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-amber-50 text-slate-800 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>تعديل التذكرة</span>
+                            </button>
+                          )}
+                          {onDeleteAgendaTicket && (
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => {
+                                setTicketDeleteError(null);
+                                setTicketPendingDelete(t);
+                              }}
+                              className="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>حذف التذكرة</span>
+                            </button>
+                          )}
                         </div>
                       </div>
 
                       {t.followUpDetails && (
-                        <div className="text-[11px] text-slate-600 bg-white/80 border border-teal-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
                           {t.followUpDetails}
                         </div>
                       )}
@@ -1869,111 +2316,206 @@ export default function RequestsNoticesPanel({
             </div>
           )}
 
-          {/* Toggle to create (or edit) an agenda ticket */}
-          <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={ticketDraft.enabled}
-                onChange={(e) => handleToggleDraft(e.target.checked)}
-                className="w-4 h-4 accent-teal-600 rounded cursor-pointer"
-              />
-              <div>
-                <div className="text-xs sm:text-sm font-black text-teal-950">
-                  {ticketDraft.editingTicketId
-                    ? 'تعديل تذكرة الأجندة المحددة'
-                    : 'إنشاء تذكرة متابعة في أجندة المكتب'}
-                </div>
-                <div className="text-[11px] text-teal-800/80">
-                  تظهر في تصنيف «متابعة الطلبات والإعلانات والإنذارات» وترتبط بهذا السجل مباشرة
-                </div>
-              </div>
-            </label>
-
-            {ticketDraft.enabled && ticketDraft.editingTicketId && (
-              <button
-                type="button"
-                onClick={() => setTicketDraft(createInitialTicketDraft())}
-                className="px-2.5 py-1 bg-white border border-teal-300 text-teal-800 rounded-lg text-[11px] font-bold hover:bg-teal-100 cursor-pointer shrink-0"
-              >
-                إلغاء التعديل
-              </button>
-            )}
-          </div>
-
-          {ticketDraft.enabled && (
-            <div className="bg-white border border-teal-200 rounded-xl p-4 space-y-4">
-              {/* Auto-bound read-only linkage summary */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                <div>
-                  <span className="text-[11px] text-slate-500 block">نوع الإجراء المرتبط</span>
-                  <strong className="font-black text-teal-800">{procedureType}</strong>
-                </div>
-                <div>
-                  <span className="text-[11px] text-slate-500 block">رقم الإجراء</span>
-                  <strong className="font-mono font-bold text-slate-900">
-                    {referenceNumber.trim() || 'يُربط برقم الإجراء أعلاه'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-[11px] text-slate-500 block">الجهة / العنصر المرتبط</span>
-                  <strong className="font-bold text-slate-800 block truncate">{linkedSummary}</strong>
-                </div>
+          {/* Inline draft toggle for new records (or quick inline add when creating) */}
+          {!editingRecord && (
+            <>
+              <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={ticketDraft.enabled}
+                    onChange={(e) => handleToggleDraft(e.target.checked)}
+                    className="w-4 h-4 accent-teal-600 rounded cursor-pointer"
+                  />
+                  <div>
+                    <div className="text-xs sm:text-sm font-black text-teal-950">
+                      إضافة تذكرة للأجندة مع حفظ السجل
+                    </div>
+                    <div className="text-[11px] text-teal-800/80">
+                      تظهر في تصنيف «تذاكر المتابعة» بتاريخها المحدد ويمكن إضافة أكثر من تاريخ متابعة
+                    </div>
+                  </div>
+                </label>
               </div>
 
-              <FormField
-                label="١. عنوان التذكرة"
-                required
-                value={ticketDraft.title}
-                onChange={(e) =>
-                  setTicketDraft((p) => ({ ...p, title: e.target.value }))
-                }
-                placeholder={`مثال: متابعة ${procedureType} واستلام الرد / الصورة الرسمية`}
-              />
+              {ticketDraft.enabled && (
+                <div className="bg-white border border-teal-200 rounded-xl p-4 space-y-4">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">نوع الإجراء المرتبط</span>
+                      <strong className="font-black text-teal-800">{procedureType}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">رقم الإجراء</span>
+                      <strong className="font-mono tabular-nums font-bold text-slate-900">
+                        {referenceNumber.trim() || 'يُربط برقم الإجراء أعلاه'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">الجهة / العنصر المرتبط</span>
+                      <strong className="font-bold text-slate-800 block truncate">{linkedSummary}</strong>
+                    </div>
+                  </div>
 
-              <FormGrid cols={2}>
-                <FormField
-                  label="٢. تاريخ المتابعة"
-                  type="date"
-                  required
-                  value={ticketDraft.followUpDate}
-                  onChange={(e) =>
-                    setTicketDraft((p) => ({ ...p, followUpDate: e.target.value }))
-                  }
-                />
-
-                <FormField label="٣. حالة التذكرة" required>
-                  <select
-                    value={ticketDraft.status}
+                  <FormField
+                    label="١. موضوع التذكرة"
+                    required
+                    value={ticketDraft.title}
                     onChange={(e) =>
-                      setTicketDraft((p) => ({
-                        ...p,
-                        status: e.target.value as AgendaTicketStatus
-                      }))
+                      setTicketDraft((p) => ({ ...p, title: e.target.value }))
                     }
-                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                  >
-                    {AGENDA_TICKET_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
-              </FormGrid>
+                    placeholder={`مثال: متابعة ${procedureType} واستلام الرد / الصورة الرسمية`}
+                  />
 
-              <FormField label="٤. تفاصيل المطلوب متابعته">
-                <textarea
-                  rows={2}
-                  value={ticketDraft.followUpDetails}
-                  onChange={(e) =>
-                    setTicketDraft((p) => ({ ...p, followUpDetails: e.target.value }))
-                  }
-                  placeholder="حدد الإجراء المطلوب متابعته في الموعد المحدد..."
-                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
-                />
-              </FormField>
-            </div>
+                  <FormGrid cols={2}>
+                    <FormField
+                      label="٢. تاريخ المتابعة"
+                      type="date"
+                      required
+                      value={ticketDraft.followUpDate}
+                      onChange={(e) =>
+                        setTicketDraft((p) => ({ ...p, followUpDate: e.target.value }))
+                      }
+                    />
+
+                    <FormField label="٣. حالة التذكرة" required>
+                      <select
+                        value={ticketDraft.status}
+                        onChange={(e) =>
+                          setTicketDraft((p) => ({
+                            ...p,
+                            status: e.target.value as AgendaTicketStatus
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                      >
+                        {AGENDA_TICKET_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                  </FormGrid>
+
+                  <FormField label="٤. تفاصيل ما يجب متابعته">
+                    <textarea
+                      rows={2}
+                      value={ticketDraft.followUpDetails}
+                      onChange={(e) =>
+                        setTicketDraft((p) => ({ ...p, followUpDetails: e.target.value }))
+                      }
+                      placeholder="حدد الإجراء المطلوب متابعته في الموعد المحدد..."
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                    />
+                  </FormField>
+
+                  {/* Extra follow-up dates inside new-record ticket draft */}
+                  {ticketDraft.extraFollowUps.length > 0 && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                      {ticketDraft.extraFollowUps.map((ex, idx) => (
+                        <div
+                          key={ex.key}
+                          className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-teal-900">
+                              تاريخ متابعة إضافي #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTicketDraft((p) => ({
+                                  ...p,
+                                  extraFollowUps: p.extraFollowUps.filter((row) => row.key !== ex.key)
+                                }))
+                              }
+                              className="p-1 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                              title="إزالة هذا الموعد"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <FormGrid cols={2}>
+                            <FormField
+                              label="تاريخ المتابعة"
+                              type="date"
+                              required
+                              value={ex.followUpDate}
+                              onChange={(e) =>
+                                setTicketDraft((p) => ({
+                                  ...p,
+                                  extraFollowUps: p.extraFollowUps.map((row) =>
+                                    row.key === ex.key
+                                      ? { ...row, followUpDate: e.target.value }
+                                      : row
+                                  )
+                                }))
+                              }
+                            />
+                            <FormField
+                              label="موضوع التذكرة (اختياري)"
+                              value={ex.title}
+                              onChange={(e) =>
+                                setTicketDraft((p) => ({
+                                  ...p,
+                                  extraFollowUps: p.extraFollowUps.map((row) =>
+                                    row.key === ex.key ? { ...row, title: e.target.value } : row
+                                  )
+                                }))
+                              }
+                              placeholder="يستخدم نفس الموضوع الرئيسي إذا تُرك فارغاً"
+                            />
+                          </FormGrid>
+                          <FormField label="تفاصيل المتابعة لهذا التاريخ">
+                            <input
+                              type="text"
+                              value={ex.followUpDetails}
+                              onChange={(e) =>
+                                setTicketDraft((p) => ({
+                                  ...p,
+                                  extraFollowUps: p.extraFollowUps.map((row) =>
+                                    row.key === ex.key
+                                      ? { ...row, followUpDetails: e.target.value }
+                                      : row
+                                  )
+                                }))
+                              }
+                              placeholder="تفاصيل المطلوب متابعته في هذا التاريخ..."
+                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-500"
+                            />
+                          </FormField>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="pt-1 flex justify-start">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTicketDraft((p) => ({
+                          ...p,
+                          extraFollowUps: [
+                            ...p.extraFollowUps,
+                            {
+                              key: `ex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                              followUpDate: '',
+                              title: '',
+                              followUpDetails: ''
+                            }
+                          ]
+                        }))
+                      }
+                      className="min-h-[36px] px-3.5 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-900 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة تاريخ متابعة آخر</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </FormCard>
@@ -2290,13 +2832,25 @@ export default function RequestsNoticesPanel({
                   filteredRecords.map((record) => (
                     <tr key={record.id} className="hover:bg-slate-50/70 transition-colors align-top">
                       <td className="py-3 px-4 font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                        {record.referenceNumber}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetailsModal(record)}
+                          className="hover:text-amber-700 underline-offset-4 hover:underline cursor-pointer text-right"
+                        >
+                          {record.referenceNumber}
+                        </button>
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {record.issueDate}
                       </td>
                       <td className="py-3 px-4 max-w-[220px]">
-                        <div className="font-bold text-slate-900 leading-snug">{record.subject}</div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetailsModal(record)}
+                          className="font-bold text-slate-900 hover:text-amber-800 leading-snug text-right cursor-pointer"
+                        >
+                          {record.subject}
+                        </button>
                         {record.description && (
                           <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2 leading-relaxed">
                             {record.description}
@@ -2462,14 +3016,24 @@ export default function RequestsNoticesPanel({
                       })()}
 
                       <td className="py-3 px-4 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditModal(record)}
-                          className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>تعديل</span>
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetailsModal(record)}
+                            className="min-h-[34px] px-3 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>التفاصيل والتذاكر</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(record)}
+                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -3321,6 +3885,717 @@ export default function RequestsNoticesPanel({
             </div>
           );
         })()}
+      </BaseModal>
+
+      {/* Record Details Modal (عرض تفاصيل الطلب/الإعلان/الإنذار وتذاكر المتابعة) */}
+      <BaseModal
+        isOpen={Boolean(detailsRecord)}
+        onClose={handleCloseDetailsModal}
+        title={
+          detailsRecord
+            ? `تفاصيل ${detailsRecord.procedureType} رقم (${detailsRecord.referenceNumber})`
+            : ''
+        }
+        description={detailsRecord?.subject || ''}
+        icon={
+          detailsRecord?.procedureType === 'طلب'
+            ? FileText
+            : detailsRecord?.procedureType === 'إعلان'
+            ? Megaphone
+            : AlertTriangle
+        }
+        size="2xl"
+        footerActions={
+          detailsRecord ? (
+            <div className="w-full flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                {onSaveAgendaTicket && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddTicketModalForRecord(detailsRecord, false)}
+                    className="min-h-[40px] px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <CalendarPlus className="w-4 h-4" />
+                    <span>إضافة تذكرة للأجندة</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rec = detailsRecord;
+                    setDetailsRecordId(null);
+                    handleOpenEditModal(rec);
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>تعديل السجل</span>
+                </button>
+              </div>
+              <SecondaryButton type="button" onClick={handleCloseDetailsModal}>
+                إغلاق
+              </SecondaryButton>
+            </div>
+          ) : null
+        }
+      >
+        {detailsRecord && (() => {
+          const recTickets = ticketsByRecordId.get(detailsRecord.id) || [];
+          const recAttachments =
+            detailsRecord.procedureType === 'إعلان' ? [] : getScopedRecordAttachments(detailsRecord);
+
+          return (
+            <div className="space-y-4">
+              {detailsErrorMessage && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{detailsErrorMessage}</span>
+                </div>
+              )}
+
+              {detailsFeedbackMessage && (
+                <div
+                  role="status"
+                  className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{detailsFeedbackMessage}</span>
+                </div>
+              )}
+
+              {/* 1. Core Record Metadata */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <span className="text-xs font-black text-slate-900">
+                    البيانات الأساسية للـ{detailsRecord.procedureType}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-black ${getStatusBadgeClasses(
+                      detailsRecord.status
+                    )}`}
+                  >
+                    {detailsRecord.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span className="text-[10px] text-slate-500 block">نوع الإجراء</span>
+                    <strong className="font-black text-slate-900">{detailsRecord.procedureType}</strong>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span className="text-[10px] text-slate-500 block">رقم القيد</span>
+                    <strong className="font-mono tabular-nums font-black text-slate-900">
+                      {detailsRecord.referenceNumber}
+                    </strong>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span className="text-[10px] text-slate-500 block">تاريخ التحرير</span>
+                    <strong className="font-mono tabular-nums font-bold text-slate-800">
+                      {detailsRecord.issueDate}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">موضوع الإجراء</span>
+                    <strong className="font-black text-slate-900">{detailsRecord.subject}</strong>
+                  </div>
+                  {detailsRecord.description && (
+                    <div className="pt-1.5 border-t border-slate-200/80">
+                      <span className="text-[10px] text-slate-500 block">الوصف / المضمون</span>
+                      <p className="text-slate-700 leading-relaxed whitespace-pre-line">
+                        {detailsRecord.description}
+                      </p>
+                    </div>
+                  )}
+                  {detailsRecord.notes && (
+                    <div className="pt-1.5 border-t border-slate-200/80">
+                      <span className="text-[10px] text-slate-500 block">ملاحظات</span>
+                      <p className="text-slate-600 leading-relaxed whitespace-pre-line">
+                        {detailsRecord.notes}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {detailsRecord.procedureType === 'طلب' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">الجهة المقدَّم إليها الطلب</span>
+                      <strong className="font-bold text-slate-900">
+                        {detailsRecord.submittedAuthority || '-'}
+                      </strong>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">تاريخ التقديم</span>
+                      <strong className="font-mono tabular-nums font-bold text-slate-800">
+                        {detailsRecord.submissionDate || '-'}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">قلم المحضرين المختص</span>
+                      <strong className="font-bold text-slate-900">
+                        {detailsRecord.bailiffOffice || '-'}
+                      </strong>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">اسم المحضر المختص</span>
+                      <strong className="font-bold text-slate-900">
+                        {detailsRecord.bailiffName || '-'}
+                      </strong>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">تاريخ التسليم للمحضرين</span>
+                      <strong className="font-mono tabular-nums font-bold text-slate-800">
+                        {detailsRecord.bailiffDeliveryDate || '-'}
+                      </strong>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                      <span className="text-[10px] text-slate-500 block">العنوان</span>
+                      <strong className="font-bold text-slate-800">
+                        {detailsRecord.serviceAddress || '-'}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
+                {detailsRecord.linkedEntityType && detailsRecord.linkedEntityId && (
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 text-xs">
+                    <div className="text-[10px] font-black text-amber-800">
+                      مرتبط بـ{LINK_TYPE_LABELS[detailsRecord.linkedEntityType]}
+                    </div>
+                    <div className="font-black text-slate-900 mt-0.5">
+                      {detailsRecord.linkedEntityName}
+                    </div>
+                    {detailsRecord.linkedEntitySubLabel && (
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {detailsRecord.linkedEntitySubLabel}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Follow-up Tickets Section inside Record Details */}
+              <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-teal-100 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                      <BookmarkCheck className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-black text-slate-900">
+                        تذاكر المتابعة بالأجندة ({recTickets.length})
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        تظهر كل تذكرة في يومها المحدد داخل أجندة المكتب والتقويم
+                      </p>
+                    </div>
+                  </div>
+
+                  {onSaveAgendaTicket && (
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddTicketModalForRecord(detailsRecord, false)}
+                        className="min-h-[38px] px-3.5 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <CalendarPlus className="w-4 h-4" />
+                        <span>إضافة تذكرة للأجندة</span>
+                      </button>
+                      {recTickets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAddTicketModalForRecord(detailsRecord, false)}
+                          className="min-h-[38px] px-3 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-900 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>إضافة تاريخ متابعة آخر</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {recTickets.length === 0 ? (
+                  <div className="text-center py-6 px-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl space-y-2.5">
+                    <p className="text-xs font-bold text-slate-600">
+                      لا توجد تذاكر متابعة مسجلة لهذا {detailsRecord.procedureType} حالياً.
+                    </p>
+                    {onSaveAgendaTicket && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddTicketModalForRecord(detailsRecord, false)}
+                        className="min-h-[38px] px-4 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <CalendarPlus className="w-4 h-4" />
+                        <span>إضافة تذكرة للأجندة</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {recTickets.map((t) => {
+                      const isBusy = updatingTicketId === t.id;
+                      return (
+                        <div
+                          key={t.id}
+                          className="bg-teal-50/40 border border-teal-200 rounded-xl p-3.5 space-y-2.5"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs sm:text-sm font-black text-slate-900">
+                                  {t.title}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-black ${getTicketStatusBadgeClasses(
+                                    t.status
+                                  )}`}
+                                >
+                                  {t.status}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600 flex items-center gap-2 flex-wrap">
+                                <span className="font-mono tabular-nums font-black text-teal-800 bg-white border border-teal-200 px-2 py-0.5 rounded-md">
+                                  تاريخ المتابعة: {t.followUpDate}
+                                </span>
+                                {t.executedAt && t.status === 'تم التنفيذ' && (
+                                  <span className="text-emerald-700 font-semibold font-mono tabular-nums">
+                                    نُفذت: {t.executedAt.slice(0, 10)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                              {onSaveAgendaTicket && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditTicketModal(t, detailsRecord)}
+                                  className="min-h-[32px] px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>تعديل التذكرة</span>
+                                </button>
+                              )}
+                              {onDeleteAgendaTicket && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTicketDeleteError(null);
+                                    setTicketPendingDelete(t);
+                                  }}
+                                  className="min-h-[32px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>حذف التذكرة</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {t.followUpDetails && (
+                            <div className="bg-white border border-teal-100 rounded-lg px-3 py-2 text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                              {t.followUpDetails}
+                            </div>
+                          )}
+
+                          {onUpdateAgendaTicketStatus && (
+                            <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                              <span className="text-[11px] font-bold text-slate-500 ml-1">الحالة:</span>
+                              {AGENDA_TICKET_STATUSES.map((st) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  disabled={isBusy || t.status === st}
+                                  onClick={() => void handleInlineUpdateTicketStatus(t, st)}
+                                  className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-55 ${
+                                    t.status === st
+                                      ? getTicketStatusBadgeClasses(st)
+                                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {st}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Scoped Attachments for Requests & Warnings ONLY */}
+              {detailsRecord.procedureType !== 'إعلان' && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-black text-slate-900">
+                      {detailsRecord.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار'} ({recAttachments.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDocsModal(detailsRecord)}
+                      className="min-h-[34px] px-3 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>إدارة المستندات</span>
+                    </button>
+                  </div>
+
+                  {recAttachments.length === 0 ? (
+                    <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
+                      لا توجد مستندات مرفقة حالياً.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {recAttachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-bold text-slate-900 truncate">{att.name}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewAttachment(att)}
+                              className="px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>معاينة</span>
+                            </button>
+                            <a
+                              href={getAttachmentOpenHref(att)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>فتح</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => void downloadFile(att)}
+                              className="px-2.5 py-1 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>تنزيل</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </BaseModal>
+
+      {/* Dedicated Add / Edit Follow-up Ticket Modal («إضافة تذكرة للأجندة» / «تعديل التذكرة») */}
+      <BaseModal
+        isOpen={Boolean(ticketModalRecord)}
+        onClose={handleCloseTicketModal}
+        title={
+          editingStandaloneTicket
+            ? 'تعديل تذكرة المتابعة'
+            : 'إضافة تذكرة للأجندة'
+        }
+        description={
+          ticketModalRecord
+            ? `${ticketModalRecord.procedureType} رقم (${ticketModalRecord.referenceNumber}) • ${ticketModalRecord.subject}`
+            : ''
+        }
+        icon={CalendarPlus}
+        size="lg"
+        footerActions={
+          <div className="w-full flex items-center justify-end gap-2.5">
+            <SecondaryButton
+              type="button"
+              onClick={handleCloseTicketModal}
+              disabled={isSavingTicketModal}
+            >
+              إلغاء
+            </SecondaryButton>
+            <PrimaryButton
+              type="submit"
+              form="standalone-agenda-ticket-form"
+              icon={Save}
+              isLoading={isSavingTicketModal}
+              disabled={isSavingTicketModal}
+            >
+              {isSavingTicketModal
+                ? 'جاري الحفظ...'
+                : editingStandaloneTicket
+                ? 'حفظ تعديل التذكرة'
+                : 'حفظ التذكرة'}
+            </PrimaryButton>
+          </div>
+        }
+      >
+        {ticketModalRecord && (
+          <form
+            id="standalone-agenda-ticket-form"
+            onSubmit={handleSaveTicketModal}
+            className="space-y-4"
+          >
+            {ticketModalError && (
+              <div
+                role="alert"
+                className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 flex items-start gap-2 text-xs font-bold"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{ticketModalError}</span>
+              </div>
+            )}
+
+            <div className="bg-slate-100/80 border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div>
+                <span className="text-[10px] text-slate-500 block">نوع الإجراء المرتبط</span>
+                <strong className="font-black text-teal-800">{ticketModalRecord.procedureType}</strong>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">رقم الإجراء</span>
+                <strong className="font-mono tabular-nums font-bold text-slate-900">
+                  {ticketModalRecord.referenceNumber}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">العنصر المرتبط</span>
+                <strong className="font-bold text-slate-800 block truncate">
+                  {ticketModalRecord.linkedEntityType && ticketModalRecord.linkedEntityName
+                    ? `${LINK_TYPE_LABELS[ticketModalRecord.linkedEntityType]}: ${ticketModalRecord.linkedEntityName}`
+                    : 'بدون ارتباط'}
+                </strong>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
+              <FormField
+                label="موضوع التذكرة"
+                required
+                value={ticketModalTitle}
+                onChange={(e) => setTicketModalTitle(e.target.value)}
+                placeholder={`مثال: متابعة ${ticketModalRecord.procedureType} واستلام النتيجة`}
+              />
+
+              <FormGrid cols={editingStandaloneTicket ? 2 : 1}>
+                <FormField
+                  label="تاريخ المتابعة"
+                  type="date"
+                  required
+                  value={ticketModalDate}
+                  onChange={(e) => setTicketModalDate(e.target.value)}
+                />
+
+                {editingStandaloneTicket && (
+                  <FormField label="حالة التذكرة" required>
+                    <select
+                      value={ticketModalStatus}
+                      onChange={(e) =>
+                        setTicketModalStatus(e.target.value as AgendaTicketStatus)
+                      }
+                      className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                    >
+                      {AGENDA_TICKET_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                )}
+              </FormGrid>
+
+              <FormField label="تفاصيل ما يجب متابعته">
+                <textarea
+                  rows={3}
+                  value={ticketModalDetails}
+                  onChange={(e) => setTicketModalDetails(e.target.value)}
+                  placeholder="اكتب تفاصيل ما يجب متابعته في الموعد المحدد..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                />
+              </FormField>
+            </div>
+
+            {!editingStandaloneTicket && (
+              <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-slate-900">
+                      تواريخ متابعة إضافية لنفس {ticketModalRecord.procedureType}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      تُحفظ كل متابعة كتذكرة مستقلة في يومها المحدد دون استبدال التذاكر السابقة
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddExtraDateToTicketModal}
+                    className="min-h-[38px] px-3.5 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-900 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة تاريخ متابعة آخر</span>
+                  </button>
+                </div>
+
+                {ticketModalExtraDates.length > 0 && (
+                  <div className="space-y-3 pt-1">
+                    {ticketModalExtraDates.map((ex, idx) => (
+                      <div
+                        key={ex.key}
+                        className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-teal-900">
+                            موعد متابعة آخر #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTicketModalExtraDates((prev) =>
+                                prev.filter((row) => row.key !== ex.key)
+                              )
+                            }
+                            className="p-1 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                            title="إزالة هذا الموعد"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <FormGrid cols={2}>
+                          <FormField
+                            label="تاريخ المتابعة"
+                            type="date"
+                            required
+                            value={ex.followUpDate}
+                            onChange={(e) =>
+                              setTicketModalExtraDates((prev) =>
+                                prev.map((row) =>
+                                  row.key === ex.key
+                                    ? { ...row, followUpDate: e.target.value }
+                                    : row
+                                )
+                              )
+                            }
+                          />
+                          <FormField
+                            label="موضوع التذكرة (اختياري)"
+                            value={ex.title}
+                            onChange={(e) =>
+                              setTicketModalExtraDates((prev) =>
+                                prev.map((row) =>
+                                  row.key === ex.key ? { ...row, title: e.target.value } : row
+                                )
+                              )
+                            }
+                            placeholder="يستخدم الموضوع الرئيسي إذا تُرك فارغاً"
+                          />
+                        </FormGrid>
+
+                        <FormField label="تفاصيل ما يجب متابعته لهذا التاريخ">
+                          <input
+                            type="text"
+                            value={ex.followUpDetails}
+                            onChange={(e) =>
+                              setTicketModalExtraDates((prev) =>
+                                prev.map((row) =>
+                                  row.key === ex.key
+                                    ? { ...row, followUpDetails: e.target.value }
+                                    : row
+                                )
+                              )
+                            }
+                            placeholder="تفاصيل مستقلة لهذا الموعد (أو يُنسخ الوصف الرئيسي)..."
+                            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-500"
+                          />
+                        </FormField>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </form>
+        )}
+      </BaseModal>
+
+      {/* Isolated Ticket Deletion Confirmation Modal */}
+      <BaseModal
+        isOpen={Boolean(ticketPendingDelete)}
+        onClose={handleCloseDeleteTicketModal}
+        title="تأكيد حذف تذكرة المتابعة"
+        description="سيتم حذف تذكرة المتابعة المحددة فقط دون التأثير على الطلب أو الإعلان أو الإنذار أو أي تذاكر أخرى"
+        icon={Trash2}
+        size="sm"
+        footerActions={
+          <div className="w-full flex items-center justify-end gap-2.5">
+            <SecondaryButton
+              type="button"
+              onClick={handleCloseDeleteTicketModal}
+              disabled={isDeletingTicket}
+            >
+              إلغاء
+            </SecondaryButton>
+            <button
+              type="button"
+              disabled={isDeletingTicket}
+              onClick={() => void handleConfirmDeleteTicket()}
+              className="min-h-[40px] px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-black text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              {isDeletingTicket ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري الحذف...</span>
+                </>
+              ) : (
+                <>
+                  <Trash2 className="w-4 h-4" />
+                  <span>تأكيد حذف التذكرة</span>
+                </>
+              )}
+            </button>
+          </div>
+        }
+      >
+        {ticketPendingDelete && (
+          <div className="space-y-3 text-xs">
+            {ticketDeleteError && (
+              <div
+                role="alert"
+                className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 flex items-start gap-2 font-bold"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{ticketDeleteError}</span>
+              </div>
+            )}
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5 space-y-1.5 text-slate-800">
+              <p className="font-black text-rose-950">
+                هل أنت متأكد من حذف تذكرة المتابعة التالية؟
+              </p>
+              <div className="font-bold text-slate-900">{ticketPendingDelete.title}</div>
+              <div className="font-mono tabular-nums text-slate-600">
+                تاريخ المتابعة: {ticketPendingDelete.followUpDate}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              تأكيد: لن يتم حذف السجل الأصلي ({ticketPendingDelete.procedureType} رقم{' '}
+              {ticketPendingDelete.referenceNumber}) أو أي تذاكر متابعة أخرى مرتبطة به.
+            </p>
+          </div>
+        )}
       </BaseModal>
 
       {/* Attachment Preview Modal (rendered last so it stacks cleanly above BaseModal) */}

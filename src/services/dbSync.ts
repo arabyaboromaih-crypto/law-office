@@ -1338,3 +1338,48 @@ export async function updateAgendaTicketStatusDoc(params: {
   }
 }
 
+export async function deleteAgendaTicketDoc(params: {
+  ticketId: string;
+  recordId: string;
+}): Promise<string> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حذف تذكرة المتابعة: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+  if (!params.ticketId || !params.recordId) {
+    throw new Error('معرّف تذكرة المتابعة أو السجل الأصلي غير مكتمل.');
+  }
+
+  const ticketRef = doc(db, 'agenda_tickets', params.ticketId);
+  let serverSnap;
+  try {
+    serverSnap = await getDocFromServer(ticketRef);
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get')) {
+      throw new Error('تعذر التحقق من التذكرة في قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت.');
+    }
+    throw readErr;
+  }
+
+  if (!serverSnap.exists()) {
+    throw new Error('تذكرة المتابعة غير موجودة أو تم حذفها مسبقاً.');
+  }
+
+  const existing = { id: serverSnap.id, ...(serverSnap.data() as any) } as AgendaTicket;
+  if (existing.recordId !== params.recordId) {
+    throw new Error('تعذر حذف التذكرة لعدم تطابقها مع معرّف السجل الأصلي.');
+  }
+
+  try {
+    await deleteDoc(ticketRef);
+    const verifySnap = await getDocFromServer(ticketRef);
+    if (verifySnap.exists()) {
+      throw new Error('لم يتم تأكيد حذف تذكرة المتابعة من قاعدة البيانات.');
+    }
+    return params.ticketId;
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.DELETE, `agenda_tickets/${params.ticketId}`);
+    throw error;
+  }
+}
+

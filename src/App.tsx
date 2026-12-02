@@ -66,7 +66,8 @@ import {
   saveRequestNoticeDoc,
   saveRequestNoticeAttachmentsDoc,
   saveAgendaTicketDoc,
-  updateAgendaTicketStatusDoc
+  updateAgendaTicketStatusDoc,
+  deleteAgendaTicketDoc
 } from './services/dbSync';
 import { reconnectFirestore } from './services/firebase';
 
@@ -3205,6 +3206,24 @@ export default function App() {
                 onUpdateCase={handleUpdateCase}
                 agendaTickets={agendaTickets}
                 requestsNotices={requestsNotices}
+                onSaveAgendaTicket={async (ticket, isEdit) => {
+                  const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
+                  setAgendaTickets((prev) => {
+                    const exists = prev.some((t) => t.id === savedTicket.id);
+                    return exists
+                      ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
+                      : [savedTicket, ...prev];
+                  });
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  if (actingUser) {
+                    await addAuditLog(
+                      actingUser,
+                      isEdit ? 'edit' : 'add',
+                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
+                    ).catch(() => {});
+                  }
+                  return savedTicket;
+                }}
                 onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
                   const actingUser = currentUser || currentUserRef.current || sessionUser;
                   const updated = await updateAgendaTicketStatusDoc({
@@ -3221,10 +3240,23 @@ export default function App() {
                     await addAuditLog(
                       actingUser,
                       'edit',
-                      `تحديث حالة تذكرة الأجندة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`
+                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`
                     ).catch(() => {});
                   }
                   return updated;
+                }}
+                onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
+                  const targetTicket = agendaTickets.find((t) => t.id === ticketId);
+                  await deleteAgendaTicketDoc({ ticketId, recordId });
+                  setAgendaTickets((prev) => prev.filter((t) => t.id !== ticketId));
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  if (actingUser && targetTicket) {
+                    await addAuditLog(
+                      actingUser,
+                      'delete',
+                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`
+                    ).catch(() => {});
+                  }
                 }}
               />
               {agendaPreviewCaseId && (() => {
@@ -3304,7 +3336,7 @@ export default function App() {
                     await addAuditLog(
                       actingUser,
                       isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة أجندة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
+                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
                     ).catch(() => {});
                   }
                   return savedTicket;
@@ -3325,10 +3357,23 @@ export default function App() {
                     await addAuditLog(
                       actingUser,
                       'edit',
-                      `تحديث حالة تذكرة الأجندة (${updated.title}) إلى: ${updated.status}`
+                      `تحديث حالة تذكرة المتابعة (${updated.title}) إلى: ${updated.status}`
                     ).catch(() => {});
                   }
                   return updated;
+                }}
+                onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
+                  const targetTicket = agendaTickets.find((t) => t.id === ticketId);
+                  await deleteAgendaTicketDoc({ ticketId, recordId });
+                  setAgendaTickets((prev) => prev.filter((t) => t.id !== ticketId));
+                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  if (actingUser && targetTicket) {
+                    await addAuditLog(
+                      actingUser,
+                      'delete',
+                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`
+                    ).catch(() => {});
+                  }
                 }}
                 onUpdateAttachments={async (recordId, procedureType, attachments) => {
                   const actingUser = currentUser || currentUserRef.current || sessionUser;
