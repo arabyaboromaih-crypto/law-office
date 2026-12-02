@@ -203,7 +203,22 @@ ${JSON.stringify(caseData, null, 2)}
   // 1. Upload proxy endpoint (Uploads from server to Cloudflare R2)
   app.post("/api/upload", upload.single("file"), async (req, res) => {
     try {
-      const filename = req.query.filename as string;
+      const queryFilename = req.query.filename as string;
+      const scope = String(req.query.scope || "").trim();
+      const rawRecordId = String(req.query.recordId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+
+      const buildSafeFileKey = (originalName: string) => {
+        const ext = path.extname(originalName || "").toLowerCase();
+        const rawBase = path.basename(originalName || "document", ext);
+        const cleanBase = rawBase.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+        const safeBase = cleanBase || "document";
+        const cleanExt = ext.replace(/[^a-zA-Z0-9.]/g, "");
+        const finalName = `${safeBase}${cleanExt}`;
+        if (scope === "requests_notices" && rawRecordId) {
+          return `uploads/requests_notices/${rawRecordId}/${Date.now()}_${finalName}`;
+        }
+        return `uploads/${Date.now()}_${finalName}`;
+      };
 
       const streamToBuffer = (stream: any): Promise<Buffer> => {
         const chunks: any[] = [];
@@ -214,46 +229,68 @@ ${JSON.stringify(caseData, null, 2)}
         });
       };
 
-      // Case A: Raw body upload (direct fetch with file in body)
-      if (filename) {
-        console.log(`[Express R2 Upload]: Reading raw stream for "${filename}"...`);
-        const fileBuffer = await streamToBuffer(req);
-        const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.-]/g, "_");
-        const fileKey = `uploads/${Date.now()}_${sanitizedFilename}`;
+      // Case A: Multer file upload (form-data) - check req.file first so query filename never conflicts
+      const file = req.file;
+      if (file) {
+        let originalName = queryFilename || file.originalname || "document";
+        if (!queryFilename && file.originalname) {
+          try {
+            const decodedLatin1 = Buffer.from(file.originalname, "latin1").toString("utf8");
+            if (decodedLatin1 && !decodedLatin1.includes("\ufffd")) {
+              originalName = decodedLatin1;
+            }
+          } catch (_) {}
+        }
 
-        console.log(`[Express R2 Upload]: Uploading raw buffer to bucket "${R2_BUCKET_NAME}" with key "${fileKey}"...`);
+        const fileKey = buildSafeFileKey(originalName);
+        const contentType = file.mimetype || "application/octet-stream";
+
+        console.log(`[Express R2 Upload]: Uploading multipart file "${originalName}" (${file.buffer.length} bytes) to bucket "${R2_BUCKET_NAME}" with key "${fileKey}"...`);
         await r2Client.send(new PutObjectCommand({
           Bucket: R2_BUCKET_NAME,
           Key: fileKey,
-          Body: fileBuffer,
-          ContentType: req.headers["content-type"] || "application/octet-stream",
+          Body: file.buffer,
+          ContentType: contentType,
         }));
 
         const downloadURL = getR2FileUrl(fileKey);
         console.log(`[Express R2 Upload Success]: ${downloadURL}`);
-        return res.json({ downloadURL, url: downloadURL });
+        return res.json({
+          downloadURL,
+          url: downloadURL,
+          key: fileKey,
+          size: file.buffer.length,
+          contentType,
+        });
       }
 
-      // Case B: Multer file upload (form-data)
-      const file = req.file;
-      if (!file) {
-        return res.status(400).json({ error: "No file uploaded" });
+      // Case B: Raw body upload (direct fetch with file in body)
+      if (queryFilename) {
+        console.log(`[Express R2 Upload]: Reading raw stream for "${queryFilename}"...`);
+        const fileBuffer = await streamToBuffer(req);
+        const fileKey = buildSafeFileKey(queryFilename);
+        const contentType = req.headers["content-type"] || "application/octet-stream";
+
+        console.log(`[Express R2 Upload]: Uploading raw buffer (${fileBuffer.length} bytes) to bucket "${R2_BUCKET_NAME}" with key "${fileKey}"...`);
+        await r2Client.send(new PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: fileKey,
+          Body: fileBuffer,
+          ContentType: contentType,
+        }));
+
+        const downloadURL = getR2FileUrl(fileKey);
+        console.log(`[Express R2 Upload Success]: ${downloadURL}`);
+        return res.json({
+          downloadURL,
+          url: downloadURL,
+          key: fileKey,
+          size: fileBuffer.length,
+          contentType,
+        });
       }
 
-      const sanitizedFilename = file.originalname.replace(/[^a-zA-Z0-9.-]/g, "_");
-      const fileKey = `uploads/${Date.now()}_${sanitizedFilename}`;
-
-      console.log(`[Express R2 Upload]: Uploading multipart file "${file.originalname}" to bucket "${R2_BUCKET_NAME}" with key "${fileKey}"...`);
-      await r2Client.send(new PutObjectCommand({
-        Bucket: R2_BUCKET_NAME,
-        Key: fileKey,
-        Body: file.buffer,
-        ContentType: file.mimetype || "application/octet-stream",
-      }));
-
-      const downloadURL = getR2FileUrl(fileKey);
-      console.log(`[Express R2 Upload Success]: ${downloadURL}`);
-      return res.json({ downloadURL, url: downloadURL });
+      return res.status(400).json({ error: "No file uploaded" });
     } catch (err: any) {
       console.error("[Server Upload Error]:", err);
       res.status(500).json({ error: err.message || "Failed to upload to Cloudflare R2" });
@@ -283,6 +320,7 @@ ${JSON.stringify(caseData, null, 2)}
         if (clean.endsWith(".jpg") || clean.endsWith(".jpeg")) return "image/jpeg";
         if (clean.endsWith(".webp")) return "image/webp";
         if (clean.endsWith(".gif")) return "image/gif";
+        if (clean.endsWith(".bmp")) return "image/bmp";
         if (clean.endsWith(".svg")) return "image/svg+xml";
         if (clean.endsWith(".doc")) return "application/msword";
         if (clean.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -294,6 +332,14 @@ ${JSON.stringify(caseData, null, 2)}
         if (clean.endsWith(".rar")) return "application/x-rar-compressed";
         if (clean.endsWith(".txt")) return "text/plain; charset=utf-8";
         return null;
+      };
+
+      const buildContentDisposition = (isDownload: boolean, filename: string) => {
+        const asciiFallback = filename.replace(/[^\x20-\x7E]/g, "_").replace(/["\\;]/g, "_") || "document";
+        const utf8Encoded = encodeURIComponent(filename);
+        return isDownload
+          ? `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`
+          : `inline; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
       };
       
       // Case A: Firebase Storage URL (Stream directly)
@@ -310,19 +356,24 @@ ${JSON.stringify(caseData, null, 2)}
         if (contentLength) {
           res.setHeader("Content-Length", contentLength);
         }
-        res.setHeader("Content-Disposition", "inline");
+        const isDownload = req.query.download === "1" || req.query.download === "true";
+        const queryFilename = (req.query.filename as string) || path.basename(decodedUrl.split("?")[0]) || "document";
+        res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
         res.setHeader("Access-Control-Allow-Headers", "*");
         res.setHeader("Cache-Control", "public, max-age=86400");
 
+        if (req.method === "HEAD") {
+          return res.status(200).end();
+        }
         const arrayBuffer = await response.arrayBuffer();
         return res.send(Buffer.from(arrayBuffer));
       } 
       
       // Case B: Cloudflare R2 URL (Fetch from R2 via S3 SDK GetObjectCommand and stream)
       if (decodedUrl.includes("cloudflarestorage.com") || decodedUrl.includes(R2_BUCKET_NAME)) {
-        console.log(`[Server Proxy]: Fetching and streaming Cloudflare R2 URL: ${decodedUrl}`);
+        console.log(`[Server Proxy]: ${req.method} Cloudflare R2 URL: ${decodedUrl}`);
         try {
           const urlObj = new URL(decodedUrl);
           // Key is the pathname without leading slash
@@ -331,26 +382,33 @@ ${JSON.stringify(caseData, null, 2)}
             key = key.substring(R2_BUCKET_NAME.length + 1);
           }
 
+          const isDownload = req.query.download === "1" || req.query.download === "true";
+          const queryFilename = (req.query.filename as string) || path.basename(key) || "document";
+
           const command = new GetObjectCommand({
             Bucket: R2_BUCKET_NAME,
             Key: key,
           });
 
           const r2Response = await r2Client.send(command);
-          const detectedType = getMimeFromPath(key) || r2Response.ContentType || "application/octet-stream";
+          const detectedType = getMimeFromPath(key) || getMimeFromPath(queryFilename) || r2Response.ContentType || "application/octet-stream";
           
           res.setHeader("Content-Type", detectedType);
-          if (r2Response.ContentLength) {
+          if (r2Response.ContentLength !== undefined) {
             res.setHeader("Content-Length", r2Response.ContentLength);
           }
-          const isDownload = req.query.download === "1" || req.query.download === "true";
-          const queryFilename = (req.query.filename as string) || path.basename(key) || "document";
-          const disposition = isDownload ? `attachment; filename="${encodeURIComponent(queryFilename)}"` : "inline";
-          res.setHeader("Content-Disposition", disposition);
+          res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
           res.setHeader("Access-Control-Allow-Origin", "*");
           res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
           res.setHeader("Access-Control-Allow-Headers", "*");
           res.setHeader("Cache-Control", "public, max-age=86400");
+
+          if (req.method === "HEAD") {
+            try {
+              await (r2Response.Body as any)?.destroy?.();
+            } catch (_) {}
+            return res.status(200).end();
+          }
 
           const stream = r2Response.Body as any;
           if (stream) {
@@ -368,12 +426,17 @@ ${JSON.stringify(caseData, null, 2)}
             const fallbackResp = await fetch(decodedUrl);
             if (fallbackResp.ok) {
               const detectedType = getMimeFromPath(decodedUrl) || fallbackResp.headers.get("content-type") || "application/octet-stream";
+              const isDownload = req.query.download === "1" || req.query.download === "true";
+              const queryFilename = (req.query.filename as string) || "document";
               res.setHeader("Content-Type", detectedType);
-              res.setHeader("Content-Disposition", "inline");
+              res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
               res.setHeader("Access-Control-Allow-Origin", "*");
               res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
               res.setHeader("Access-Control-Allow-Headers", "*");
               res.setHeader("Cache-Control", "public, max-age=86400");
+              if (req.method === "HEAD") {
+                return res.status(200).end();
+              }
               const ab = await fallbackResp.arrayBuffer();
               return res.send(Buffer.from(ab));
             }

@@ -96,6 +96,7 @@ export default function App() {
   const [isUsersLoaded, setIsUsersLoaded] = useState(false);
   const [isCasesLoaded, setIsCasesLoaded] = useState(false);
   const [isSessionsLoaded, setIsSessionsLoaded] = useState(false);
+  const [isRequestsNoticesLoaded, setIsRequestsNoticesLoaded] = useState(false);
 
   const sessionsRef = useRef(sessions);
   useEffect(() => {
@@ -394,6 +395,10 @@ export default function App() {
   const [casesSearchQuery, setCasesSearchQuery] = useState('');
   const [selectedCaseIdForDocViewer, setSelectedCaseIdForDocViewer] = useState<string | null>(null);
   const [agendaPreviewCaseId, setAgendaPreviewCaseId] = useState<string | null>(null);
+  const [pendingRequestNoticeToOpen, setPendingRequestNoticeToOpen] = useState<{
+    recordId: string;
+    procedureType?: 'طلب' | 'إعلان' | 'إنذار';
+  } | null>(null);
   const mainWorkspaceRef = useRef<HTMLElement>(null);
   const agendaScrollPosRef = useRef<{ mainTop: number; windowY: number }>({ mainTop: 0, windowY: 0 });
   const [returnToClient, setReturnToClient] = useState<{ id: string; name: string } | null>(null);
@@ -508,7 +513,7 @@ export default function App() {
     syncCollection('tasks', setTasks, seedTasks);
     syncCollection('opponents', setOpponents, seedOpponents);
     syncCollection('notifications', setNotifications, seedNotifications);
-    syncCollection('requests_notices', setRequestsNotices, [] as RequestNoticeRecord[]);
+    syncCollection('requests_notices', setRequestsNotices, [] as RequestNoticeRecord[], () => setIsRequestsNoticesLoaded(true));
     syncCollection('agenda_tickets', setAgendaTickets, [] as AgendaTicket[]);
     syncCollection<any>('settings', (items) => {
       const list = Array.isArray(items) ? items : [];
@@ -3258,6 +3263,15 @@ export default function App() {
                     ).catch(() => {});
                   }
                 }}
+                onOpenLinkedRequestNotice={(recordId, procedureType) => {
+                  if (!recordId) return;
+                  setAgendaPreviewCaseId(null);
+                  setPendingRequestNoticeToOpen({ recordId, procedureType });
+                  setActiveTab('requests');
+                  try {
+                    window.location.hash = 'requests';
+                  } catch (e) {}
+                }}
               />
               {agendaPreviewCaseId && (() => {
                 const previewCase = cases.find(c => c.id === agendaPreviewCaseId);
@@ -3289,6 +3303,9 @@ export default function App() {
                 clients={clients}
                 companies={companies}
                 currentUser={currentUser}
+                isRecordsLoaded={isRequestsNoticesLoaded}
+                initialRecordToOpen={pendingRequestNoticeToOpen}
+                onClearInitialRecordToOpen={() => setPendingRequestNoticeToOpen(null)}
                 onSaveRecord={async (record, isEdit) => {
                   const saved = await saveRequestNoticeDoc(record, { isEdit });
                   setRequestsNotices((prev) => {

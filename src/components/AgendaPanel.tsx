@@ -13,14 +13,13 @@ import {
   AgendaTicketAnnouncementResult,
   AgendaTicketReceiptStatus,
   AgendaTicketStatus,
-  RequestNoticeRecord,
-  RequestNoticeAttachment
+  RequestNoticeRecord
 } from '../types';
 import { 
   Calendar as CalendarIcon, Clock, Gavel, Search, Printer, 
   ChevronRight, ChevronLeft, CheckCircle2, AlertCircle, RefreshCw, X, FileText, Camera, Plus, Edit, FolderOpen, Trash2,
   Sparkles, Filter, ShieldAlert, CheckCircle, TrendingUp, Layers, MapPin, UserCheck, Scale, Building, Lock,
-  ScrollText, BookmarkCheck, Link2, Eye, Download, ExternalLink, Briefcase, Building2, User as UserIcon,
+  ScrollText, BookmarkCheck, Link2, Eye, ExternalLink, Briefcase, Building2, User as UserIcon,
   CalendarPlus, Save, Loader2
 } from 'lucide-react';
 import { 
@@ -42,8 +41,6 @@ import { AddHearingModal } from './AddHearingModal';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
 import SessionCard, { isExpertSession, isDetentionSession } from './SessionCard';
 import DetentionRenewalsModal from './DetentionRenewalsModal';
-import DocumentViewerModal from './DocumentViewerModal';
-import { downloadFile, getProxiedUrl } from '../utils/fileStorage';
 
 interface AgendaPanelProps {
   sessions: HearingSession[];
@@ -54,6 +51,7 @@ interface AgendaPanelProps {
   onUpdateSession: (s: HearingSession) => Promise<void> | void;
   onDeleteSession?: (sessionId: string) => void;
   onNavigateToTab?: (tabName: string) => void;
+  onOpenLinkedRequestNotice?: (recordId: string, procedureType: AgendaTicket['procedureType']) => void;
   onSearchCase?: (query: string) => void;
   onOpenCaseFile?: (caseId: string) => void;
   onUpdateCase?: (c: Case) => Promise<void> | void;
@@ -80,6 +78,7 @@ export default function AgendaPanel({
   onUpdateSession,
   onDeleteSession,
   onNavigateToTab,
+  onOpenLinkedRequestNotice,
   onSearchCase,
   onOpenCaseFile,
   onUpdateCase,
@@ -124,8 +123,6 @@ export default function AgendaPanel({
   >('all');
   const [ticketStatusFilter, setTicketStatusFilter] = useState<'all' | AgendaTicketStatus>('all');
   const [selectedAgendaTicketId, setSelectedAgendaTicketId] = useState<string | null>(null);
-  const [ticketPreviewAttachment, setTicketPreviewAttachment] =
-    useState<RequestNoticeAttachment | null>(null);
   const [isUpdatingTicketStatus, setIsUpdatingTicketStatus] = useState(false);
   const [ticketDetailFeedback, setTicketDetailFeedback] = useState<string | null>(null);
   const [ticketDetailError, setTicketDetailError] = useState<string | null>(null);
@@ -234,7 +231,7 @@ export default function AgendaPanel({
     setOutcomeSession(null);
   });
   useBackHandler(!!editingSession, () => setEditingSession(null));
-  useBackHandler(!!selectedAgendaTicketId && !confirmDeleteAgendaTicket && !ticketPreviewAttachment, () => {
+  useBackHandler(!!selectedAgendaTicketId && !confirmDeleteAgendaTicket, () => {
     setSelectedAgendaTicketId(null);
     setTicketDetailFeedback(null);
     setTicketDetailError(null);
@@ -555,14 +552,6 @@ export default function AgendaPanel({
         ? (agendaTickets || []).find((t) => t.id === selectedAgendaTicketId) || null
         : null,
     [agendaTickets, selectedAgendaTicketId]
-  );
-
-  const selectedTicketLinkedRecord = useMemo(
-    () =>
-      selectedAgendaTicket
-        ? requestsNoticesById.get(selectedAgendaTicket.recordId) || null
-        : null,
-    [selectedAgendaTicket, requestsNoticesById]
   );
 
   const syncOutcomeDraftFromTicket = (ticket: AgendaTicket) => {
@@ -4554,8 +4543,7 @@ export default function AgendaPanel({
                     </span>
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-white/15 text-teal-100 border border-white/20">
                       {selectedAgendaTicket.procedureType} رقم{' '}
-                      {selectedTicketLinkedRecord?.referenceNumber ||
-                        selectedAgendaTicket.referenceNumber}
+                      {selectedAgendaTicket.referenceNumber}
                     </span>
                   </div>
                   <h3 className="text-sm sm:text-base font-black text-white leading-snug">
@@ -5167,260 +5155,39 @@ export default function AgendaPanel({
                 )}
               </div>
 
-              {/* 2. Original Linked Record Details */}
-              {selectedTicketLinkedRecord ? (
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3.5">
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5 flex-wrap">
-                    <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-slate-900">
-                      <FileText className="w-4 h-4 text-amber-600" />
-                      <span>
-                        تفاصيل {selectedTicketLinkedRecord.procedureType} المرتبط
-                      </span>
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-black">
-                      {selectedTicketLinkedRecord.status}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                      <span className="text-[10px] text-slate-500 block">نوع الإجراء</span>
-                      <strong className="font-black text-slate-900">
-                        {selectedTicketLinkedRecord.procedureType}
-                      </strong>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                      <span className="text-[10px] text-slate-500 block">رقم الإجراء</span>
-                      <strong className="font-mono tabular-nums font-black text-slate-900">
-                        {selectedTicketLinkedRecord.referenceNumber}
-                      </strong>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                      <span className="text-[10px] text-slate-500 block">تاريخ التحرير</span>
-                      <strong className="font-mono tabular-nums font-bold text-slate-800">
-                        {selectedTicketLinkedRecord.issueDate}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">موضوع الإجراء</span>
-                      <strong className="text-slate-900 font-black">
-                        {selectedTicketLinkedRecord.subject}
-                      </strong>
-                    </div>
-                    {selectedTicketLinkedRecord.description && (
-                      <div className="pt-1 border-t border-slate-100">
-                        <span className="text-[10px] text-slate-500 block">الوصف / المضمون</span>
-                        <p className="text-slate-700 font-medium leading-relaxed whitespace-pre-line">
-                          {selectedTicketLinkedRecord.description}
-                        </p>
-                      </div>
-                    )}
-                    {selectedTicketLinkedRecord.notes && (
-                      <div className="pt-1 border-t border-slate-100">
-                        <span className="text-[10px] text-slate-500 block">ملاحظات</span>
-                        <p className="text-slate-600 leading-relaxed whitespace-pre-line">
-                          {selectedTicketLinkedRecord.notes}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Procedure-specific metadata */}
-                  {selectedTicketLinkedRecord.procedureType === 'طلب' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">الجهة المقدَّم إليها الطلب</span>
-                        <strong className="font-bold text-slate-900">
-                          {selectedTicketLinkedRecord.submittedAuthority || '-'}
-                        </strong>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">تاريخ تقديم الطلب</span>
-                        <strong className="font-mono tabular-nums font-bold text-slate-800">
-                          {selectedTicketLinkedRecord.submissionDate || '-'}
-                        </strong>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">قلم المحضرين المختص</span>
-                        <strong className="font-bold text-slate-900">
-                          {selectedTicketLinkedRecord.bailiffOffice || '-'}
-                        </strong>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">اسم المحضر المختص</span>
-                        <strong className="font-bold text-slate-900">
-                          {selectedTicketLinkedRecord.bailiffName || '-'}
-                        </strong>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">تاريخ التسليم للمحضرين</span>
-                        <strong className="font-mono tabular-nums font-bold text-slate-800">
-                          {selectedTicketLinkedRecord.bailiffDeliveryDate || '-'}
-                        </strong>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="text-[10px] text-slate-500 block">عنوان الإجراء</span>
-                        <strong className="font-bold text-slate-800">
-                          {selectedTicketLinkedRecord.serviceAddress || '-'}
-                        </strong>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Linked Entity (Case / Client / Company) */}
-                  {selectedTicketLinkedRecord.linkedEntityType &&
-                    selectedTicketLinkedRecord.linkedEntityId && (
-                      <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="text-[11px] font-black text-amber-800 flex items-center gap-1.5">
-                            {selectedTicketLinkedRecord.linkedEntityType === 'case' ? (
-                              <Briefcase className="w-3.5 h-3.5" />
-                            ) : selectedTicketLinkedRecord.linkedEntityType === 'client' ? (
-                              <UserIcon className="w-3.5 h-3.5" />
-                            ) : (
-                              <Building2 className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              مرتبط بـ
-                              {selectedTicketLinkedRecord.linkedEntityType === 'case'
-                                ? 'قضية'
-                                : selectedTicketLinkedRecord.linkedEntityType === 'client'
-                                ? 'موكل'
-                                : 'شركة'}
-                            </span>
-                          </div>
-                          <div className="text-xs font-black text-slate-900">
-                            {selectedTicketLinkedRecord.linkedEntityName}
-                          </div>
-                          {selectedTicketLinkedRecord.linkedEntitySubLabel && (
-                            <div className="text-[11px] text-slate-600">
-                              {selectedTicketLinkedRecord.linkedEntitySubLabel}
-                            </div>
-                          )}
-                        </div>
-
-                        {selectedTicketLinkedRecord.linkedEntityType === 'case' && onOpenCaseFile && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const cid = selectedTicketLinkedRecord.linkedEntityId;
-                              closeAgendaTicketModal();
-                              onOpenCaseFile(cid);
-                            }}
-                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 rounded-xl text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            <span>فتح ملف القضية</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                  {/* Scoped Attachments for Request / Warning ONLY (never shown for Announcements) */}
-                  {selectedTicketLinkedRecord.procedureType !== 'إعلان' &&
-                    Array.isArray(selectedTicketLinkedRecord.attachments) &&
-                    selectedTicketLinkedRecord.attachments.length > 0 && (
-                      <div className="space-y-2 pt-1">
-                        <div className="text-xs font-black text-slate-800">
-                          {selectedTicketLinkedRecord.procedureType === 'طلب'
-                            ? 'مستندات الطلب'
-                            : 'مستندات الإنذار'}{' '}
-                          ({selectedTicketLinkedRecord.attachments.length})
-                        </div>
-                        <div className="space-y-1.5">
-                          {selectedTicketLinkedRecord.attachments
-                            .filter(
-                              (att) =>
-                                att &&
-                                (!att.recordId || att.recordId === selectedTicketLinkedRecord.id) &&
-                                (!att.procedureType ||
-                                  att.procedureType === selectedTicketLinkedRecord.procedureType)
-                            )
-                            .map((att) => {
-                              const openHref = (() => {
-                                const raw = String(att.downloadURL || att.fileUrl || '').trim();
-                                if (!raw || raw === '#') return '#';
-                                return raw.startsWith('http://') || raw.startsWith('https://')
-                                  ? getProxiedUrl(raw)
-                                  : raw;
-                              })();
-                              return (
-                                <div
-                                  key={att.id}
-                                  className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                                >
-                                  <span className="font-bold text-slate-900 truncate">{att.name}</span>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => setTicketPreviewAttachment(att)}
-                                      className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <Eye className="w-3 h-3" />
-                                      <span>معاينة</span>
-                                    </button>
-                                    <a
-                                      href={openHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="px-2.5 py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
-                                    >
-                                      <ExternalLink className="w-3 h-3" />
-                                      <span>فتح</span>
-                                    </a>
-                                    <button
-                                      type="button"
-                                      onClick={() => void downloadFile(att)}
-                                      className="px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                      <span>تنزيل</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                        </div>
-                      </div>
-                    )}
+              {/* 2. Direct Open Action Replacing Embedded Linked Record Details */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs font-bold text-slate-700">
+                  الانتقال المباشر إلى السجل المرتبط في قسم الطلبات والإعلانات والإنذارات
                 </div>
-              ) : (
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 space-y-1">
-                  <div className="font-black">
-                    بيانات السجل المرتبط ({selectedAgendaTicket.procedureType} رقم{' '}
-                    {selectedAgendaTicket.referenceNumber})
-                  </div>
-                  {selectedAgendaTicket.linkedEntityName && (
-                    <div>العنصر المرتبط: {selectedAgendaTicket.linkedEntityName}</div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-              {onNavigateToTab ? (
                 <button
                   type="button"
                   onClick={() => {
+                    const targetRecordId = selectedAgendaTicket.recordId;
+                    const targetProcedureType = selectedAgendaTicket.procedureType;
                     closeAgendaTicketModal();
-                    onNavigateToTab('requests');
+                    if (onOpenLinkedRequestNotice) {
+                      onOpenLinkedRequestNotice(targetRecordId, targetProcedureType);
+                    } else {
+                      onNavigateToTab?.('requests');
+                    }
                   }}
-                  className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors shrink-0"
                 >
-                  <ScrollText className="w-3.5 h-3.5" />
-                  <span>فتح قسم الطلبات والإعلانات والإنذارات</span>
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>
+                    {selectedAgendaTicket.procedureType === 'طلب'
+                      ? 'فتح الطلب'
+                      : selectedAgendaTicket.procedureType === 'إعلان'
+                      ? 'فتح الإعلان'
+                      : 'فتح الإنذار'}
+                  </span>
                 </button>
-              ) : (
-                <span />
-              )}
+              </div>
+            </div>
 
+            {/* Footer */}
+            <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={closeAgendaTicketModal}
@@ -5494,25 +5261,6 @@ export default function AgendaPanel({
           </div>
         </div>
       )}
-
-      {ticketPreviewAttachment && (
-        <DocumentViewerModal
-          file={{
-            id: ticketPreviewAttachment.id,
-            name: ticketPreviewAttachment.name,
-            type: ticketPreviewAttachment.type,
-            category:
-              ticketPreviewAttachment.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار',
-            size: ticketPreviewAttachment.size,
-            uploadDate: ticketPreviewAttachment.uploadDate,
-            uploadedBy: ticketPreviewAttachment.uploadedBy,
-            fileUrl: ticketPreviewAttachment.fileUrl,
-            downloadURL: ticketPreviewAttachment.downloadURL
-          }}
-          onClose={() => setTicketPreviewAttachment(null)}
-        />
-      )}
-
     </div>
   );
 }

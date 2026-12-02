@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ScrollText,
   FileText,
@@ -89,6 +89,12 @@ interface RequestsNoticesPanelProps {
     procedureType: 'طلب' | 'إنذار',
     attachments: RequestNoticeAttachment[]
   ) => Promise<RequestNoticeRecord>;
+  isRecordsLoaded?: boolean;
+  initialRecordToOpen?: {
+    recordId: string;
+    procedureType?: RequestNoticeProcedureType;
+  } | null;
+  onClearInitialRecordToOpen?: () => void;
 }
 
 interface TabFilterState {
@@ -340,7 +346,12 @@ function getAttachmentTypeBadge(type: RequestNoticeAttachment['type']): {
 function getAttachmentOpenHref(att: RequestNoticeAttachment): string {
   const raw = String(att.downloadURL || att.fileUrl || '').trim();
   if (!raw || raw === '#') return '#';
-  return raw.startsWith('http://') || raw.startsWith('https://') ? getProxiedUrl(raw) : raw;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    const proxied = getProxiedUrl(raw);
+    const safeName = encodeURIComponent(att.name || 'document');
+    return proxied.includes('?') ? `${proxied}&filename=${safeName}` : `${proxied}?filename=${safeName}`;
+  }
+  return raw;
 }
 
 interface SharedLinkedFields {
@@ -498,7 +509,10 @@ export default function RequestsNoticesPanel({
   onSaveAgendaTicket,
   onUpdateAgendaTicketStatus,
   onDeleteAgendaTicket,
-  onUpdateAttachments
+  onUpdateAttachments,
+  isRecordsLoaded = true,
+  initialRecordToOpen = null,
+  onClearInitialRecordToOpen
 }: RequestsNoticesPanelProps) {
   const [activeTab, setActiveTab] = useState<RequestsSectionTab>('requests');
 
@@ -559,6 +573,7 @@ export default function RequestsNoticesPanel({
 
   // Confirmed database save success banner (shown ONLY after confirmed Firestore save)
   const [confirmedSuccessMessage, setConfirmedSuccessMessage] = useState<string | null>(null);
+  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
 
   // Record Details Modal State
   const [detailsRecordId, setDetailsRecordId] = useState<string | null>(null);
@@ -622,8 +637,60 @@ export default function RequestsNoticesPanel({
     return found;
   }, [records, docsModalRecordId]);
 
+  useEffect(() => {
+    if (!initialRecordToOpen || !initialRecordToOpen.recordId) return;
+    if (isRecordsLoaded === false) return;
+
+    const matched = (records || []).find((r) => r.id === initialRecordToOpen.recordId);
+
+    setActiveFormModal(null);
+    setEditingRecord(null);
+    setFormRecordId('');
+    setDocsModalRecordId(null);
+    setTicketModalRecordId(null);
+    setEditingStandaloneTicket(null);
+    setTicketPendingDelete(null);
+    setPreviewAttachment(null);
+    setDetailsFeedbackMessage(null);
+    setDetailsErrorMessage(null);
+
+    if (matched) {
+      setDeepLinkError(null);
+      setActiveTab(getRecordTabKey(matched));
+      setDetailsRecordId(matched.id);
+    } else {
+      if (
+        initialRecordToOpen.procedureType &&
+        PROCEDURE_TYPE_TO_TAB[initialRecordToOpen.procedureType]
+      ) {
+        setActiveTab(PROCEDURE_TYPE_TO_TAB[initialRecordToOpen.procedureType]);
+      }
+      setDetailsRecordId(null);
+      setDeepLinkError(
+        `تعذر العثور على ${
+          initialRecordToOpen.procedureType || 'السجل'
+        } المرتبط بالتذكرة في قاعدة البيانات (المعرّف: ${initialRecordToOpen.recordId}).`
+      );
+    }
+
+    onClearInitialRecordToOpen?.();
+  }, [initialRecordToOpen, records, isRecordsLoaded, onClearInitialRecordToOpen]);
+
+  useEffect(() => {
+    if (!activeFormModal || !editingRecord) return;
+    if (isSaving || isUploadingFormFiles || isUpdatingDocsModal) return;
+    const latest = (records || []).find((r) => r.id === editingRecord.id);
+    if (!latest || latest === editingRecord) return;
+    setEditingRecord(latest);
+    if (latest.procedureType === 'طلب') {
+      setRequestAttachments(getScopedRecordAttachments(latest));
+    } else if (latest.procedureType === 'إنذار') {
+      setWarningAttachments(getScopedRecordAttachments(latest));
+    }
+  }, [records, activeFormModal, editingRecord, isSaving, isUploadingFormFiles, isUpdatingDocsModal]);
+
   const handleCloseModal = () => {
-    if (isSaving || isUploadingFormFiles || ticketModalRecordId || ticketPendingDelete) return;
+    if (isSaving || isUploadingFormFiles || isUpdatingDocsModal || ticketModalRecordId || ticketPendingDelete) return;
     setActiveFormModal(null);
     setEditingRecord(null);
     setFormRecordId('');
@@ -1233,8 +1300,9 @@ export default function RequestsNoticesPanel({
     const files: File[] = Array.from(e.target.files || []);
     e.target.value = '';
     if (files.length === 0) return;
+    if (isUploadingFormFiles || isUpdatingDocsModal || isSaving) return;
 
-    const currentRecordId = formRecordId || editingRecord?.id;
+    const currentRecordId = editingRecord?.id || formRecordId;
     if (!currentRecordId) {
       setFormUploadError('تعذر تحديد معرّف السجل لربط المستندات.');
       return;
@@ -1244,56 +1312,154 @@ export default function RequestsNoticesPanel({
     setFormUploadSuccess(null);
     setIsUploadingFormFiles(true);
 
-    const uploadedItems: RequestNoticeAttachment[] = [];
-    const failedErrors: string[] = [];
+    try {
+      const uploadedItems: RequestNoticeAttachment[] = [];
+      const failedErrors: string[] = [];
 
-    for (const file of files) {
-      try {
-        const attachment = await uploadAndVerifyRequestNoticeFile(file, {
-          recordId: currentRecordId,
-          procedureType: kind,
-          uploadedById: currentUser?.id,
-          uploadedBy: currentUser?.fullName
-        });
-        uploadedItems.push(attachment);
-      } catch (err: any) {
-        failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
+      for (const file of files) {
+        try {
+          const attachment = await uploadAndVerifyRequestNoticeFile(file, {
+            recordId: currentRecordId,
+            procedureType: kind,
+            uploadedById: currentUser?.id,
+            uploadedBy: currentUser?.fullName
+          });
+          uploadedItems.push(attachment);
+        } catch (err: any) {
+          failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
+        }
       }
-    }
 
-    if (uploadedItems.length > 0) {
-      if (kind === 'طلب') {
-        setRequestAttachments((prev) =>
-          sanitizeRequestNoticeAttachments(currentRecordId, 'طلب', [...prev, ...uploadedItems])
-        );
-      } else {
-        setWarningAttachments((prev) =>
-          sanitizeRequestNoticeAttachments(currentRecordId, 'إنذار', [...prev, ...uploadedItems])
-        );
+      if (uploadedItems.length > 0) {
+        const currentList = kind === 'طلب' ? requestAttachments : warningAttachments;
+        const merged = sanitizeRequestNoticeAttachments(currentRecordId, kind, [
+          ...currentList,
+          ...uploadedItems
+        ]);
+
+        if (editingRecord) {
+          try {
+            const saved = onUpdateAttachments
+              ? await onUpdateAttachments(editingRecord.id, kind, merged)
+              : await onSaveRecord(
+                  {
+                    ...editingRecord,
+                    attachments: merged,
+                    updatedAt: new Date().toISOString()
+                  },
+                  true
+                );
+
+            const verifiedAttachments = getScopedRecordAttachments(saved);
+            const verifiedIds = new Set(verifiedAttachments.map((a) => a.id));
+            for (const item of uploadedItems) {
+              if (!verifiedIds.has(item.id)) {
+                throw new Error('لم يتم تأكيد حفظ جميع روابط المستندات المرفوعة في قاعدة البيانات.');
+              }
+            }
+
+            setEditingRecord(saved);
+            if (kind === 'طلب') {
+              setRequestAttachments(verifiedAttachments);
+            } else {
+              setWarningAttachments(verifiedAttachments);
+            }
+
+            if (failedErrors.length > 0) {
+              setFormUploadError(
+                `تم رفع وحفظ (${uploadedItems.length}) مستندات في السحابة وقاعدة البيانات، وتعذر رفع: ${failedErrors.join(' | ')}`
+              );
+            } else {
+              setFormUploadSuccess(
+                `تم رفع ${
+                  uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+                } إلى Cloudflare R2 وتأكيد حفظ الربط في قاعدة البيانات بنجاح.`
+              );
+            }
+          } catch (saveErr: any) {
+            setFormUploadError(
+              saveErr?.message ||
+                'تم رفع الملف إلى التخزين السحابي، لكن تعذر تأكيد حفظ رابطه في قاعدة البيانات. لم يتم اعتماد الحفظ.'
+            );
+          }
+        } else {
+          if (kind === 'طلب') {
+            setRequestAttachments(merged);
+          } else {
+            setWarningAttachments(merged);
+          }
+
+          if (failedErrors.length > 0) {
+            setFormUploadError(
+              `تم رفع (${uploadedItems.length}) مستندات إلى Cloudflare R2، وتعذر رفع: ${failedErrors.join(' | ')}`
+            );
+          } else {
+            setFormUploadSuccess(
+              `تم رفع ${
+                uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+              } إلى Cloudflare R2 والتحقق من الرابط بنجاح. اضغط على «حفظ ${
+                kind === 'طلب' ? 'الطلب' : 'الإنذار'
+              }» لتثبيت السجل ومستنداته في قاعدة البيانات.`
+            );
+          }
+        }
+      } else if (failedErrors.length > 0) {
+        setFormUploadError(failedErrors.join(' | '));
       }
+    } finally {
+      setIsUploadingFormFiles(false);
     }
-
-    if (failedErrors.length > 0) {
-      setFormUploadError(failedErrors.join(' | '));
-    } else if (uploadedItems.length > 0) {
-      setFormUploadSuccess(
-        `تم رفع ${
-          uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
-        } والتحقق من حفظ الملف ورابطه بنجاح. يرجى الضغط على «حفظ» لحفظ الربط في قاعدة البيانات.`
-      );
-    }
-
-    setIsUploadingFormFiles(false);
   };
 
-  const handleRemoveFormAttachment = (kind: 'طلب' | 'إنذار', attachmentId: string) => {
-    if (isUploadingFormFiles || isSaving) return;
+  const handleRemoveFormAttachment = async (kind: 'طلب' | 'إنذار', attachmentId: string) => {
+    if (isUploadingFormFiles || isUpdatingDocsModal || isSaving) return;
     setFormUploadError(null);
     setFormUploadSuccess(null);
-    if (kind === 'طلب') {
-      setRequestAttachments((prev) => prev.filter((att) => att.id !== attachmentId));
-    } else {
-      setWarningAttachments((prev) => prev.filter((att) => att.id !== attachmentId));
+
+    const currentList = kind === 'طلب' ? requestAttachments : warningAttachments;
+    const remaining = currentList.filter((att) => att.id !== attachmentId);
+
+    if (!editingRecord) {
+      if (kind === 'طلب') {
+        setRequestAttachments(remaining);
+      } else {
+        setWarningAttachments(remaining);
+      }
+      setFormUploadSuccess('تمت إزالة المستند المحدد من المسودة بنجاح.');
+      return;
+    }
+
+    setIsUpdatingDocsModal(true);
+    try {
+      const saved = onUpdateAttachments
+        ? await onUpdateAttachments(editingRecord.id, kind, remaining)
+        : await onSaveRecord(
+            {
+              ...editingRecord,
+              attachments: remaining,
+              updatedAt: new Date().toISOString()
+            },
+            true
+          );
+
+      const verifiedAttachments = getScopedRecordAttachments(saved);
+      if (verifiedAttachments.some((a) => a.id === attachmentId)) {
+        throw new Error('لم يتم تأكيد حذف المستند من قاعدة البيانات.');
+      }
+
+      setEditingRecord(saved);
+      if (kind === 'طلب') {
+        setRequestAttachments(verifiedAttachments);
+      } else {
+        setWarningAttachments(verifiedAttachments);
+      }
+      setFormUploadSuccess(
+        'تم حذف المستند وتأكيد تحديث القائمة في قاعدة البيانات بنجاح دون التأثير على باقي المستندات.'
+      );
+    } catch (err: any) {
+      setFormUploadError(err?.message || 'تعذر حذف المستند من قاعدة البيانات.');
+    } finally {
+      setIsUpdatingDocsModal(false);
     }
   };
 
@@ -1301,6 +1467,7 @@ export default function RequestsNoticesPanel({
     const files: File[] = Array.from(e.target.files || []);
     e.target.value = '';
     if (files.length === 0 || !docsModalRecord || docsModalRecord.procedureType === 'إعلان') return;
+    if (isUploadingDocsModal || isUpdatingDocsModal) return;
 
     const targetId = docsModalRecord.id;
     const targetType: 'طلب' | 'إنذار' = docsModalRecord.procedureType;
@@ -1309,62 +1476,72 @@ export default function RequestsNoticesPanel({
     setDocsModalSuccess(null);
     setIsUploadingDocsModal(true);
 
-    const uploadedItems: RequestNoticeAttachment[] = [];
-    const failedErrors: string[] = [];
+    try {
+      const uploadedItems: RequestNoticeAttachment[] = [];
+      const failedErrors: string[] = [];
 
-    for (const file of files) {
-      try {
-        const attachment = await uploadAndVerifyRequestNoticeFile(file, {
-          recordId: targetId,
-          procedureType: targetType,
-          uploadedById: currentUser?.id,
-          uploadedBy: currentUser?.fullName
-        });
-        uploadedItems.push(attachment);
-      } catch (err: any) {
-        failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
-      }
-    }
-
-    if (uploadedItems.length > 0) {
-      const existing = getScopedRecordAttachments(docsModalRecord);
-      const merged = sanitizeRequestNoticeAttachments(targetId, targetType, [...existing, ...uploadedItems]);
-      try {
-        if (onUpdateAttachments) {
-          await onUpdateAttachments(targetId, targetType, merged);
-        } else {
-          await onSaveRecord(
-            {
-              ...docsModalRecord,
-              attachments: merged,
-              updatedAt: new Date().toISOString()
-            },
-            true
-          );
+      for (const file of files) {
+        try {
+          const attachment = await uploadAndVerifyRequestNoticeFile(file, {
+            recordId: targetId,
+            procedureType: targetType,
+            uploadedById: currentUser?.id,
+            uploadedBy: currentUser?.fullName
+          });
+          uploadedItems.push(attachment);
+        } catch (err: any) {
+          failedErrors.push(`${file.name}: ${err?.message || 'فشل الرفع أو التحقق من الرابط.'}`);
         }
+      }
 
-        if (failedErrors.length > 0) {
+      if (uploadedItems.length > 0) {
+        const existing = getScopedRecordAttachments(docsModalRecord);
+        const merged = sanitizeRequestNoticeAttachments(targetId, targetType, [
+          ...existing,
+          ...uploadedItems
+        ]);
+        try {
+          const saved = onUpdateAttachments
+            ? await onUpdateAttachments(targetId, targetType, merged)
+            : await onSaveRecord(
+                {
+                  ...docsModalRecord,
+                  attachments: merged,
+                  updatedAt: new Date().toISOString()
+                },
+                true
+              );
+
+          const verifiedIds = new Set(getScopedRecordAttachments(saved).map((a) => a.id));
+          for (const item of uploadedItems) {
+            if (!verifiedIds.has(item.id)) {
+              throw new Error('لم يتم تأكيد حفظ جميع روابط المستندات المرفوعة في قاعدة البيانات.');
+            }
+          }
+
+          if (failedErrors.length > 0) {
+            setDocsModalError(
+              `تم حفظ (${uploadedItems.length}) مستندات، وتعذر رفع: ${failedErrors.join(' | ')}`
+            );
+          } else {
+            setDocsModalSuccess(
+              `تم رفع ${
+                uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+              } إلى Cloudflare R2 وتأكيد حفظ روابطها في قاعدة البيانات بنجاح.`
+            );
+          }
+        } catch (saveErr: any) {
           setDocsModalError(
-            `تم حفظ (${uploadedItems.length}) مستندات، وتعذر رفع: ${failedErrors.join(' | ')}`
-          );
-        } else {
-          setDocsModalSuccess(
-            `تم رفع ${
-              uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
-            } وحفظها وتأكيد روابطها في قاعدة البيانات بنجاح.`
+            saveErr?.message ||
+              'تم رفع الملف لكن تعذر تأكيد حفظ رابطه في قاعدة البيانات. لم يتم اعتماد الحفظ.'
           );
         }
-      } catch (saveErr: any) {
-        setDocsModalError(
-          saveErr?.message ||
-            'تم رفع الملف لكن تعذر تأكيد حفظ رابطه في قاعدة البيانات. لم يتم اعتماد الحفظ.'
-        );
+      } else if (failedErrors.length > 0) {
+        setDocsModalError(failedErrors.join(' | '));
       }
-    } else if (failedErrors.length > 0) {
-      setDocsModalError(failedErrors.join(' | '));
+    } finally {
+      setIsUploadingDocsModal(false);
     }
-
-    setIsUploadingDocsModal(false);
   };
 
   const handleDocsModalDelete = async (attachmentId: string) => {
@@ -1380,17 +1557,19 @@ export default function RequestsNoticesPanel({
     setIsUpdatingDocsModal(true);
 
     try {
-      if (onUpdateAttachments) {
-        await onUpdateAttachments(targetId, targetType, remaining);
-      } else {
-        await onSaveRecord(
-          {
-            ...docsModalRecord,
-            attachments: remaining,
-            updatedAt: new Date().toISOString()
-          },
-          true
-        );
+      const saved = onUpdateAttachments
+        ? await onUpdateAttachments(targetId, targetType, remaining)
+        : await onSaveRecord(
+            {
+              ...docsModalRecord,
+              attachments: remaining,
+              updatedAt: new Date().toISOString()
+            },
+            true
+          );
+
+      if (getScopedRecordAttachments(saved).some((a) => a.id === attachmentId)) {
+        throw new Error('لم يتم تأكيد حذف المستند من قاعدة البيانات.');
       }
       setDocsModalSuccess('تم حذف المستند وتأكيد تحديث القائمة في قاعدة البيانات بنجاح.');
     } catch (err: any) {
@@ -1485,6 +1664,23 @@ export default function RequestsNoticesPanel({
 
     try {
       const saved = await onSaveRecord(recordToSave, wasEdit);
+
+      if (
+        recordToSave.procedureType !== 'إعلان' &&
+        Array.isArray(recordToSave.attachments) &&
+        recordToSave.attachments.length > 0
+      ) {
+        const savedAttachmentIds = new Set(
+          getScopedRecordAttachments(saved).map((att) => att.id)
+        );
+        for (const expectedAtt of recordToSave.attachments) {
+          if (!savedAttachmentIds.has(expectedAtt.id)) {
+            throw new Error(
+              'تم حفظ السجل لكن لم يتم تأكيد حفظ جميع المستندات المرفقة به في قاعدة البيانات.'
+            );
+          }
+        }
+      }
 
       const savedTicketTitles: string[] = [];
       if (ticketDraft.enabled && onSaveAgendaTicket) {
@@ -1626,7 +1822,7 @@ export default function RequestsNoticesPanel({
   // Dedicated Submit Handler 1: Requests ONLY ('طلب' -> 'requests')
   const handleSubmitRequestForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingRef.current || isSaving || isUploadingFormFiles) return;
+    if (isSubmittingRef.current || isSaving || isUploadingFormFiles || isUpdatingDocsModal) return;
 
     setFormError(null);
     const trimmedRef = requestFormState.referenceNumber.trim();
@@ -1811,7 +2007,7 @@ export default function RequestsNoticesPanel({
   // Dedicated Submit Handler 3: Warnings ONLY ('إنذار' -> 'warnings')
   const handleSubmitWarningForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingRef.current || isSaving || isUploadingFormFiles) return;
+    if (isSubmittingRef.current || isSaving || isUploadingFormFiles || isUpdatingDocsModal) return;
 
     setFormError(null);
     const trimmedRef = warningFormState.referenceNumber.trim();
@@ -2086,7 +2282,7 @@ export default function RequestsNoticesPanel({
 
             <button
               type="button"
-              disabled={isUploadingFormFiles || isSaving}
+              disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
               onClick={() => inputRef.current?.click()}
               className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
             >
@@ -2190,8 +2386,8 @@ export default function RequestsNoticesPanel({
                       </button>
                       <button
                         type="button"
-                        disabled={isUploadingFormFiles || isSaving}
-                        onClick={() => handleRemoveFormAttachment(kind, att.id)}
+                        disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
+                        onClick={() => void handleRemoveFormAttachment(kind, att.id)}
                         className="min-h-[32px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -2816,6 +3012,26 @@ export default function RequestsNoticesPanel({
         </div>
       )}
 
+      {deepLinkError && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs sm:text-sm text-rose-900 shadow-xs"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="font-bold">{deepLinkError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeepLinkError(null)}
+            aria-label="إغلاق التنبيه"
+            className="p-1.5 text-rose-700 hover:bg-rose-100 rounded-lg cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Main Navigation Tabs */}
       <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-xs">
         <div
@@ -3292,7 +3508,7 @@ export default function RequestsNoticesPanel({
             <SecondaryButton
               type="button"
               onClick={handleCloseModal}
-              disabled={isSaving || isUploadingFormFiles}
+              disabled={isSaving || isUploadingFormFiles || isUpdatingDocsModal}
             >
               إلغاء
             </SecondaryButton>
@@ -3301,7 +3517,7 @@ export default function RequestsNoticesPanel({
               form="request-only-form"
               icon={Save}
               isLoading={isSaving}
-              disabled={isSaving || isUploadingFormFiles}
+              disabled={isSaving || isUploadingFormFiles || isUpdatingDocsModal}
             >
               {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ الطلب'}
             </PrimaryButton>
@@ -3725,7 +3941,7 @@ export default function RequestsNoticesPanel({
             <SecondaryButton
               type="button"
               onClick={handleCloseModal}
-              disabled={isSaving || isUploadingFormFiles}
+              disabled={isSaving || isUploadingFormFiles || isUpdatingDocsModal}
             >
               إلغاء
             </SecondaryButton>
@@ -3734,7 +3950,7 @@ export default function RequestsNoticesPanel({
               form="warning-only-form"
               icon={Save}
               isLoading={isSaving}
-              disabled={isSaving || isUploadingFormFiles}
+              disabled={isSaving || isUploadingFormFiles || isUpdatingDocsModal}
             >
               {isSaving ? 'جاري الحفظ والتأكيد...' : 'حفظ الإنذار'}
             </PrimaryButton>

@@ -194,7 +194,10 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
         // 2. Check if it's a real HTTP or Blob URL
         const hasRealUrl = fileUrl && fileUrl !== '#' && (fileUrl.startsWith('http') || fileUrl.startsWith('blob:'));
         if (hasRealUrl && isMounted) {
-          const proxied = fileUrl.startsWith('http') ? getProxiedUrl(fileUrl) : fileUrl;
+          let proxied = fileUrl.startsWith('http') ? getProxiedUrl(fileUrl) : fileUrl;
+          if (fileUrl.startsWith('http') && proxied.startsWith('/api/proxy') && file.name) {
+            proxied += `${proxied.includes('?') ? '&' : '?'}filename=${encodeURIComponent(file.name)}`;
+          }
           setResolvedUrl(proxied);
           setIsLoading(false);
           return;
@@ -241,7 +244,7 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
 
   const fileName = file.name || 'مستند';
   const isPdf = file.type === 'pdf' || fileName.toLowerCase().endsWith('.pdf');
-  const isImage = file.type === 'image' || /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(fileName);
+  const isImage = file.type === 'image' || /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(fileName);
   const isWord = file.type === 'word' || file.type === 'doc' || /\.(doc|docx)$/i.test(fileName);
 
   // Zoom handlers for images

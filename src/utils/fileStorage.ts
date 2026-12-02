@@ -451,7 +451,8 @@ export async function downloadFile(file: {
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
         return;
       }
-    } catch (fetchErr) {
+      throw new Error(`فشل تنزيل الملف من التخزين السحابي (HTTP ${response.status}).`);
+    } catch (fetchErr: any) {
       console.warn('[downloadFile] Fetch error, falling back to direct target:', fetchErr);
     }
 
@@ -561,22 +562,59 @@ export async function uploadAndVerifyRequestNoticeFile(
     }
   }
 
-  // 1. Upload to Cloudflare R2 (presigned URL + /api/upload server fallback)
-  const downloadURL = await uploadToR2(fileToUpload);
-  if (!downloadURL || (!downloadURL.startsWith('http://') && !downloadURL.startsWith('https://'))) {
-    throw new Error('لم يتم استلام رابط تخزين سحابي صالح للملف.');
+  // 1. Upload directly through the server R2 endpoint scoped to this recordId (avoids browser CORS issues with presigned PUT)
+  let downloadURL = '';
+  let resolvedStorageKey = '';
+
+  const formData = new FormData();
+  formData.append('file', fileToUpload, fileToUpload.name);
+
+  const serverUploadEndpoint = `/api/upload?scope=requests_notices&recordId=${encodeURIComponent(
+    params.recordId
+  )}&filename=${encodeURIComponent(file.name)}`;
+
+  const serverResponse = await fetch(serverUploadEndpoint, {
+    method: 'POST',
+    body: formData
+  });
+
+  if (serverResponse.ok) {
+    const uploadResult = await serverResponse.json();
+    downloadURL = String(uploadResult?.downloadURL || uploadResult?.url || '').trim();
+    resolvedStorageKey = String(uploadResult?.key || '').trim();
+  } else {
+    const errText = await serverResponse.text().catch(() => '');
+    throw new Error(
+      `فشل رفع الملف "${file.name}" إلى وحدة التخزين السحابية Cloudflare R2: ${
+        errText || serverResponse.statusText
+      }`
+    );
   }
 
-  // 2. Verify that the uploaded file is actually accessible through the app storage proxy
-  const verifyUrl = getProxiedUrl(downloadURL);
+  if (!downloadURL || (!downloadURL.startsWith('http://') && !downloadURL.startsWith('https://'))) {
+    throw new Error('لم يتم استلام رابط تخزين سحابي صالح من Cloudflare R2 للملف.');
+  }
+
+  if (!resolvedStorageKey) {
+    try {
+      const parsed = new URL(downloadURL);
+      resolvedStorageKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+    } catch {
+      resolvedStorageKey = `requests_notices/${params.recordId}`;
+    }
+  }
+
+  // 2. Verify that the uploaded file is genuinely stored in R2 and readable through the app storage proxy
+  const verifyBase = getProxiedUrl(downloadURL);
+  const verifyUrl = `${verifyBase}${verifyBase.includes('?') ? '&' : '?'}filename=${encodeURIComponent(file.name)}`;
   const verifyResponse = await fetch(verifyUrl, { method: 'HEAD' });
   if (!verifyResponse.ok) {
-    throw new Error('تعذر التحقق من حفظ الملف والوصول إلى رابطه في التخزين السحابي.');
+    throw new Error('تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم.');
   }
 
   const attachmentId = `rnatt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-  // 3. Cache blob in IndexedDB for instant local preview/download
+  // 3. Cache blob in IndexedDB for instant local preview/download (cloud URL remains primary across devices)
   try {
     await saveFileToIndexedDB(attachmentId, fileToUpload);
   } catch {
@@ -597,12 +635,12 @@ export async function uploadAndVerifyRequestNoticeFile(
     procedureType: params.procedureType,
     name: file.name,
     type: detectedType,
-    mimeType: file.type || '',
+    mimeType: file.type || verifyResponse.headers.get('content-type') || '',
     size: formatAttachmentSize(fileToUpload.size),
     sizeBytes: fileToUpload.size,
     fileUrl: downloadURL,
     downloadURL,
-    storagePath: `requests_notices/${params.recordId}/${attachmentId}`,
+    storagePath: resolvedStorageKey,
     uploadDate,
     uploadedAt: nowIso,
     uploadedById: params.uploadedById || '',
