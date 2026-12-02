@@ -254,7 +254,7 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
 
   // Print Handler
   const handlePrint = () => {
-    if (isSimulated || isWord) {
+    if (isSimulated) {
       const printWin = window.open('', '_blank');
       if (printWin) {
         printWin.document.write(`

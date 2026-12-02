@@ -2302,11 +2302,6 @@ export default function AgendaPanel({
                       <h5 className="text-xs sm:text-sm font-black text-slate-900 leading-snug">
                         {ticket.title}
                       </h5>
-                      {linkedRecord?.subject && (
-                        <div className="text-[11px] font-bold text-slate-600 truncate">
-                          موضوع {ticket.procedureType}: {linkedRecord.subject}
-                        </div>
-                      )}
                       {ticket.followUpDetails && (
                         <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
                           {ticket.followUpDetails}
@@ -2387,10 +2382,34 @@ export default function AgendaPanel({
                       )}
                     </div>
 
-                    <span className="text-[10px] font-black text-teal-700 inline-flex items-center gap-1 shrink-0">
-                      <Eye className="w-3 h-3" />
-                      <span>عرض / تعديل التذكرة</span>
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onOpenLinkedRequestNotice) {
+                            onOpenLinkedRequestNotice(ticket.recordId, ticket.procedureType);
+                          } else {
+                            onNavigateToTab?.('requests');
+                          }
+                        }}
+                        className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[10px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors shadow-3xs"
+                      >
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <span>
+                          {ticket.procedureType === 'طلب'
+                            ? 'فتح الطلب'
+                            : ticket.procedureType === 'إعلان'
+                            ? 'فتح الإعلان'
+                            : 'فتح الإنذار'}
+                        </span>
+                      </button>
+
+                      <span className="text-[10px] font-black text-teal-700 inline-flex items-center gap-1 shrink-0">
+                        <Eye className="w-3 h-3" />
+                        <span>التذكرة</span>
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
@@ -4821,9 +4840,9 @@ export default function AgendaPanel({
                         </strong>
                       </div>
                       <div className="bg-white rounded-xl border border-teal-100 p-2.5">
-                        <span className="text-[10px] text-slate-500 block">معرّف السجل الأصلي المرتبط</span>
-                        <strong className="font-mono text-[11px] text-slate-700 break-all">
-                          {selectedAgendaTicket.recordId}
+                        <span className="text-[10px] text-slate-500 block">الجهة / العنصر المرتبط</span>
+                        <strong className="font-bold text-xs text-slate-800 block truncate">
+                          {selectedAgendaTicket.linkedEntityName || 'بدون ارتباط'}
                         </strong>
                       </div>
                     </div>

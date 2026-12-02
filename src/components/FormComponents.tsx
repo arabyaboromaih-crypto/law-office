@@ -22,6 +22,7 @@ interface BaseModalProps {
   bodyClassName?: string;
   headerClassName?: string;
   subHeader?: React.ReactNode;
+  zIndexClass?: string;
 }
 
 export const BaseModal: React.FC<BaseModalProps> = ({
@@ -35,7 +36,8 @@ export const BaseModal: React.FC<BaseModalProps> = ({
   footerActions,
   bodyClassName,
   headerClassName,
-  subHeader
+  subHeader,
+  zIndexClass = 'z-50'
 }) => {
   const sizeClasses = {
     sm: 'max-w-md',
@@ -60,7 +62,7 @@ export const BaseModal: React.FC<BaseModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden p-3 sm:p-4 lg:p-6" dir="rtl">
+        <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center overflow-hidden p-3 sm:p-4 lg:p-6`} dir="rtl">
           {/* High-performance, lag-free backdrop overlay without CPU-intensive backdrop-filter blur */}
           <motion.div
             initial={{ opacity: 0 }}

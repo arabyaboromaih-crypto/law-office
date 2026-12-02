@@ -447,22 +447,36 @@ ${JSON.stringify(caseData, null, 2)}
 
       // Case C: Any HTTP/HTTPS storage URL (Stream directly using standard fetch)
       if (decodedUrl.startsWith("http")) {
-        console.log(`[Server Proxy]: Fetching and streaming URL: ${decodedUrl}`);
-        const response = await fetch(decodedUrl);
+        console.log(`[Server Proxy]: ${req.method} URL: ${decodedUrl}`);
+        const response = await fetch(decodedUrl, {
+          method: req.method === "HEAD" ? "HEAD" : "GET",
+        });
         if (!response.ok) {
           return res.status(response.status).send("Failed to fetch file from storage");
         }
 
-        const detectedType = getMimeFromPath(decodedUrl) || response.headers.get("content-type") || "application/octet-stream";
+        const isDownload = req.query.download === "1" || req.query.download === "true";
+        const queryFilename = (req.query.filename as string) || path.basename(decodedUrl.split("?")[0]) || "document";
+        const detectedType =
+          getMimeFromPath(decodedUrl) ||
+          getMimeFromPath(queryFilename) ||
+          response.headers.get("content-type") ||
+          "application/octet-stream";
+
         res.setHeader("Content-Type", detectedType);
         const contentLength = response.headers.get("content-length");
         if (contentLength) {
           res.setHeader("Content-Length", contentLength);
         }
-        res.setHeader("Content-Disposition", "inline");
+        res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
         res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "*");
         res.setHeader("Cache-Control", "public, max-age=86400");
 
+        if (req.method === "HEAD") {
+          return res.status(200).end();
+        }
         const arrayBuffer = await response.arrayBuffer();
         return res.send(Buffer.from(arrayBuffer));
       }

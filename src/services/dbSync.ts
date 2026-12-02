@@ -892,6 +892,18 @@ export async function restoreFullSystemBackup(backupData: FullSystemBackupPayloa
   }
 }
 
+export async function fetchRequestNoticeById(recordId: string): Promise<RequestNoticeRecord | null> {
+  if (!recordId) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'requests_notices', recordId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as any) } as RequestNoticeRecord;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `requests_notices/${recordId}`);
+    return null;
+  }
+}
+
 export function normalizeRequestNoticeComparable(value?: string): string {
   if (!value) return '';
   return String(value)

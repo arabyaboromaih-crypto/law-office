@@ -56,7 +56,11 @@ import {
 import { BaseModal, FormCard, FormField, FormGrid, PrimaryButton, SecondaryButton } from './FormComponents';
 import DocumentViewerModal from './DocumentViewerModal';
 import { useBackHandler } from '../utils/navigationManager';
-import { normalizeRequestNoticeComparable, sanitizeRequestNoticeAttachments } from '../services/dbSync';
+import {
+  fetchRequestNoticeById,
+  normalizeRequestNoticeComparable,
+  sanitizeRequestNoticeAttachments
+} from '../services/dbSync';
 import {
   REQUEST_NOTICE_ALLOWED_EXTENSIONS,
   downloadFile,
@@ -577,6 +581,7 @@ export default function RequestsNoticesPanel({
 
   // Record Details Modal State
   const [detailsRecordId, setDetailsRecordId] = useState<string | null>(null);
+  const [deepLinkedFallbackRecord, setDeepLinkedFallbackRecord] = useState<RequestNoticeRecord | null>(null);
 
   // Dedicated Add / Edit Follow-up Ticket Modal State (opened via «إضافة تذكرة للأجندة» or «تعديل التذكرة»)
   const [ticketModalRecordId, setTicketModalRecordId] = useState<string | null>(null);
@@ -622,26 +627,37 @@ export default function RequestsNoticesPanel({
 
   const detailsRecord = useMemo(() => {
     if (!detailsRecordId) return null;
-    return records.find((r) => r.id === detailsRecordId) || null;
-  }, [records, detailsRecordId]);
+    return (
+      records.find((r) => r.id === detailsRecordId) ||
+      (deepLinkedFallbackRecord?.id === detailsRecordId ? deepLinkedFallbackRecord : null)
+    );
+  }, [records, detailsRecordId, deepLinkedFallbackRecord]);
 
   const ticketModalRecord = useMemo(() => {
     if (!ticketModalRecordId) return null;
-    return records.find((r) => r.id === ticketModalRecordId) || null;
-  }, [records, ticketModalRecordId]);
+    return (
+      records.find((r) => r.id === ticketModalRecordId) ||
+      (deepLinkedFallbackRecord?.id === ticketModalRecordId ? deepLinkedFallbackRecord : null)
+    );
+  }, [records, ticketModalRecordId, deepLinkedFallbackRecord]);
 
   const docsModalRecord = useMemo(() => {
     if (!docsModalRecordId) return null;
-    const found = records.find((r) => r.id === docsModalRecordId);
+    const found =
+      records.find((r) => r.id === docsModalRecordId) ||
+      (deepLinkedFallbackRecord?.id === docsModalRecordId ? deepLinkedFallbackRecord : null);
     if (!found || found.procedureType === 'إعلان') return null;
     return found;
-  }, [records, docsModalRecordId]);
+  }, [records, docsModalRecordId, deepLinkedFallbackRecord]);
 
   useEffect(() => {
     if (!initialRecordToOpen || !initialRecordToOpen.recordId) return;
     if (isRecordsLoaded === false) return;
 
-    const matched = (records || []).find((r) => r.id === initialRecordToOpen.recordId);
+    let cancelled = false;
+    const targetId = initialRecordToOpen.recordId;
+    const targetProc = initialRecordToOpen.procedureType;
+    const matched = (records || []).find((r) => r.id === targetId);
 
     setActiveFormModal(null);
     setEditingRecord(null);
@@ -655,25 +671,42 @@ export default function RequestsNoticesPanel({
     setDetailsErrorMessage(null);
 
     if (matched) {
+      setDeepLinkedFallbackRecord(null);
       setDeepLinkError(null);
       setActiveTab(getRecordTabKey(matched));
       setDetailsRecordId(matched.id);
-    } else {
-      if (
-        initialRecordToOpen.procedureType &&
-        PROCEDURE_TYPE_TO_TAB[initialRecordToOpen.procedureType]
-      ) {
-        setActiveTab(PROCEDURE_TYPE_TO_TAB[initialRecordToOpen.procedureType]);
-      }
-      setDetailsRecordId(null);
-      setDeepLinkError(
-        `تعذر العثور على ${
-          initialRecordToOpen.procedureType || 'السجل'
-        } المرتبط بالتذكرة في قاعدة البيانات (المعرّف: ${initialRecordToOpen.recordId}).`
-      );
+      onClearInitialRecordToOpen?.();
+      return;
     }
 
-    onClearInitialRecordToOpen?.();
+    // Fallback: verify directly against Firestore server in case snapshot cache hasn't hydrated yet
+    void (async () => {
+      const serverRecord = await fetchRequestNoticeById(targetId);
+      if (cancelled) return;
+
+      if (serverRecord) {
+        setDeepLinkedFallbackRecord(serverRecord);
+        setDeepLinkError(null);
+        setActiveTab(getRecordTabKey(serverRecord));
+        setDetailsRecordId(serverRecord.id);
+      } else {
+        if (targetProc && PROCEDURE_TYPE_TO_TAB[targetProc]) {
+          setActiveTab(PROCEDURE_TYPE_TO_TAB[targetProc]);
+        }
+        setDetailsRecordId(null);
+        setDeepLinkError(
+          `تعذر العثور على ${
+            targetProc || 'السجل'
+          } المرتبط بالتذكرة في قاعدة البيانات (المعرّف: ${targetId}).`
+        );
+      }
+
+      onClearInitialRecordToOpen?.();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [initialRecordToOpen, records, isRecordsLoaded, onClearInitialRecordToOpen]);
 
   useEffect(() => {
@@ -4153,6 +4186,7 @@ export default function RequestsNoticesPanel({
       <BaseModal
         isOpen={Boolean(docsModalRecord)}
         onClose={handleCloseDocsModal}
+        zIndexClass="z-[70]"
         title={docsModalRecord?.procedureType === 'طلب' ? 'مستندات الطلب' : 'مستندات الإنذار'}
         description={
           docsModalRecord
@@ -4334,6 +4368,7 @@ export default function RequestsNoticesPanel({
       <BaseModal
         isOpen={Boolean(detailsRecord)}
         onClose={handleCloseDetailsModal}
+        zIndexClass="z-[60]"
         title={
           detailsRecord
             ? `تفاصيل ${detailsRecord.procedureType} رقم (${detailsRecord.referenceNumber})`
@@ -4814,6 +4849,7 @@ export default function RequestsNoticesPanel({
       <BaseModal
         isOpen={Boolean(ticketModalRecord)}
         onClose={handleCloseTicketModal}
+        zIndexClass="z-[80]"
         title={
           editingStandaloneTicket
             ? 'تعديل تذكرة المتابعة'
@@ -5133,6 +5169,7 @@ export default function RequestsNoticesPanel({
       <BaseModal
         isOpen={Boolean(ticketPendingDelete)}
         onClose={handleCloseDeleteTicketModal}
+        zIndexClass="z-[90]"
         title="تأكيد حذف تذكرة المتابعة"
         description="سيتم حذف تذكرة المتابعة المحددة فقط دون التأثير على الطلب أو الإعلان أو الإنذار أو أي تذاكر أخرى"
         icon={Trash2}
