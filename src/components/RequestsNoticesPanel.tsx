@@ -38,6 +38,8 @@ import {
 } from 'lucide-react';
 import {
   AgendaTicket,
+  AgendaTicketAnnouncementResult,
+  AgendaTicketReceiptStatus,
   AgendaTicketStatus,
   BailiffProcedureStatus,
   Case,
@@ -147,6 +149,10 @@ interface AgendaTicketDraft {
   followUpDate: string;
   followUpDetails: string;
   status: AgendaTicketStatus;
+  workCompleted: string;
+  receiptStatus: AgendaTicketReceiptStatus;
+  announcementResult: AgendaTicketAnnouncementResult;
+  followUpNotes: string;
   extraFollowUps: ExtraFollowUpDraft[];
 }
 
@@ -158,8 +164,26 @@ function createInitialTicketDraft(): AgendaTicketDraft {
     followUpDate: getTodayCairoDate(),
     followUpDetails: '',
     status: 'قيد المتابعة',
+    workCompleted: '',
+    receiptStatus: '',
+    announcementResult: '',
+    followUpNotes: '',
     extraFollowUps: []
   };
+}
+
+function getReceiptBadgeClasses(receiptStatus?: AgendaTicketReceiptStatus | string): string {
+  if (receiptStatus === 'تم الاستلام') return 'bg-sky-50 text-sky-800 border-sky-200';
+  if (receiptStatus === 'لم يتم الاستلام') return 'bg-amber-50 text-amber-800 border-amber-200';
+  return 'bg-slate-50 text-slate-600 border-slate-200';
+}
+
+function getAnnouncementResultBadgeClasses(
+  announcementResult?: AgendaTicketAnnouncementResult | string
+): string {
+  if (announcementResult === 'تم الإعلان') return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  if (announcementResult === 'لم يتم الإعلان') return 'bg-rose-50 text-rose-800 border-rose-200';
+  return 'bg-amber-50/70 text-amber-800 border-amber-200';
 }
 
 function getTicketStatusBadgeClasses(status: AgendaTicketStatus | string): string {
@@ -546,6 +570,12 @@ export default function RequestsNoticesPanel({
   const [ticketModalDate, setTicketModalDate] = useState(() => getTodayCairoDate());
   const [ticketModalDetails, setTicketModalDetails] = useState('');
   const [ticketModalStatus, setTicketModalStatus] = useState<AgendaTicketStatus>('قيد المتابعة');
+  const [ticketModalWorkCompleted, setTicketModalWorkCompleted] = useState('');
+  const [ticketModalReceiptStatus, setTicketModalReceiptStatus] =
+    useState<AgendaTicketReceiptStatus>('');
+  const [ticketModalAnnouncementResult, setTicketModalAnnouncementResult] =
+    useState<AgendaTicketAnnouncementResult>('');
+  const [ticketModalNotes, setTicketModalNotes] = useState('');
   const [ticketModalExtraDates, setTicketModalExtraDates] = useState<ExtraFollowUpDraft[]>([]);
   const [ticketModalError, setTicketModalError] = useState<string | null>(null);
   const [isSavingTicketModal, setIsSavingTicketModal] = useState(false);
@@ -911,6 +941,11 @@ export default function RequestsNoticesPanel({
     setTicketModalDate(getTodayCairoDate());
     setTicketModalDetails('');
     setTicketModalStatus('قيد المتابعة');
+    // Always start with clean, independent fields (never copy outcomes/notes from previous tickets)
+    setTicketModalWorkCompleted('');
+    setTicketModalReceiptStatus('');
+    setTicketModalAnnouncementResult('');
+    setTicketModalNotes('');
     setTicketModalExtraDates(
       initialExtraRow
         ? [
@@ -928,11 +963,19 @@ export default function RequestsNoticesPanel({
   };
 
   const handleOpenEditTicketModal = (ticket: AgendaTicket, record: RequestNoticeRecord) => {
+    const isRequest = record.procedureType === 'طلب';
+    const receipt: AgendaTicketReceiptStatus = !isRequest ? ticket.receiptStatus || '' : '';
+    const annResult: AgendaTicketAnnouncementResult =
+      !isRequest && receipt === 'تم الاستلام' ? ticket.announcementResult || '' : '';
     setEditingStandaloneTicket(ticket);
     setTicketModalTitle(ticket.title);
     setTicketModalDate(ticket.followUpDate);
     setTicketModalDetails(ticket.followUpDetails || '');
     setTicketModalStatus(ticket.status || 'قيد المتابعة');
+    setTicketModalWorkCompleted(isRequest ? ticket.workCompleted || '' : '');
+    setTicketModalReceiptStatus(receipt);
+    setTicketModalAnnouncementResult(annResult);
+    setTicketModalNotes(ticket.followUpNotes || '');
     setTicketModalExtraDates([]);
     setTicketModalError(null);
     setTicketModalRecordId(record.id);
@@ -991,6 +1034,10 @@ export default function RequestsNoticesPanel({
       setTicketModalError(null);
       try {
         const nowIso = new Date().toISOString();
+        const isReq = ticketModalRecord.procedureType === 'طلب';
+        const scopedReceipt: AgendaTicketReceiptStatus = !isReq ? ticketModalReceiptStatus : '';
+        const scopedAnnResult: AgendaTicketAnnouncementResult =
+          !isReq && scopedReceipt === 'تم الاستلام' ? ticketModalAnnouncementResult : '';
         const updatedPayload: AgendaTicket = {
           ...editingStandaloneTicket,
           recordId: ticketModalRecord.id,
@@ -1005,6 +1052,10 @@ export default function RequestsNoticesPanel({
           followUpDate: mainDate,
           followUpDetails: mainDetails,
           status: ticketModalStatus,
+          workCompleted: isReq ? ticketModalWorkCompleted.trim() : '',
+          receiptStatus: scopedReceipt,
+          announcementResult: scopedAnnResult,
+          followUpNotes: ticketModalNotes.trim(),
           executedAt:
             ticketModalStatus === 'تم التنفيذ'
               ? editingStandaloneTicket.executedAt || nowIso
@@ -1034,16 +1085,21 @@ export default function RequestsNoticesPanel({
       return;
     }
 
-    // Add new ticket(s) mode (supports 1 primary ticket + optional extra follow-up dates)
-    const pendingEntries: Array<{ title: string; followUpDate: string; followUpDetails: string }> = [
-      { title: mainTitle, followUpDate: mainDate, followUpDetails: mainDetails }
+    // Add new ticket(s) mode (supports 1 primary ticket + optional independent extra follow-up dates)
+    const pendingEntries: Array<{
+      title: string;
+      followUpDate: string;
+      followUpDetails: string;
+      isPrimary: boolean;
+    }> = [
+      { title: mainTitle, followUpDate: mainDate, followUpDetails: mainDetails, isPrimary: true }
     ];
 
     for (let i = 0; i < ticketModalExtraDates.length; i++) {
       const extra = ticketModalExtraDates[i];
       const extraDate = extra.followUpDate.trim();
       const extraTitle = extra.title.trim() || mainTitle;
-      const extraDetails = extra.followUpDetails.trim() || mainDetails;
+      const extraDetails = extra.followUpDetails.trim();
       if (!extraDate) {
         setTicketModalError(`يرجى تحديد التاريخ في خانة «تاريخ متابعة آخر #${i + 1}» أو إزالتها قبل الحفظ.`);
         return;
@@ -1051,7 +1107,8 @@ export default function RequestsNoticesPanel({
       pendingEntries.push({
         title: extraTitle,
         followUpDate: extraDate,
-        followUpDetails: extraDetails
+        followUpDetails: extraDetails,
+        isPrimary: false
       });
     }
 
@@ -1086,11 +1143,17 @@ export default function RequestsNoticesPanel({
     setIsSavingTicketModal(true);
     setTicketModalError(null);
     try {
+      const isReq = ticketModalRecord.procedureType === 'طلب';
+      const primaryReceipt: AgendaTicketReceiptStatus = !isReq ? ticketModalReceiptStatus : '';
+      const primaryAnnResult: AgendaTicketAnnouncementResult =
+        !isReq && primaryReceipt === 'تم الاستلام' ? ticketModalAnnouncementResult : '';
+
       const savedTickets: AgendaTicket[] = [];
       for (let i = 0; i < pendingEntries.length; i++) {
         const entry = pendingEntries[i];
         const nowIso = new Date().toISOString();
         const uniqueId = `ag_tkt_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}`;
+        const ticketStatus: AgendaTicketStatus = entry.isPrimary ? ticketModalStatus : 'قيد المتابعة';
         const ticketPayload: AgendaTicket = {
           id: uniqueId,
           recordId: ticketModalRecord.id,
@@ -1104,9 +1167,14 @@ export default function RequestsNoticesPanel({
           linkedEntitySubLabel: ticketModalRecord.linkedEntitySubLabel || '',
           followUpDate: entry.followUpDate,
           followUpDetails: entry.followUpDetails,
-          status: 'قيد المتابعة',
-          executedAt: '',
-          cancelledAt: '',
+          status: ticketStatus,
+          // Outcomes & notes apply strictly to their own ticket (never carried into extra independent tickets)
+          workCompleted: entry.isPrimary && isReq ? ticketModalWorkCompleted.trim() : '',
+          receiptStatus: entry.isPrimary && !isReq ? primaryReceipt : '',
+          announcementResult: entry.isPrimary && !isReq ? primaryAnnResult : '',
+          followUpNotes: entry.isPrimary ? ticketModalNotes.trim() : '',
+          executedAt: ticketStatus === 'تم التنفيذ' ? nowIso : '',
+          cancelledAt: ticketStatus === 'تم الإلغاء' ? nowIso : '',
           createdAt: nowIso,
           updatedAt: nowIso,
           createdById: currentUser?.id || '',
@@ -1432,6 +1500,10 @@ export default function RequestsNoticesPanel({
           const mainTicketId =
             existingTicket?.id ||
             `ag_tkt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const isReq = saved.procedureType === 'طلب';
+          const mainReceipt: AgendaTicketReceiptStatus = !isReq ? ticketDraft.receiptStatus : '';
+          const mainAnnResult: AgendaTicketAnnouncementResult =
+            !isReq && mainReceipt === 'تم الاستلام' ? ticketDraft.announcementResult : '';
 
           const mainPayload: AgendaTicket = {
             id: mainTicketId,
@@ -1447,6 +1519,10 @@ export default function RequestsNoticesPanel({
             followUpDate: ticketDraft.followUpDate,
             followUpDetails: ticketDraft.followUpDetails.trim(),
             status: ticketDraft.status || 'قيد المتابعة',
+            workCompleted: isReq ? ticketDraft.workCompleted.trim() : '',
+            receiptStatus: mainReceipt,
+            announcementResult: mainAnnResult,
+            followUpNotes: ticketDraft.followUpNotes.trim(),
             executedAt:
               ticketDraft.status === 'تم التنفيذ'
                 ? existingTicket?.executedAt || nowIso
@@ -1466,7 +1542,7 @@ export default function RequestsNoticesPanel({
           const savedMain = await onSaveAgendaTicket(mainPayload, isEditingExistingTicket);
           savedTicketTitles.push(savedMain.title);
 
-          // Save any extra follow-up dates added as independent tickets (never replacing main or prior tickets)
+          // Save any extra follow-up dates added as independent tickets (never carry over outcomes/notes)
           if (!isEditingExistingTicket && ticketDraft.extraFollowUps.length > 0) {
             for (let i = 0; i < ticketDraft.extraFollowUps.length; i++) {
               const ex = ticketDraft.extraFollowUps[i];
@@ -1483,8 +1559,12 @@ export default function RequestsNoticesPanel({
                 linkedEntityName: saved.linkedEntityName,
                 linkedEntitySubLabel: saved.linkedEntitySubLabel || '',
                 followUpDate: ex.followUpDate.trim(),
-                followUpDetails: ex.followUpDetails.trim() || ticketDraft.followUpDetails.trim(),
+                followUpDetails: ex.followUpDetails.trim(),
                 status: 'قيد المتابعة',
+                workCompleted: '',
+                receiptStatus: '',
+                announcementResult: '',
+                followUpNotes: '',
                 executedAt: '',
                 cancelledAt: '',
                 createdAt: exNowIso,
@@ -2309,6 +2389,58 @@ export default function RequestsNoticesPanel({
                           {t.followUpDetails}
                         </div>
                       )}
+
+                      {t.procedureType === 'طلب' ? (
+                        (t.workCompleted || t.followUpNotes) && (
+                          <div className="space-y-1.5 pt-0.5 text-[11px]">
+                            {t.workCompleted && (
+                              <div className="bg-sky-50/70 border border-sky-200 rounded-lg px-2.5 py-1.5 text-slate-800">
+                                <span className="font-black text-sky-900">ما تم إنجازه من عمل: </span>
+                                <span className="whitespace-pre-line">{t.workCompleted}</span>
+                              </div>
+                            )}
+                            {t.followUpNotes && (
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700">
+                                <span className="font-black text-slate-800">ملاحظات: </span>
+                                <span className="whitespace-pre-line">{t.followUpNotes}</span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        (t.receiptStatus || t.announcementResult || t.followUpNotes) && (
+                          <div className="space-y-1.5 pt-0.5 text-[11px]">
+                            {(t.receiptStatus || t.announcementResult) && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {t.receiptStatus && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-black ${getReceiptBadgeClasses(
+                                      t.receiptStatus
+                                    )}`}
+                                  >
+                                    الاستلام: {t.receiptStatus}
+                                  </span>
+                                )}
+                                {t.receiptStatus === 'تم الاستلام' && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-black ${getAnnouncementResultBadgeClasses(
+                                      t.announcementResult
+                                    )}`}
+                                  >
+                                    الإعلان: {t.announcementResult || 'لم تُحدد النتيجة بعد'}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {t.followUpNotes && (
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700">
+                                <span className="font-black text-slate-800">ملاحظات: </span>
+                                <span className="whitespace-pre-line">{t.followUpNotes}</span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      )}
                     </div>
                   );
                 })}
@@ -2409,6 +2541,101 @@ export default function RequestsNoticesPanel({
                       className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
                     />
                   </FormField>
+
+                  {/* حقول متابعة التذكرة وفق نوع الإجراء (معزولة تماماً بين الطلبات والإعلانات/الإنذارات) */}
+                  {procedureType === 'طلب' ? (
+                    <div className="space-y-3 bg-sky-50/50 border border-sky-200 rounded-xl p-3.5">
+                      <div className="text-xs font-black text-sky-950">
+                        بيانات متابعة تذكرة الطلب
+                      </div>
+                      <FormField label="ما تم إنجازه من عمل">
+                        <textarea
+                          rows={2}
+                          value={ticketDraft.workCompleted}
+                          onChange={(e) =>
+                            setTicketDraft((p) => ({ ...p, workCompleted: e.target.value }))
+                          }
+                          placeholder="سجّل ما تم اتخاذه من إجراءات أو إنجازه بشأن الطلب..."
+                          className="w-full px-3.5 py-2 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                        />
+                      </FormField>
+                      <FormField label="ملاحظات (اختياري)">
+                        <textarea
+                          rows={2}
+                          value={ticketDraft.followUpNotes}
+                          onChange={(e) =>
+                            setTicketDraft((p) => ({ ...p, followUpNotes: e.target.value }))
+                          }
+                          placeholder="أي ملاحظات إضافية تخص متابعة الطلب..."
+                          className="w-full px-3.5 py-2 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                        />
+                      </FormField>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 bg-teal-50/40 border border-teal-200 rounded-xl p-3.5">
+                      <div className="text-xs font-black text-teal-950">
+                        {procedureType === 'إعلان'
+                          ? 'متابعة استلام ونتيجة الإعلان'
+                          : 'متابعة استلام ونتيجة الإنذار'}
+                      </div>
+                      <FormGrid cols={ticketDraft.receiptStatus === 'تم الاستلام' ? 2 : 1}>
+                        <FormField label="حالة الاستلام">
+                          <select
+                            value={ticketDraft.receiptStatus}
+                            onChange={(e) => {
+                              const nextReceipt = e.target.value as AgendaTicketReceiptStatus;
+                              setTicketDraft((p) => ({
+                                ...p,
+                                receiptStatus: nextReceipt,
+                                announcementResult:
+                                  nextReceipt === 'تم الاستلام' ? p.announcementResult : ''
+                              }));
+                            }}
+                            className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                          >
+                            <option value="">-- لم تُحدد حالة الاستلام بعد --</option>
+                            <option value="تم الاستلام">تم الاستلام</option>
+                            <option value="لم يتم الاستلام">لم يتم الاستلام</option>
+                          </select>
+                        </FormField>
+
+                        {ticketDraft.receiptStatus === 'تم الاستلام' && (
+                          <FormField label="نتيجة الإعلان (مستقلة عن الاستلام)">
+                            <select
+                              value={ticketDraft.announcementResult}
+                              onChange={(e) =>
+                                setTicketDraft((p) => ({
+                                  ...p,
+                                  announcementResult: e.target.value as AgendaTicketAnnouncementResult
+                                }))
+                              }
+                              className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                            >
+                              <option value="">-- حدد نتيجة الإعلان --</option>
+                              <option value="تم الإعلان">تم الإعلان</option>
+                              <option value="لم يتم الإعلان">لم يتم الإعلان</option>
+                            </select>
+                          </FormField>
+                        )}
+                      </FormGrid>
+
+                      <FormField label="ملاحظات">
+                        <textarea
+                          rows={2}
+                          value={ticketDraft.followUpNotes}
+                          onChange={(e) =>
+                            setTicketDraft((p) => ({ ...p, followUpNotes: e.target.value }))
+                          }
+                          placeholder={
+                            procedureType === 'إعلان'
+                              ? 'سجّل أي تفاصيل تخص الإعلان أو المحضر أو سبب عدم الإعلان...'
+                              : 'سجّل تفاصيل الإنذار وما تم بشأنه...'
+                          }
+                          className="w-full px-3.5 py-2 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                        />
+                      </FormField>
+                    </div>
+                  )}
 
                   {/* Extra follow-up dates inside new-record ticket draft */}
                   {ticketDraft.extraFollowUps.length > 0 && (
@@ -4209,6 +4436,70 @@ export default function RequestsNoticesPanel({
                             </div>
                           )}
 
+                          {t.procedureType === 'طلب' ? (
+                            (t.workCompleted || t.followUpNotes) && (
+                              <div className="space-y-1.5 text-xs">
+                                {t.workCompleted && (
+                                  <div className="bg-sky-50/80 border border-sky-200 rounded-lg px-3 py-2 text-slate-800">
+                                    <span className="font-black text-sky-900 block text-[11px] mb-0.5">
+                                      ما تم إنجازه من عمل:
+                                    </span>
+                                    <span className="whitespace-pre-line leading-relaxed">
+                                      {t.workCompleted}
+                                    </span>
+                                  </div>
+                                )}
+                                {t.followUpNotes && (
+                                  <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+                                    <span className="font-black text-slate-800 block text-[11px] mb-0.5">
+                                      ملاحظات:
+                                    </span>
+                                    <span className="whitespace-pre-line leading-relaxed">
+                                      {t.followUpNotes}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          ) : (
+                            (t.receiptStatus || t.announcementResult || t.followUpNotes) && (
+                              <div className="space-y-1.5 text-xs">
+                                {(t.receiptStatus || t.announcementResult) && (
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    {t.receiptStatus && (
+                                      <span
+                                        className={`px-2.5 py-0.5 rounded-md border text-[11px] font-black ${getReceiptBadgeClasses(
+                                          t.receiptStatus
+                                        )}`}
+                                      >
+                                        الاستلام: {t.receiptStatus}
+                                      </span>
+                                    )}
+                                    {t.receiptStatus === 'تم الاستلام' && (
+                                      <span
+                                        className={`px-2.5 py-0.5 rounded-md border text-[11px] font-black ${getAnnouncementResultBadgeClasses(
+                                          t.announcementResult
+                                        )}`}
+                                      >
+                                        نتيجة الإعلان: {t.announcementResult || 'لم تُحدد بعد'}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {t.followUpNotes && (
+                                  <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+                                    <span className="font-black text-slate-800 block text-[11px] mb-0.5">
+                                      ملاحظات:
+                                    </span>
+                                    <span className="whitespace-pre-line leading-relaxed">
+                                      {t.followUpNotes}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          )}
+
                           {onUpdateAgendaTicketStatus && (
                             <div className="flex items-center gap-1.5 flex-wrap pt-1">
                               <span className="text-[11px] font-bold text-slate-500 ml-1">الحالة:</span>
@@ -4390,7 +4681,7 @@ export default function RequestsNoticesPanel({
                 placeholder={`مثال: متابعة ${ticketModalRecord.procedureType} واستلام النتيجة`}
               />
 
-              <FormGrid cols={editingStandaloneTicket ? 2 : 1}>
+              <FormGrid cols={2}>
                 <FormField
                   label="تاريخ المتابعة"
                   type="date"
@@ -4399,34 +4690,124 @@ export default function RequestsNoticesPanel({
                   onChange={(e) => setTicketModalDate(e.target.value)}
                 />
 
-                {editingStandaloneTicket && (
-                  <FormField label="حالة التذكرة" required>
-                    <select
-                      value={ticketModalStatus}
-                      onChange={(e) =>
-                        setTicketModalStatus(e.target.value as AgendaTicketStatus)
-                      }
-                      className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
-                    >
-                      {AGENDA_TICKET_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </FormField>
-                )}
+                <FormField label="حالة التذكرة" required>
+                  <select
+                    value={ticketModalStatus}
+                    onChange={(e) =>
+                      setTicketModalStatus(e.target.value as AgendaTicketStatus)
+                    }
+                    className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                  >
+                    {AGENDA_TICKET_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
               </FormGrid>
 
               <FormField label="تفاصيل ما يجب متابعته">
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={ticketModalDetails}
                   onChange={(e) => setTicketModalDetails(e.target.value)}
                   placeholder="اكتب تفاصيل ما يجب متابعته في الموعد المحدد..."
                   className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
                 />
               </FormField>
+
+              {/* حقول التنفيذ والملاحظات وفق نوع الإجراء */}
+              {ticketModalRecord.procedureType === 'طلب' ? (
+                <div className="space-y-3 bg-sky-50/50 border border-sky-200 rounded-xl p-3.5">
+                  <div className="text-xs font-black text-sky-950">
+                    متابعة تنفيذ الطلب
+                  </div>
+                  <FormField label="ما تم إنجازه من عمل">
+                    <textarea
+                      rows={3}
+                      value={ticketModalWorkCompleted}
+                      onChange={(e) => setTicketModalWorkCompleted(e.target.value)}
+                      placeholder="اكتب ما تم اتخاذه من إجراءات أو ما تم إنجازه بشأن الطلب..."
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                    />
+                  </FormField>
+                  <FormField label="ملاحظات (اختياري)">
+                    <textarea
+                      rows={2}
+                      value={ticketModalNotes}
+                      onChange={(e) => setTicketModalNotes(e.target.value)}
+                      placeholder="أي ملاحظات إضافية تتعلق بهذه المتابعة..."
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                    />
+                  </FormField>
+                </div>
+              ) : (
+                <div className="space-y-3 bg-teal-50/40 border border-teal-200 rounded-xl p-3.5">
+                  <div className="text-xs font-black text-teal-950">
+                    {ticketModalRecord.procedureType === 'إعلان'
+                      ? 'متابعة استلام ونتيجة الإعلان'
+                      : 'متابعة استلام ونتيجة الإنذار'}
+                  </div>
+                  <FormGrid cols={ticketModalReceiptStatus === 'تم الاستلام' ? 2 : 1}>
+                    <FormField label="حالة الاستلام">
+                      <select
+                        value={ticketModalReceiptStatus}
+                        onChange={(e) => {
+                          const nextReceipt = e.target.value as AgendaTicketReceiptStatus;
+                          setTicketModalReceiptStatus(nextReceipt);
+                          if (nextReceipt !== 'تم الاستلام') {
+                            setTicketModalAnnouncementResult('');
+                          }
+                        }}
+                        className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                      >
+                        <option value="">-- لم تُحدد حالة الاستلام بعد --</option>
+                        <option value="تم الاستلام">تم الاستلام</option>
+                        <option value="لم يتم الاستلام">لم يتم الاستلام</option>
+                      </select>
+                    </FormField>
+
+                    {ticketModalReceiptStatus === 'تم الاستلام' && (
+                      <FormField label="نتيجة الإعلان">
+                        <select
+                          value={ticketModalAnnouncementResult}
+                          onChange={(e) =>
+                            setTicketModalAnnouncementResult(
+                              e.target.value as AgendaTicketAnnouncementResult
+                            )
+                          }
+                          className="w-full px-3.5 py-2 sm:py-2.5 bg-white border border-slate-300 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">-- حدد نتيجة الإعلان --</option>
+                          <option value="تم الإعلان">تم الإعلان</option>
+                          <option value="لم يتم الإعلان">لم يتم الإعلان</option>
+                        </select>
+                      </FormField>
+                    )}
+                  </FormGrid>
+
+                  {ticketModalReceiptStatus === 'تم الاستلام' && (
+                    <p className="text-[11px] text-teal-800/85 font-semibold">
+                      تنبيه: استلام الإجراء لا يعني إتمام الإعلان؛ يرجى تحديد ما إذا كان قد «تم الإعلان» أو «لم يتم الإعلان».
+                    </p>
+                  )}
+
+                  <FormField label="ملاحظات">
+                    <textarea
+                      rows={2}
+                      value={ticketModalNotes}
+                      onChange={(e) => setTicketModalNotes(e.target.value)}
+                      placeholder={
+                        ticketModalRecord.procedureType === 'إعلان'
+                          ? 'سجّل أي تفاصيل تخص الإعلان أو المحضر أو سبب عدم الإعلان...'
+                          : 'سجّل تفاصيل الإنذار وما تم بشأنه...'
+                      }
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none transition-all resize-y"
+                    />
+                  </FormField>
+                </div>
+              )}
             </div>
 
             {!editingStandaloneTicket && (

@@ -10,6 +10,8 @@ import {
   User,
   DetentionRenewalRecord,
   AgendaTicket,
+  AgendaTicketAnnouncementResult,
+  AgendaTicketReceiptStatus,
   AgendaTicketStatus,
   RequestNoticeRecord,
   RequestNoticeAttachment
@@ -128,13 +130,29 @@ export default function AgendaPanel({
   const [ticketDetailFeedback, setTicketDetailFeedback] = useState<string | null>(null);
   const [ticketDetailError, setTicketDetailError] = useState<string | null>(null);
 
-  // Edit / Add Follow-up Date / Isolated Delete states inside Agenda Ticket modal
+  // Edit / Outcome / Add Follow-up Date / Isolated Delete states inside Agenda Ticket modal
   const [isEditingAgendaTicket, setIsEditingAgendaTicket] = useState(false);
   const [editTicketTitle, setEditTicketTitle] = useState('');
   const [editTicketDate, setEditTicketDate] = useState('');
   const [editTicketDetails, setEditTicketDetails] = useState('');
   const [editTicketStatus, setEditTicketStatus] = useState<AgendaTicketStatus>('قيد المتابعة');
+  const [editTicketWorkCompleted, setEditTicketWorkCompleted] = useState('');
+  const [editTicketReceiptStatus, setEditTicketReceiptStatus] =
+    useState<AgendaTicketReceiptStatus>('');
+  const [editTicketAnnouncementResult, setEditTicketAnnouncementResult] =
+    useState<AgendaTicketAnnouncementResult>('');
+  const [editTicketNotes, setEditTicketNotes] = useState('');
   const [isSavingTicketEdit, setIsSavingTicketEdit] = useState(false);
+
+  // Direct inline follow-up outcome & notes editor inside opened ticket
+  const [outcomeWorkCompleted, setOutcomeWorkCompleted] = useState('');
+  const [outcomeReceiptStatus, setOutcomeReceiptStatus] =
+    useState<AgendaTicketReceiptStatus>('');
+  const [outcomeAnnouncementResult, setOutcomeAnnouncementResult] =
+    useState<AgendaTicketAnnouncementResult>('');
+  const [outcomeFollowUpNotes, setOutcomeFollowUpNotes] = useState('');
+  const [outcomeTicketStatus, setOutcomeTicketStatus] = useState<AgendaTicketStatus>('قيد المتابعة');
+  const [isSavingTicketOutcome, setIsSavingTicketOutcome] = useState(false);
 
   const [isAddingExtraTicketDate, setIsAddingExtraTicketDate] = useState(false);
   const [extraTicketTitle, setExtraTicketTitle] = useState('');
@@ -506,6 +524,10 @@ export default function AgendaPanel({
           ticket.linkedEntitySubLabel,
           ticket.followUpDate,
           ticket.followUpDetails,
+          ticket.workCompleted,
+          ticket.receiptStatus,
+          ticket.announcementResult,
+          ticket.followUpNotes,
           ticket.status,
           parentRecord?.subject,
           parentRecord?.submittedAuthority,
@@ -543,8 +565,20 @@ export default function AgendaPanel({
     [selectedAgendaTicket, requestsNoticesById]
   );
 
+  const syncOutcomeDraftFromTicket = (ticket: AgendaTicket) => {
+    const isReq = ticket.procedureType === 'طلب';
+    const receipt: AgendaTicketReceiptStatus = !isReq ? ticket.receiptStatus || '' : '';
+    const annResult: AgendaTicketAnnouncementResult =
+      !isReq && receipt === 'تم الاستلام' ? ticket.announcementResult || '' : '';
+    setOutcomeWorkCompleted(isReq ? ticket.workCompleted || '' : '');
+    setOutcomeReceiptStatus(receipt);
+    setOutcomeAnnouncementResult(annResult);
+    setOutcomeFollowUpNotes(ticket.followUpNotes || '');
+    setOutcomeTicketStatus(ticket.status);
+  };
+
   const closeAgendaTicketModal = () => {
-    if (isSavingTicketEdit || isSavingExtraTicket || isDeletingAgendaTicket) return;
+    if (isSavingTicketEdit || isSavingTicketOutcome || isSavingExtraTicket || isDeletingAgendaTicket) return;
     setSelectedAgendaTicketId(null);
     setTicketDetailFeedback(null);
     setTicketDetailError(null);
@@ -559,10 +593,15 @@ export default function AgendaPanel({
     setIsEditingAgendaTicket(false);
     setIsAddingExtraTicketDate(false);
     setConfirmDeleteAgendaTicket(null);
+    syncOutcomeDraftFromTicket(ticket);
     setSelectedAgendaTicketId(ticket.id);
   };
 
   const handleStartEditAgendaTicket = (ticket: AgendaTicket) => {
+    const isReq = ticket.procedureType === 'طلب';
+    const receipt: AgendaTicketReceiptStatus = !isReq ? ticket.receiptStatus || '' : '';
+    const annResult: AgendaTicketAnnouncementResult =
+      !isReq && receipt === 'تم الاستلام' ? ticket.announcementResult || '' : '';
     setTicketDetailError(null);
     setTicketDetailFeedback(null);
     setIsAddingExtraTicketDate(false);
@@ -570,7 +609,58 @@ export default function AgendaPanel({
     setEditTicketDate(ticket.followUpDate);
     setEditTicketDetails(ticket.followUpDetails || '');
     setEditTicketStatus(ticket.status);
+    setEditTicketWorkCompleted(isReq ? ticket.workCompleted || '' : '');
+    setEditTicketReceiptStatus(receipt);
+    setEditTicketAnnouncementResult(annResult);
+    setEditTicketNotes(ticket.followUpNotes || '');
     setIsEditingAgendaTicket(true);
+  };
+
+  const handleSaveTicketOutcome = async (
+    e: React.FormEvent,
+    ticket: AgendaTicket
+  ) => {
+    e.preventDefault();
+    if (!onSaveAgendaTicket || isSavingTicketOutcome) return;
+    setTicketDetailError(null);
+    setTicketDetailFeedback(null);
+    setIsSavingTicketOutcome(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const isReq = ticket.procedureType === 'طلب';
+      const scopedReceipt: AgendaTicketReceiptStatus = !isReq ? outcomeReceiptStatus : '';
+      const scopedAnnResult: AgendaTicketAnnouncementResult =
+        !isReq && scopedReceipt === 'تم الاستلام' ? outcomeAnnouncementResult : '';
+
+      const updatedPayload: AgendaTicket = {
+        ...ticket,
+        status: outcomeTicketStatus,
+        workCompleted: isReq ? outcomeWorkCompleted.trim() : '',
+        receiptStatus: scopedReceipt,
+        announcementResult: scopedAnnResult,
+        followUpNotes: outcomeFollowUpNotes.trim(),
+        executedAt:
+          outcomeTicketStatus === 'تم التنفيذ'
+            ? ticket.executedAt || nowIso
+            : ticket.executedAt || '',
+        cancelledAt:
+          outcomeTicketStatus === 'تم الإلغاء'
+            ? ticket.cancelledAt || nowIso
+            : ticket.cancelledAt || '',
+        updatedAt: nowIso,
+        updatedById: currentUser?.id || '',
+        updatedByName: currentUser?.fullName || ''
+      };
+      const saved = await onSaveAgendaTicket(updatedPayload, true);
+      syncOutcomeDraftFromTicket(saved);
+      setTicketDetailFeedback(
+        `تم حفظ نتيجة المتابعة والملاحظات لتذكرة «${saved.title}» وتأكيد تحديثها في قاعدة البيانات.`
+      );
+    } catch (err: any) {
+      setTicketDetailError(err?.message || 'تعذر حفظ نتيجة متابعة التذكرة في قاعدة البيانات.');
+    } finally {
+      setIsSavingTicketOutcome(false);
+    }
   };
 
   const handleSaveEditAgendaTicket = async (
@@ -595,12 +685,20 @@ export default function AgendaPanel({
     setIsSavingTicketEdit(true);
     try {
       const nowIso = new Date().toISOString();
+      const isReq = ticket.procedureType === 'طلب';
+      const scopedReceipt: AgendaTicketReceiptStatus = !isReq ? editTicketReceiptStatus : '';
+      const scopedAnnResult: AgendaTicketAnnouncementResult =
+        !isReq && scopedReceipt === 'تم الاستلام' ? editTicketAnnouncementResult : '';
       const updatedPayload: AgendaTicket = {
         ...ticket,
         title: trimmedTitle,
         followUpDate: trimmedDate,
         followUpDetails: editTicketDetails.trim(),
         status: editTicketStatus,
+        workCompleted: isReq ? editTicketWorkCompleted.trim() : '',
+        receiptStatus: scopedReceipt,
+        announcementResult: scopedAnnResult,
+        followUpNotes: editTicketNotes.trim(),
         executedAt:
           editTicketStatus === 'تم التنفيذ'
             ? ticket.executedAt || nowIso
@@ -614,6 +712,7 @@ export default function AgendaPanel({
         updatedByName: currentUser?.fullName || ''
       };
       const saved = await onSaveAgendaTicket(updatedPayload, true);
+      syncOutcomeDraftFromTicket(saved);
       setIsEditingAgendaTicket(false);
       setTicketDetailFeedback(
         `تم تعديل التذكرة «${saved.title}» إلى تاريخ (${saved.followUpDate}) وتأكيد الحفظ في قاعدة البيانات.`
@@ -629,7 +728,8 @@ export default function AgendaPanel({
     setTicketDetailError(null);
     setTicketDetailFeedback(null);
     setIsEditingAgendaTicket(false);
-    setExtraTicketTitle(ticket.title);
+    // Do NOT transfer any outcome/notes/details from previous ticket
+    setExtraTicketTitle(`متابعة ${ticket.procedureType} رقم ${ticket.referenceNumber}`);
     setExtraTicketDate('');
     setExtraTicketDetails('');
     setIsAddingExtraTicketDate(true);
@@ -641,7 +741,7 @@ export default function AgendaPanel({
   ) => {
     e.preventDefault();
     if (!onSaveAgendaTicket || isSavingExtraTicket) return;
-    const trimmedTitle = extraTicketTitle.trim() || sourceTicket.title;
+    const trimmedTitle = extraTicketTitle.trim() || `متابعة ${sourceTicket.procedureType} رقم ${sourceTicket.referenceNumber}`;
     const trimmedDate = extraTicketDate.trim();
     if (!trimmedDate) {
       setTicketDetailError('يرجى تحديد تاريخ المتابعة الجديد.');
@@ -667,6 +767,10 @@ export default function AgendaPanel({
         followUpDate: trimmedDate,
         followUpDetails: extraTicketDetails.trim(),
         status: 'قيد المتابعة',
+        workCompleted: '',
+        receiptStatus: '',
+        announcementResult: '',
+        followUpNotes: '',
         executedAt: '',
         cancelledAt: '',
         createdAt: nowIso,
@@ -679,7 +783,7 @@ export default function AgendaPanel({
       const saved = await onSaveAgendaTicket(newTicket, false);
       setIsAddingExtraTicketDate(false);
       setTicketDetailFeedback(
-        `تم إنشاء تذكرة متابعة إضافية مستقلة بتاريخ (${saved.followUpDate}) مع الاحتفاظ بالتذكرة الحالية دون استبدال.`
+        `تم إنشاء تذكرة متابعة إضافية مستقلة بتاريخ (${saved.followUpDate}) مع الاحتفاظ بالتذكرة الحالية دون نقل نتائجها.`
       );
     } catch (err: any) {
       setTicketDetailError(err?.message || 'تعذر إنشاء تذكرة المتابعة الإضافية.');
@@ -724,6 +828,7 @@ export default function AgendaPanel({
         recordId: ticket.recordId,
         status: nextStatus
       });
+      setOutcomeTicketStatus(updated.status);
       setTicketDetailFeedback(
         `تم تحديث حالة التذكرة إلى «${updated.status}» والاحتفاظ بها في السجل التاريخي بنجاح.`
       );
@@ -2217,6 +2322,65 @@ export default function AgendaPanel({
                         <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
                           {ticket.followUpDetails}
                         </p>
+                      )}
+
+                      {/* نتيجة المتابعة والملاحظات بوضوح في أجندة اليوم */}
+                      {ticket.procedureType === 'طلب' ? (
+                        (ticket.workCompleted || ticket.followUpNotes) && (
+                          <div className="space-y-1 pt-1">
+                            {ticket.workCompleted && (
+                              <div className="bg-sky-50/80 border border-sky-200 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-800">
+                                <span className="font-black text-sky-900">ما تم إنجازه: </span>
+                                <span className="line-clamp-2">{ticket.workCompleted}</span>
+                              </div>
+                            )}
+                            {ticket.followUpNotes && (
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] text-slate-700">
+                                <span className="font-black text-slate-800">ملاحظات: </span>
+                                <span className="line-clamp-1">{ticket.followUpNotes}</span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        (ticket.receiptStatus || ticket.announcementResult || ticket.followUpNotes) && (
+                          <div className="space-y-1.5 pt-1">
+                            {(ticket.receiptStatus || ticket.announcementResult) && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {ticket.receiptStatus && (
+                                  <span
+                                    className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                                      ticket.receiptStatus === 'تم الاستلام'
+                                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    الاستلام: {ticket.receiptStatus}
+                                  </span>
+                                )}
+                                {ticket.receiptStatus === 'تم الاستلام' && (
+                                  <span
+                                    className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                                      ticket.announcementResult === 'تم الإعلان'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : ticket.announcementResult === 'لم يتم الإعلان'
+                                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    الإعلان: {ticket.announcementResult || 'لم تُحدد النتيجة بعد'}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {ticket.followUpNotes && (
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] text-slate-700">
+                                <span className="font-black text-slate-800">ملاحظات: </span>
+                                <span className="line-clamp-2">{ticket.followUpNotes}</span>
+                              </div>
+                            )}
+                          </div>
+                        )
                       )}
                     </div>
                   </div>
@@ -4546,6 +4710,96 @@ export default function AgendaPanel({
                       />
                     </div>
 
+                    {selectedAgendaTicket.procedureType === 'طلب' ? (
+                      <div className="space-y-3 bg-sky-50/50 border border-sky-200 rounded-xl p-3">
+                        <div className="font-black text-sky-950">متابعة تنفيذ الطلب</div>
+                        <div>
+                          <label className="block font-bold text-slate-800 mb-1">
+                            ما تم إنجازه من عمل
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editTicketWorkCompleted}
+                            onChange={(e) => setEditTicketWorkCompleted(e.target.value)}
+                            placeholder="سجّل ما تم اتخاذه من إجراءات أو ما تم إنجازه بشأن الطلب..."
+                            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-800 mb-1">ملاحظات (اختياري)</label>
+                          <textarea
+                            rows={2}
+                            value={editTicketNotes}
+                            onChange={(e) => setEditTicketNotes(e.target.value)}
+                            placeholder="أي ملاحظات إضافية..."
+                            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 bg-teal-50/40 border border-teal-200 rounded-xl p-3">
+                        <div className="font-black text-teal-950">
+                          {selectedAgendaTicket.procedureType === 'إعلان'
+                            ? 'متابعة استلام ونتيجة الإعلان'
+                            : 'متابعة استلام ونتيجة الإنذار'}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-bold text-slate-800 mb-1">حالة الاستلام</label>
+                            <select
+                              value={editTicketReceiptStatus}
+                              onChange={(e) => {
+                                const nextReceipt = e.target.value as AgendaTicketReceiptStatus;
+                                setEditTicketReceiptStatus(nextReceipt);
+                                if (nextReceipt !== 'تم الاستلام') {
+                                  setEditTicketAnnouncementResult('');
+                                }
+                              }}
+                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600"
+                            >
+                              <option value="">-- لم تُحدد حالة الاستلام بعد --</option>
+                              <option value="تم الاستلام">تم الاستلام</option>
+                              <option value="لم يتم الاستلام">لم يتم الاستلام</option>
+                            </select>
+                          </div>
+                          {editTicketReceiptStatus === 'تم الاستلام' && (
+                            <div>
+                              <label className="block font-bold text-slate-800 mb-1">
+                                نتيجة الإعلان (مستقلة عن الاستلام)
+                              </label>
+                              <select
+                                value={editTicketAnnouncementResult}
+                                onChange={(e) =>
+                                  setEditTicketAnnouncementResult(
+                                    e.target.value as AgendaTicketAnnouncementResult
+                                  )
+                                }
+                                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600"
+                              >
+                                <option value="">-- حدد نتيجة الإعلان --</option>
+                                <option value="تم الإعلان">تم الإعلان</option>
+                                <option value="لم يتم الإعلان">لم يتم الإعلان</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-800 mb-1">ملاحظات</label>
+                          <textarea
+                            rows={2}
+                            value={editTicketNotes}
+                            onChange={(e) => setEditTicketNotes(e.target.value)}
+                            placeholder={
+                              selectedAgendaTicket.procedureType === 'إعلان'
+                                ? 'سجّل أي تفاصيل تخص الإعلان أو المحضر أو سبب عدم الإعلان...'
+                                : 'سجّل تفاصيل الإنذار وما تم بشأنه...'
+                            }
+                            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
@@ -4594,6 +4848,211 @@ export default function AgendaPanel({
                         <p className="text-slate-800 font-semibold leading-relaxed whitespace-pre-line">
                           {selectedAgendaTicket.followUpDetails}
                         </p>
+                      </div>
+                    )}
+
+                    {/* تسجيل / عرض وتعديل نتيجة التنفيذ والملاحظات وفق نوع الإجراء */}
+                    {onSaveAgendaTicket ? (
+                      <form
+                        onSubmit={(e) => void handleSaveTicketOutcome(e, selectedAgendaTicket)}
+                        className="bg-white rounded-xl border border-teal-200 p-3.5 space-y-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                          <span className="font-black text-slate-900">
+                            {selectedAgendaTicket.procedureType === 'طلب'
+                              ? 'نتيجة المتابعة وما تم إنجازه من عمل'
+                              : selectedAgendaTicket.procedureType === 'إعلان'
+                              ? 'حالة الاستلام ونتيجة الإعلان والملاحظات'
+                              : 'حالة الاستلام ونتيجة الإنذار والملاحظات'}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-semibold">
+                            تحفظ داخل هذه التذكرة فقط
+                          </span>
+                        </div>
+
+                        {selectedAgendaTicket.procedureType === 'طلب' ? (
+                          <div className="space-y-3">
+                            <div>
+                              <label className="block font-bold text-slate-800 mb-1">
+                                ما تم إنجازه من عمل
+                              </label>
+                              <textarea
+                                rows={3}
+                                value={outcomeWorkCompleted}
+                                onChange={(e) => setOutcomeWorkCompleted(e.target.value)}
+                                placeholder="سجّل ما تم اتخاذه من إجراءات أو ما تم إنجازه بشأن الطلب..."
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-slate-800 mb-1">
+                                ملاحظات (اختياري)
+                              </label>
+                              <textarea
+                                rows={2}
+                                value={outcomeFollowUpNotes}
+                                onChange={(e) => setOutcomeFollowUpNotes(e.target.value)}
+                                placeholder="أي ملاحظات إضافية حول الطلب..."
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block font-bold text-slate-800 mb-1">
+                                  حالة الاستلام
+                                </label>
+                                <select
+                                  value={outcomeReceiptStatus}
+                                  onChange={(e) => {
+                                    const nextReceipt = e.target.value as AgendaTicketReceiptStatus;
+                                    setOutcomeReceiptStatus(nextReceipt);
+                                    if (nextReceipt !== 'تم الاستلام') {
+                                      setOutcomeAnnouncementResult('');
+                                    }
+                                  }}
+                                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600 cursor-pointer"
+                                >
+                                  <option value="">-- لم تُحدد حالة الاستلام بعد --</option>
+                                  <option value="تم الاستلام">تم الاستلام</option>
+                                  <option value="لم يتم الاستلام">لم يتم الاستلام</option>
+                                </select>
+                              </div>
+
+                              {outcomeReceiptStatus === 'تم الاستلام' && (
+                                <div>
+                                  <label className="block font-bold text-slate-800 mb-1">
+                                    نتيجة الإعلان
+                                  </label>
+                                  <select
+                                    value={outcomeAnnouncementResult}
+                                    onChange={(e) =>
+                                      setOutcomeAnnouncementResult(
+                                        e.target.value as AgendaTicketAnnouncementResult
+                                      )
+                                    }
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600 cursor-pointer"
+                                  >
+                                    <option value="">-- حدد نتيجة الإعلان --</option>
+                                    <option value="تم الإعلان">تم الإعلان</option>
+                                    <option value="لم يتم الإعلان">لم يتم الإعلان</option>
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+
+                            {outcomeReceiptStatus === 'تم الاستلام' && (
+                              <p className="text-[11px] text-teal-800/85 font-semibold">
+                                تنبيه: استلام {selectedAgendaTicket.procedureType} لا يعني إتمام الإعلان؛ يجب تسجيل نتيجة الإعلان بشكل مستقل.
+                              </p>
+                            )}
+
+                            <div>
+                              <label className="block font-bold text-slate-800 mb-1">ملاحظات</label>
+                              <textarea
+                                rows={2}
+                                value={outcomeFollowUpNotes}
+                                onChange={(e) => setOutcomeFollowUpNotes(e.target.value)}
+                                placeholder={
+                                  selectedAgendaTicket.procedureType === 'إعلان'
+                                    ? 'سجّل أي تفاصيل تخص الإعلان أو المحضر أو سبب عدم الإعلان...'
+                                    : 'سجّل تفاصيل الإنذار وما تم بشأنه...'
+                                }
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-700">حالة التنفيذ:</span>
+                            <select
+                              value={outcomeTicketStatus}
+                              onChange={(e) =>
+                                setOutcomeTicketStatus(e.target.value as AgendaTicketStatus)
+                              }
+                              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-600 cursor-pointer"
+                            >
+                              <option value="قيد المتابعة">قيد المتابعة</option>
+                              <option value="تم التنفيذ">تم التنفيذ</option>
+                              <option value="تم الإلغاء">تم الإلغاء</option>
+                            </select>
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={isSavingTicketOutcome}
+                            className="min-h-[36px] px-4 py-1.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {isSavingTicketOutcome ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Save className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isSavingTicketOutcome ? 'جاري الحفظ...' : 'حفظ نتيجة المتابعة'}
+                            </span>
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {selectedAgendaTicket.procedureType === 'طلب' ? (
+                          <>
+                            {selectedAgendaTicket.workCompleted && (
+                              <div className="bg-white rounded-xl border border-sky-200 p-3">
+                                <span className="text-[10px] font-bold text-sky-800 block mb-1">
+                                  ما تم إنجازه من عمل
+                                </span>
+                                <p className="text-slate-800 whitespace-pre-line">
+                                  {selectedAgendaTicket.workCompleted}
+                                </p>
+                              </div>
+                            )}
+                            {selectedAgendaTicket.followUpNotes && (
+                              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                                <span className="text-[10px] font-bold text-slate-500 block mb-1">
+                                  ملاحظات
+                                </span>
+                                <p className="text-slate-700 whitespace-pre-line">
+                                  {selectedAgendaTicket.followUpNotes}
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {(selectedAgendaTicket.receiptStatus ||
+                              selectedAgendaTicket.announcementResult) && (
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {selectedAgendaTicket.receiptStatus && (
+                                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 font-black">
+                                    الاستلام: {selectedAgendaTicket.receiptStatus}
+                                  </span>
+                                )}
+                                {selectedAgendaTicket.receiptStatus === 'تم الاستلام' && (
+                                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-black">
+                                    نتيجة الإعلان:{' '}
+                                    {selectedAgendaTicket.announcementResult || 'لم تُحدد بعد'}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {selectedAgendaTicket.followUpNotes && (
+                              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                                <span className="text-[10px] font-bold text-slate-500 block mb-1">
+                                  ملاحظات
+                                </span>
+                                <p className="text-slate-700 whitespace-pre-line">
+                                  {selectedAgendaTicket.followUpNotes}
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     )}
                   </>
@@ -4648,7 +5107,7 @@ export default function AgendaPanel({
                         rows={2}
                         value={extraTicketDetails}
                         onChange={(e) => setExtraTicketDetails(e.target.value)}
-                        placeholder="حدد تفاصيل المتابعة للموعد الجديد..."
+                        placeholder="حدد تفاصيل المتابعة للموعد الجديد (تبدأ بدون نقل بيانات التذكرة السابقة)..."
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-teal-600"
                       />
                     </div>
@@ -4681,7 +5140,7 @@ export default function AgendaPanel({
                 {onUpdateAgendaTicketStatus && !isEditingAgendaTicket && (
                   <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-teal-900">
-                      تحديث حالة التذكرة (تُحفظ التذاكر المنفذة كسجل تاريخي):
+                      تحديث سريع لحالة التذكرة (تُحفظ التذاكر المنفذة كسجل تاريخي):
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {(['قيد المتابعة', 'تم التنفيذ', 'تم الإلغاء'] as AgendaTicketStatus[]).map(

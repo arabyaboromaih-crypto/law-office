@@ -1250,6 +1250,25 @@ export async function saveAgendaTicketDoc(
       ? ticket.cancelledAt || prevExisting?.cancelledAt || nowIso
       : prevExisting?.cancelledAt || '';
 
+  const isRequestTicket = parentRecord.procedureType === 'طلب';
+  const rawWorkCompleted = isRequestTicket ? String(ticket.workCompleted || '').trim() : '';
+  const rawReceiptStatus = !isRequestTicket ? String(ticket.receiptStatus || '').trim() : '';
+  if (rawReceiptStatus && rawReceiptStatus !== 'تم الاستلام' && rawReceiptStatus !== 'لم يتم الاستلام') {
+    throw new Error('حالة الاستلام المحددة للتذكرة غير صالحة.');
+  }
+  const rawAnnouncementResult =
+    !isRequestTicket && rawReceiptStatus === 'تم الاستلام'
+      ? String(ticket.announcementResult || '').trim()
+      : '';
+  if (
+    rawAnnouncementResult &&
+    rawAnnouncementResult !== 'تم الإعلان' &&
+    rawAnnouncementResult !== 'لم يتم الإعلان'
+  ) {
+    throw new Error('نتيجة الإعلان المحددة للتذكرة غير صالحة.');
+  }
+  const rawFollowUpNotes = String(ticket.followUpNotes || '').trim();
+
   const sanitizedTicket = sanitizeForFirestore({
     ...ticket,
     recordId: parentRecord.id,
@@ -1264,6 +1283,10 @@ export async function saveAgendaTicketDoc(
     followUpDate: trimmedDate,
     followUpDetails: String(ticket.followUpDetails || '').trim(),
     status: ticket.status,
+    workCompleted: rawWorkCompleted,
+    receiptStatus: rawReceiptStatus,
+    announcementResult: rawAnnouncementResult,
+    followUpNotes: rawFollowUpNotes,
     executedAt,
     cancelledAt,
     createdAt: prevExisting?.createdAt || ticket.createdAt || nowIso,

@@ -1227,6 +1227,8 @@ export interface RequestNoticeRecord {
 }
 
 export type AgendaTicketStatus = 'قيد المتابعة' | 'تم التنفيذ' | 'تم الإلغاء';
+export type AgendaTicketReceiptStatus = 'تم الاستلام' | 'لم يتم الاستلام' | '';
+export type AgendaTicketAnnouncementResult = 'تم الإعلان' | 'لم يتم الإعلان' | '';
 
 export interface AgendaTicket {
   id: string;
@@ -1242,6 +1244,17 @@ export interface AgendaTicket {
   followUpDate: string; // YYYY-MM-DD (تاريخ المتابعة)
   followUpDetails: string; // تفاصيل المطلوب متابعته
   status: AgendaTicketStatus; // قيد المتابعة / تم التنفيذ / تم الإلغاء
+
+  // حقول متابعة تذاكر الطلبات فقط
+  workCompleted?: string; // ما تم إنجازه من عمل
+
+  // حقول متابعة تذاكر الإعلانات والإنذارات فقط
+  receiptStatus?: AgendaTicketReceiptStatus; // تم الاستلام / لم يتم الاستلام
+  announcementResult?: AgendaTicketAnnouncementResult; // تم الإعلان / لم يتم الإعلان (تظهر فقط عند تم الاستلام)
+
+  // ملاحظات التذكرة (اختيارية للطلبات، وتفاصيل الإعلان/المحضر/الإنذار أو سبب عدم الإعلان)
+  followUpNotes?: string;
+
   executedAt?: string;
   cancelledAt?: string;
   createdAt: string;

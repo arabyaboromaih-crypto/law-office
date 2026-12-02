@@ -132,6 +132,23 @@ service cloud.firestore {
         && data.title is string && data.title.size() > 0 && data.title.size() <= 300
         && data.followUpDate is string && data.followUpDate.size() > 0 && data.followUpDate.size() <= 30
         && (!('followUpDetails' in data) || (data.followUpDetails is string && data.followUpDetails.size() <= 3000))
+        && (!('workCompleted' in data) || (
+          data.workCompleted is string
+          && data.workCompleted.size() <= 5000
+          && (data.procedureType == 'طلب' || data.workCompleted.size() == 0)
+        ))
+        && (!('receiptStatus' in data) || (
+          data.receiptStatus is string
+          && data.receiptStatus in ['', 'تم الاستلام', 'لم يتم الاستلام']
+          && (data.procedureType != 'طلب' || data.receiptStatus == '')
+        ))
+        && (!('announcementResult' in data) || (
+          data.announcementResult is string
+          && data.announcementResult in ['', 'تم الإعلان', 'لم يتم الإعلان']
+          && (data.procedureType != 'طلب' || data.announcementResult == '')
+          && (data.announcementResult == '' || ('receiptStatus' in data && data.receiptStatus == 'تم الاستلام'))
+        ))
+        && (!('followUpNotes' in data) || (data.followUpNotes is string && data.followUpNotes.size() <= 3000))
         && data.status in ['قيد المتابعة', 'تم التنفيذ', 'تم الإلغاء']
         && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
         && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
