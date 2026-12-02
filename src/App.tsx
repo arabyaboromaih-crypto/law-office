@@ -31,6 +31,7 @@ import ArchivePanel from './components/ArchivePanel';
 import TasksPanel from './components/TasksPanel';
 import SettingsPanel from './components/SettingsPanel';
 import RealEstatePanel from './components/RealEstatePanel';
+import RequestsNoticesPanel from './components/RequestsNoticesPanel';
 import InstallModal, { getDirectPhoneInstallUrl } from './components/InstallModal';
 import officeBgUrl from './assets/images/office_background_hd_1794709053954.jpg';
 import { 
@@ -66,7 +67,7 @@ import {
 import { reconnectFirestore } from './services/firebase';
 
 import { 
-  Gavel, Calendar, Users, Building2, CreditCard, Shield, Archive, LayoutDashboard, LayoutGrid, Wallet, Phone, Mail, User as UserIcon, LogOut, ShieldAlert, CheckCircle, Clock, ClipboardList, Settings, Menu, X, ChevronLeft, ChevronRight, Lock, ShieldCheck, Scale, Download, Smartphone, Copy, Check, ExternalLink
+  Gavel, Calendar, Users, Building2, CreditCard, Shield, Archive, LayoutDashboard, LayoutGrid, Wallet, Phone, Mail, User as UserIcon, LogOut, ShieldAlert, CheckCircle, Clock, ClipboardList, Settings, Menu, X, ChevronLeft, ChevronRight, Lock, ShieldCheck, Scale, Download, Smartphone, Copy, Check, ExternalLink, ScrollText
 } from 'lucide-react';
 
 export default function App() {
@@ -181,7 +182,7 @@ export default function App() {
 
   // Navigation tab
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'cases' | 'agenda' | 'clients' | 'fees' | 'users' | 'archive' | 'tasks' | 'settings' | 'realestate'
+    'dashboard' | 'cases' | 'agenda' | 'requests' | 'clients' | 'fees' | 'users' | 'archive' | 'tasks' | 'settings' | 'realestate'
   >('dashboard');
 
   // State for permission alert modal
@@ -293,7 +294,7 @@ export default function App() {
     // Hash routing for shortcuts
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
-      if (['dashboard', 'cases', 'agenda', 'clients', 'fees', 'users', 'archive', 'tasks', 'settings', 'realestate'].includes(hash)) {
+      if (['dashboard', 'cases', 'agenda', 'requests', 'clients', 'fees', 'users', 'archive', 'tasks', 'settings', 'realestate'].includes(hash)) {
         const curr = currentUserRef.current;
         if (curr) {
           if (hash === 'users' && !(curr.role === 'admin' || curr.permissions?.manageUsers)) {
@@ -2595,6 +2596,18 @@ export default function App() {
       permissionKey: 'viewAgenda' as const,
     },
     {
+      id: 'requests' as const,
+      title: 'الطلبات والإعلانات والإنذارات',
+      desc: 'سجل الطلبات والإعلانات والإنذارات',
+      icon: ScrollText,
+      iconColor: '#F43F5E',
+      badgeBorder: 'border-rose-400/80',
+      badgeBg: 'bg-gradient-to-br from-rose-500/30 via-pink-600/20 to-rose-950/50',
+      badgeText: 'text-rose-300',
+      badgeShadow: 'shadow-[0_0_15px_rgba(244,63,94,0.3)]',
+      permissionKey: null,
+    },
+    {
       id: 'clients' as const,
       title: 'سجل الموكلين',
       desc: 'بيانات الموكلين الأفراد',
@@ -2678,6 +2691,7 @@ export default function App() {
       cases: isActive ? 'text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.5)]' : 'text-slate-400 group-hover:text-amber-400 group-hover:scale-110',
       tasks: isActive ? 'text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]' : 'text-slate-400 group-hover:text-emerald-400 group-hover:scale-110',
       agenda: isActive ? 'text-violet-400 drop-shadow-[0_0_8px_rgba(167,139,250,0.5)]' : 'text-slate-400 group-hover:text-violet-400 group-hover:scale-110',
+      requests: isActive ? 'text-rose-400 drop-shadow-[0_0_8px_rgba(251,113,133,0.5)]' : 'text-slate-400 group-hover:text-rose-400 group-hover:scale-110',
       clients: isActive ? 'text-cyan-400 drop-shadow-[0_0_8px_rgba(34,211,238,0.5)]' : 'text-slate-400 group-hover:text-cyan-400 group-hover:scale-110',
       fees: isActive ? 'text-rose-400 drop-shadow-[0_0_8px_rgba(251,113,133,0.5)]' : 'text-slate-400 group-hover:text-rose-400 group-hover:scale-110',
       realestate: isActive ? 'text-amber-500 drop-shadow-[0_0_8px_rgba(245,158,11,0.5)]' : 'text-slate-400 group-hover:text-amber-500 group-hover:scale-110',
@@ -3200,6 +3214,12 @@ export default function App() {
                   />
                 );
               })()}
+            </div>
+          )}
+
+          {activeTab === 'requests' && (
+            <div key={`requests-${numberingSystem}`}>
+              <RequestsNoticesPanel />
             </div>
           )}
 
