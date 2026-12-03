@@ -168,7 +168,7 @@ export function generatePayoutReceiptVoucherHTML({
   <meta charset="UTF-8">
   <title>سند صرف إيجار - ${receiptNum}</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
     
     * {
       box-sizing: border-box;
@@ -177,7 +177,7 @@ export function generatePayoutReceiptVoucherHTML({
     }
     
     body {
-      font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+      font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
       background: #f8fafc;
       color: #0f172a;
       direction: rtl;
@@ -412,7 +412,7 @@ export function generatePayoutReceiptVoucherHTML({
       </div>
       <div class="voucher-badge">
         سند صرف إيجار
-        <div style="font-size: 10px; font-weight: normal; color: #fef08a; font-family: monospace;">${receiptNum}</div>
+        <div style="font-size: 10px; font-weight: normal; color: #fef08a; font-family: inherit;">${receiptNum}</div>
       </div>
     </div>
     
@@ -439,7 +439,7 @@ export function generatePayoutReceiptVoucherHTML({
       </div>
       <div class="meta-item">
         <span class="meta-label">رقم المرجع / التحويل:</span>
-        <span class="meta-value" style="font-family: monospace;">${payout.bankTransactionRef || '—'}</span>
+        <span class="meta-value" style="font-family: inherit;">${payout.bankTransactionRef || '—'}</span>
       </div>
     </div>
     
@@ -488,10 +488,10 @@ export function generatePayoutReceiptVoucherHTML({
           ${payout.includedDues.map((d: any) => `
             <tr>
               <td style="font-weight: 700;">${d.tenantName || 'مستأجر'}</td>
-              <td style="text-align: center; font-family: monospace;">${d.unitNumber || '—'}</td>
-              <td style="text-align: center; font-family: monospace;">${formatMonthYearAr(d.forMonthYear)}</td>
-              <td style="text-align: center; font-family: monospace;">${(d.rentAmount || 0).toLocaleString('ar-EG')} ج.م</td>
-              <td style="text-align: center; font-family: monospace; font-weight: 800; color: #059669;">
+              <td style="text-align: center; font-family: inherit;">${d.unitNumber || '—'}</td>
+              <td style="text-align: center; font-family: inherit;">${formatMonthYearAr(d.forMonthYear)}</td>
+              <td style="text-align: center; font-family: inherit;">${(d.rentAmount || 0).toLocaleString('ar-EG')} ج.م</td>
+              <td style="text-align: center; font-family: inherit; font-weight: 800; color: #059669;">
                 ${(d.netOwnerAmount || d.rentAmount || 0).toLocaleString('ar-EG')} ج.م
               </td>
             </tr>
@@ -666,13 +666,13 @@ export const PropertyPayoutReceiptsModal: React.FC<PropertyPayoutReceiptsModalPr
       const isReverted = p.status === 'reverted' || p.isCancelled;
       return `
         <tr style="background-color: ${isReverted ? '#fff1f2' : '#ffffff'};">
-          <td style="text-align: center; font-family: monospace; font-weight: bold;">${idx + 1}</td>
-          <td style="font-family: monospace; font-weight: bold; color: #0284c7;">${p.receiptNumber || `PAY-${p.id.slice(-6)}`}</td>
-          <td style="text-align: center; font-family: monospace;">${p.payoutDate || p.createdAt?.slice(0, 10) || '—'}</td>
-          <td style="text-align: center; font-family: monospace;">${formatMonthYearAr(p.forMonthYear)}</td>
+          <td style="text-align: center; font-family: inherit; font-weight: bold;">${idx + 1}</td>
+          <td style="font-family: inherit; font-weight: bold; color: #0284c7;">${p.receiptNumber || `PAY-${p.id.slice(-6)}`}</td>
+          <td style="text-align: center; font-family: inherit;">${p.payoutDate || p.createdAt?.slice(0, 10) || '—'}</td>
+          <td style="text-align: center; font-family: inherit;">${formatMonthYearAr(p.forMonthYear)}</td>
           <td>${p.notes || 'صرف إيجار للمالك'}</td>
           <td style="text-align: center; font-weight: bold;">${getPaymentMethodLabel(p.paymentMethod)}${p.bankTransactionRef ? ` (${p.bankTransactionRef})` : ''}</td>
-          <td style="text-align: center; font-family: monospace; font-weight: bold; color: ${isReverted ? '#94a3b8' : '#059669'};">
+          <td style="text-align: center; font-family: inherit; font-weight: bold; color: ${isReverted ? '#94a3b8' : '#059669'};">
             ${(p.netAmountPaid || 0).toLocaleString('ar-EG')} ج.م
           </td>
           <td style="text-align: center; font-weight: bold;">
@@ -689,9 +689,10 @@ export const PropertyPayoutReceiptsModal: React.FC<PropertyPayoutReceiptsModalPr
         <meta charset="UTF-8">
         <title>كشف سندات الصرف - عقار ${resolvedProperty?.name || ''}</title>
         <style>
+          @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
           @page { size: A4 portrait; margin: 12mm; }
           body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
             direction: rtl;
             background: #fff;
             color: #0f172a;
@@ -795,7 +796,7 @@ export const PropertyPayoutReceiptsModal: React.FC<PropertyPayoutReceiptsModalPr
             ${rowsHtml || '<tr><td colspan="8" style="text-align: center; padding: 20px; color: #64748b;">لا توجد سندات صرف مسجلة لهذا العقار.</td></tr>'}
             <tr class="total-row">
               <td colspan="6" style="text-align: right; padding-right: 15px;">الإجمالي الكلي للمبالغ المنصرفة المعتمدة:</td>
-              <td colspan="2" style="color: #059669; font-family: monospace; font-size: 11pt;">${totalDisbursedActive.toLocaleString('ar-EG')} ج.م</td>
+              <td colspan="2" style="color: #059669; font-family: inherit; font-size: 11pt;">${totalDisbursedActive.toLocaleString('ar-EG')} ج.م</td>
             </tr>
           </tbody>
         </table>

@@ -800,7 +800,8 @@ export default function ClientsPanel({
                 size: A4;
                 margin: 15mm;
               }
-              body { font-family: 'Arial', sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
+              @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+              body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
               .header { text-align: center; border-bottom: 2px solid #b45309; padding-bottom: 15px; margin-bottom: 35px; }
               .header h1 { margin: 0; font-size: 24px; color: #b45309; }
               .section-title { font-size: 16px; font-weight: bold; background-color: #f1f5f9; padding: 6px 12px; margin-top: 25px; border-right: 4px solid #b45309; }
@@ -2589,7 +2590,7 @@ export default function ClientsPanel({
                 <meta charset="utf-8">
                 <title>التقرير القضائي والمالي الشامل للموكل - ${cl?.name || ''}</title>
                 <style>
-                  @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+                  @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
                   
                   @page {
                     size: A4;
@@ -2597,7 +2598,7 @@ export default function ClientsPanel({
                   }
                   
                   body {
-                    font-family: 'Cairo', sans-serif;
+                    font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
                     direction: rtl;
                     text-align: right;
                     background-color: #ffffff;
@@ -2618,7 +2619,7 @@ export default function ClientsPanel({
                     border: none;
                     padding: 12px 24px;
                     border-radius: 12px;
-                    font-family: 'Cairo', sans-serif;
+                    font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
                     font-size: 13px;
                     font-weight: bold;
                     cursor: pointer;

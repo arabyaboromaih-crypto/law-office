@@ -4749,7 +4749,7 @@ function PrintableReport({ caseData, sessions, isPreview = false }: { caseData: 
   const reportCode = `RUM-CASE-${caseData.caseNumberFirstInstance || caseData.officeFileNo || '2026'}-${Math.floor(1000 + Math.random() * 9000)}`;
 
   return (
-    <div className={`${isPreview ? 'block' : 'hidden print:block'} bg-white text-slate-900 p-6 md:p-8 font-sans leading-relaxed text-right`} dir="rtl" style={{ fontFamily: "'Cairo', sans-serif" }}>
+    <div className={`${isPreview ? 'block' : 'hidden print:block'} bg-white text-slate-900 p-6 md:p-8 font-sans leading-relaxed text-right`} dir="rtl" style={{ fontFamily: "'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif" }}>
       
       {/* Dynamic Print CSS for perfect A4 styling */}
       <style>{`

@@ -55,12 +55,13 @@ export function generateAdvanceDeductionVoucherHTML({
   <meta charset="UTF-8">
   <title>سند خصم وتسوية سُلفة - ${voucherNumber}</title>
   <style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
     @page {
       size: A4 portrait;
       margin: 12mm;
     }
     body {
-      font-family: 'Cairo', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
       direction: rtl;
       background: #fff;
       color: #0f172a;
@@ -149,7 +150,7 @@ export function generateAdvanceDeductionVoucherHTML({
       font-size: 20pt;
       font-weight: 900;
       color: #92400e;
-      font-family: monospace;
+      font-family: inherit;
     }
     .amount-words {
       font-size: 10.5pt;
@@ -263,9 +264,9 @@ export function generateAdvanceDeductionVoucherHTML({
       </tr>
       <tr>
         <td class="lbl">مبلغ السلفة الأصلي:</td>
-        <td class="val" style="font-family: monospace; font-weight: 800;">${originalAmount.toLocaleString('ar-EG')} ج.م</td>
+        <td class="val" style="font-family: inherit; font-weight: 800;">${originalAmount.toLocaleString('ar-EG')} ج.م</td>
         <td class="lbl">تاريخ منح السلفة:</td>
-        <td class="val" style="font-family: monospace;">${advance.advanceDate || '—'}</td>
+        <td class="val" style="font-family: inherit;">${advance.advanceDate || '—'}</td>
       </tr>
       <tr>
         <td class="lbl">طريقة التسوية / الخصم:</td>
@@ -273,11 +274,11 @@ export function generateAdvanceDeductionVoucherHTML({
           ${methodLabel}
         </td>
         <td class="lbl">رقم المرجع / الإيصال:</td>
-        <td class="val" style="font-family: monospace; font-weight: 700;">${advance.deductionRef || '—'}</td>
+        <td class="val" style="font-family: inherit; font-weight: 700;">${advance.deductionRef || '—'}</td>
       </tr>
       <tr>
         <td class="lbl">تاريخ التسوية والخصم:</td>
-        <td class="val" style="font-family: monospace;">${advance.deductedAt || advance.deductionDate || '—'}</td>
+        <td class="val" style="font-family: inherit;">${advance.deductedAt || advance.deductionDate || '—'}</td>
         <td class="lbl">المسؤول عن التسجيل:</td>
         <td class="val">${accountantName}</td>
       </tr>
@@ -516,12 +517,12 @@ export const AdvanceDeductionReceiptsModal: React.FC<AdvanceDeductionReceiptsMod
           <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
           <td style="font-weight: bold;">${a.ownerName || 'مالك'}</td>
           <td>${a.propertyName || 'عقار'}</td>
-          <td style="font-family: monospace; text-align: center;">${a.advanceDate || '—'}</td>
-          <td style="font-weight: bold; color: #b45309; text-align: center; font-family: monospace;">${(a.amount || 0).toLocaleString('ar-EG')} ج.م</td>
-          <td style="font-weight: bold; color: ${isDeducted ? '#047857' : '#64748b'}; text-align: center; font-family: monospace;">${settledAmount.toLocaleString('ar-EG')} ج.م</td>
+          <td style="font-family: inherit; text-align: center;">${a.advanceDate || '—'}</td>
+          <td style="font-weight: bold; color: #b45309; text-align: center; font-family: inherit;">${(a.amount || 0).toLocaleString('ar-EG')} ج.م</td>
+          <td style="font-weight: bold; color: ${isDeducted ? '#047857' : '#64748b'}; text-align: center; font-family: inherit;">${settledAmount.toLocaleString('ar-EG')} ج.م</td>
           <td style="text-align: center; font-weight: bold;">${statusText}</td>
-          <td style="font-family: monospace; text-align: center;">${a.deductedAt || a.deductionDate || '—'}</td>
-          <td style="font-family: monospace; text-align: center;">${a.deductionRef ? `#${a.deductionRef}` : '—'}</td>
+          <td style="font-family: inherit; text-align: center;">${a.deductedAt || a.deductionDate || '—'}</td>
+          <td style="font-family: inherit; text-align: center;">${a.deductionRef ? `#${a.deductionRef}` : '—'}</td>
           <td style="font-size: 9pt;">${a.notes || a.deductionNotes || '—'}</td>
         </tr>
       `;
@@ -534,15 +535,16 @@ export const AdvanceDeductionReceiptsModal: React.FC<AdvanceDeductionReceiptsMod
           <meta charset="UTF-8">
           <title>سجل وكشف سندات الخصم والتسوية - مؤسسة رميح للمحاماة</title>
           <style>
+            @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
             @page { size: A4 landscape; margin: 10mm; }
-            body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 15px; direction: rtl; background: #fff; color: #0f172a; font-size: 9.5pt; }
+            body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; padding: 15px; direction: rtl; background: #fff; color: #0f172a; font-size: 9.5pt; }
             .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #b38734; padding-bottom: 10px; margin-bottom: 15px; }
             h2 { margin: 0; font-size: 14pt; color: #1e293b; font-weight: 900; }
             p.sub { margin: 2px 0 0 0; color: #64748b; font-size: 9pt; }
             .summary-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 15px; }
             .card { border: 1px solid #cbd5e1; padding: 8px 12px; border-radius: 8px; text-align: center; background: #f8fafc; }
             .card .lbl { font-size: 8pt; color: #64748b; font-weight: bold; display: block; }
-            .card .val { font-size: 12pt; font-weight: 900; color: #0f172a; margin-top: 3px; font-family: monospace; display: block; }
+            .card .val { font-size: 12pt; font-weight: 900; color: #0f172a; margin-top: 3px; font-family: inherit; display: block; }
             table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 8.5pt; }
             th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: right; }
             th { background-color: #0f172a; color: #fff; font-weight: bold; text-align: center; }

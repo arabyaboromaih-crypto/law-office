@@ -164,9 +164,10 @@ export const handlePrintAdvanceVoucher = ({
         <meta charset="UTF-8">
         <title>سند خصم وتسوية سُلفة - ${voucherNumber}</title>
         <style>
+          @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
           @page { size: A4 portrait; margin: 12mm; }
           body {
-            font-family: 'Cairo', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
             direction: rtl;
             background: #fff;
             color: #0f172a;
@@ -241,7 +242,7 @@ export const handlePrintAdvanceVoucher = ({
             font-size: 17pt;
             font-weight: 900;
             color: #047857;
-            font-family: monospace;
+            font-family: inherit;
           }
           .amount-words {
             font-size: 10.5pt;
@@ -365,9 +366,9 @@ export const handlePrintAdvanceVoucher = ({
             </tr>
             <tr>
               <td class="label-col">قيمة السلفة الأصلية:</td>
-              <td class="val-col" style="font-weight: 800; font-family: monospace;">${originalAmount.toLocaleString('ar-EG')} ج.م</td>
+              <td class="val-col" style="font-weight: 800; font-family: inherit;">${originalAmount.toLocaleString('ar-EG')} ج.م</td>
               <td class="label-col">المتبقي بعد هذه الحركة:</td>
-              <td class="val-col" style="font-weight: 800; font-family: monospace; color: ${remainingAmount > 0 ? '#b45309' : '#047857'};">
+              <td class="val-col" style="font-weight: 800; font-family: inherit; color: ${remainingAmount > 0 ? '#b45309' : '#047857'};">
                 ${remainingAmount.toLocaleString('ar-EG')} ج.م ${remainingAmount === 0 ? '(تمت التسوية بالكامل ✔)' : ''}
               </td>
             </tr>
@@ -400,11 +401,11 @@ export const handlePrintAdvanceVoucher = ({
                 <tbody>
                   ${deductionsHistory.map((d, i) => `
                     <tr>
-                      <td style="text-align: center; font-family: monospace;">${i + 1}</td>
-                      <td style="font-family: monospace;">${d.deductionDate}</td>
-                      <td style="font-weight: 800; font-family: monospace; color: #047857;">${(d.amount || 0).toLocaleString('ar-EG')} ج.م</td>
+                      <td style="text-align: center; font-family: inherit;">${i + 1}</td>
+                      <td style="font-family: inherit;">${d.deductionDate}</td>
+                      <td style="font-weight: 800; font-family: inherit; color: #047857;">${(d.amount || 0).toLocaleString('ar-EG')} ج.م</td>
                       <td>${d.deductionMethod || 'خصم من المستحق'}</td>
-                      <td style="font-family: monospace;">${d.deductionRef || '—'}</td>
+                      <td style="font-family: inherit;">${d.deductionRef || '—'}</td>
                       <td>${d.deductionNotes || 'خصم سلفة'}</td>
                     </tr>
                   `).join('')}

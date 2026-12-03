@@ -292,7 +292,7 @@ export function generateCaseReportHTML(
         <meta charset="utf-8" />
         <title>تقرير قضائي شامل - قضية رقم ${effStage.caseNumber || c.caseNumberFirstInstance} لسنة ${effStage.caseYear || c.caseYearFirstInstance} - ${effStage.degreeLabel}</title>
         <style>
-          @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
+          @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
           
           * {
             box-sizing: border-box;
@@ -301,7 +301,7 @@ export function generateCaseReportHTML(
           }
 
           body {
-            font-family: 'Cairo', sans-serif;
+            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
             background-color: #f8fafc;
             color: #0f172a;
             direction: rtl;
@@ -356,7 +356,7 @@ export function generateCaseReportHTML(
             padding: 8px 18px;
             border-radius: 6px;
             font-weight: 800;
-            font-family: 'Cairo', sans-serif;
+            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
             cursor: pointer;
             font-size: 12px;
           }
@@ -684,7 +684,7 @@ export function generateCaseReportHTML(
           }
 
           .node-date {
-            font-family: monospace;
+            font-family: inherit;
             font-size: 9.5px;
             color: #b45309;
             font-weight: 700;
@@ -951,10 +951,10 @@ export function generateCaseReportHTML(
                   <div>• <strong>المحامي المسند إليه القضية:</strong> ${assignedLawyer ? assignedLawyer.fullName : 'غير مسند لمحامٍ محدد'}</div>
                   ${assignedLawyer?.phone ? `<div>• <strong>هاتف المحامي:</strong> ${assignedLawyer.phone}</div>` : ''}
                   <div>• <strong>معد التقرير:</strong> ${generatedBy}</div>
-                  <div>• <strong>رقم الملف الداخلي:</strong> <span style="font-family: monospace; font-weight: 800; color: #b45309;">${c.officeFileNo || 'R-' + c.caseNumberFirstInstance}</span></div>
-                  ${c.type === 'جنايات' && c.totalCaseNumber ? `<div>• <strong>الرقم الكلي (الجنايات):</strong> <span style="font-family: monospace; font-weight: 800; color: #b45309;">${c.totalCaseNumber}</span></div>` : ''}
-                  ${c.administrativeNumber ? `<div>• <strong>الرقم الإداري المرتبط:</strong> <span style="font-family: monospace; font-weight: 800; color: #b45309;">${c.administrativeNumber}${c.administrativeYear ? ` لسنة ${c.administrativeYear}` : ''}</span></div>` : ''}
-                  ${c.misdemeanorNumber ? `<div>• <strong>رقم الجنح المرتبط:</strong> <span style="font-family: monospace; font-weight: 800; color: #b91c1c;">${c.misdemeanorNumber}${c.misdemeanorYear ? ` لسنة ${c.misdemeanorYear}` : ''}</span></div>` : ''}
+                  <div>• <strong>رقم الملف الداخلي:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.officeFileNo || 'R-' + c.caseNumberFirstInstance}</span></div>
+                  ${c.type === 'جنايات' && c.totalCaseNumber ? `<div>• <strong>الرقم الكلي (الجنايات):</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.totalCaseNumber}</span></div>` : ''}
+                  ${c.administrativeNumber ? `<div>• <strong>الرقم الإداري المرتبط:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.administrativeNumber}${c.administrativeYear ? ` لسنة ${c.administrativeYear}` : ''}</span></div>` : ''}
+                  ${c.misdemeanorNumber ? `<div>• <strong>رقم الجنح المرتبط:</strong> <span style="font-family: inherit; font-weight: 800; color: #b91c1c;">${c.misdemeanorNumber}${c.misdemeanorYear ? ` لسنة ${c.misdemeanorYear}` : ''}</span></div>` : ''}
                 </div>
               </div>
 
@@ -1075,7 +1075,7 @@ export function generateCaseReportHTML(
                           : (sess.decision?.trim() || 'غير مدون');
                         return `
                           <tr>
-                            <td style="font-family: monospace; font-weight: 800; color: #b45309;">${sess.date} ${sess.time ? '(' + sess.time + ')' : ''}</td>
+                            <td style="font-family: inherit; font-weight: 800; color: #b45309;">${sess.date} ${sess.time ? '(' + sess.time + ')' : ''}</td>
                             <td style="font-weight: 700;">${sess.subject || 'نظر الدعوى'}</td>
                             <td>${whatHappenedText}</td>
                             <td style="font-weight: 800; color: #0f172a; background: #fffbeb;">${decisionText}</td>
@@ -1096,7 +1096,7 @@ export function generateCaseReportHTML(
                   </div>
                   <div style="font-size: 10px; line-height: 1.5; color: #1e293b;">
                     <div>• <strong>مكتب الخبراء:</strong> ${c.expertReferral?.expertOffice || 'غير محدد'} | <strong>الخبير المباشر:</strong> ${c.expertReferral?.expertName || 'لم يحدد'} ${c.expertReferral?.expertPhone ? `(${c.expertReferral.expertPhone})` : ''}</div>
-                    <div>• <strong>رقم ملف الخبراء:</strong> <span style="font-family: monospace; font-weight: 800; color: #b45309;">${c.expertReferral?.fileNumber || 'غير مدون'}</span> | <strong>تاريخ الإحالة:</strong> ${c.expertReferral?.referralDate || 'غير مدون'}</div>
+                    <div>• <strong>رقم ملف الخبراء:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.expertReferral?.fileNumber || 'غير مدون'}</span> | <strong>تاريخ الإحالة:</strong> ${c.expertReferral?.referralDate || 'غير مدون'}</div>
                     ${c.expertReferral?.report?.summary ? `
                       <div style="background: #fffbeb; border: 1px solid #fde68a; padding: 6px 8px; border-radius: 4px; margin-top: 6px; font-weight: 700; color: #78350f;">
                         📊 ملخص تقرير الخبير: ${c.expertReferral.report.summary}
@@ -1125,7 +1125,7 @@ export function generateCaseReportHTML(
                         <tr>
                           <td style="font-weight: 700;">📄 ${f?.name || 'مستند'}</td>
                           <td>${f?.category || f?.type || 'مستند قانوني'}</td>
-                          <td style="font-family: monospace;">${f?.uploadDate || '-'}</td>
+                          <td style="font-family: inherit;">${f?.uploadDate || '-'}</td>
                         </tr>
                       `).join('')}
                     </tbody>

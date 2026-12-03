@@ -46,11 +46,12 @@ export default function FeesPanel({ cases, currentUser, onUpdateCase }: FeesPane
           <head>
             <title>إيصال استلام نقدية - ${receipt.receiptNumber}</title>
             <style>
+              @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
               @page {
                 size: A4;
                 margin: 15mm;
               }
-              body { font-family: 'Arial', sans-serif; direction: rtl; text-align: right; padding: 15px; line-height: 1.8; color: #1e293b; }
+              body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; text-align: right; padding: 15px; line-height: 1.8; color: #1e293b; }
               .receipt-border { border: 4px double #b45309; padding: 25px; border-radius: 12px; max-width: 650px; margin: 0 auto; }
               .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #b45309; padding-bottom: 12px; margin-bottom: 25px; }
               .header h2 { margin: 0; font-size: 18px; color: #b45309; }
@@ -60,7 +61,7 @@ export default function FeesPanel({ cases, currentUser, onUpdateCase }: FeesPane
               .field-label { font-weight: bold; width: 140px; color: #475569; }
               .field-value { border-bottom: 1px dotted #94a3b8; flex-grow: 1; padding-bottom: 2px; }
               .footer { margin-top: 35px; border-top: 1px solid #cbd5e1; padding-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; }
-              .amount-box { border: 2px solid #b45309; background: #fffbeb; font-weight: bold; font-size: 16px; padding: 6px 15px; border-radius: 6px; display: inline-block; font-family: monospace; }
+              .amount-box { border: 2px solid #b45309; background: #fffbeb; font-weight: bold; font-size: 16px; padding: 6px 15px; border-radius: 6px; display: inline-block; font-family: inherit; }
             </style>
           </head>
           <body>

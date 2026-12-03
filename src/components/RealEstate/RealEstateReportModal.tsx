@@ -843,7 +843,7 @@ export function generateRealEstateReportHTML(params: {
   <meta charset="UTF-8">
   <title>${reportTitle} - مؤسسة رميح للمحاماة</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
 
     @page {
       size: A4 portrait;
@@ -857,7 +857,7 @@ export function generateRealEstateReportHTML(params: {
     }
 
     body {
-      font-family: 'IBM Plex Sans Arabic', 'Cairo', sans-serif;
+      font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
       background-color: #ffffff;
       color: #0f172a;
       direction: rtl;
@@ -937,7 +937,7 @@ export function generateRealEstateReportHTML(params: {
       border: 1px solid #fcd34d;
       padding: 2px 8px;
       border-radius: 4px;
-      font-family: monospace;
+      font-family: inherit;
       font-weight: bold;
       font-size: 9pt;
       margin-top: 4px;
@@ -1054,7 +1054,7 @@ export function generateRealEstateReportHTML(params: {
       font-weight: 800;
       color: #0f172a;
       margin-top: 2px;
-      font-family: 'Cairo', sans-serif;
+      font-family: inherit;
     }
 
     /* Report Data Table */
@@ -1091,7 +1091,7 @@ export function generateRealEstateReportHTML(params: {
     }
 
     .num-font {
-      font-family: 'Cairo', monospace, sans-serif;
+      font-family: inherit;
       font-weight: 700;
     }
 
@@ -1837,7 +1837,7 @@ export function generateRealEstateReportHTML(params: {
             });
 
             if (items.length === 0) {
-              return `<span style="color: #94a3b8; font-size: 7.5pt; font-family: monospace;">—</span>`;
+              return `<span style="color: #94a3b8; font-size: 7.5pt; font-family: inherit;">—</span>`;
             }
 
             return items.join('');
@@ -2170,7 +2170,7 @@ export function generateRealEstateReportHTML(params: {
                 });
 
                 if (items.length === 0) {
-                  return `<span style="color: #94a3b8; font-size: 7.5pt; font-family: monospace;">—</span>`;
+                  return `<span style="color: #94a3b8; font-size: 7.5pt; font-family: inherit;">—</span>`;
                 }
 
                 return items.join('');

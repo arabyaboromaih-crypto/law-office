@@ -37,7 +37,7 @@ function getEmblemSvg(): string {
  */
 function getReportCommonStyles(): string {
   return `
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
 
     *, *::before, *::after {
       box-sizing: border-box;
@@ -46,7 +46,7 @@ function getReportCommonStyles(): string {
     }
 
     body {
-      font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, -apple-system, BlinkMacSystemFont, sans-serif;
       direction: rtl;
       text-align: right;
       background-color: #f1f5f9;

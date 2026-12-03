@@ -839,7 +839,7 @@ export default function TasksPanel({
           <tr>
             <td style="font-weight: bold;">${att?.name || 'مستند'}</td>
             <td>${att?.type || '-'}</td>
-            <td style="font-family: monospace;">${att?.size || '-'}</td>
+            <td style="font-family: inherit;">${att?.size || '-'}</td>
             <td>${att?.uploadDate || '-'}</td>
             <td>${att?.uploadedBy || '-'}</td>
           </tr>
@@ -854,7 +854,7 @@ export default function TasksPanel({
         <head>
           <title>تقرير متابعة المهمة رقم ${task.taskNumber}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+            @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
             
             @page {
               size: A4;
@@ -862,7 +862,7 @@ export default function TasksPanel({
             }
             
             body {
-              font-family: 'Cairo', sans-serif;
+              font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
               direction: rtl;
               text-align: right;
               background-color: #fff;
@@ -997,7 +997,7 @@ export default function TasksPanel({
             .print-btn {
               background-color: #1e293b;
               color: #f59e0b;
-              font-family: 'Cairo', sans-serif;
+              font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
               font-weight: 800;
               font-size: 12px;
               padding: 10px 20px;
@@ -1091,7 +1091,7 @@ export default function TasksPanel({
                   <span class="badge badge-active">${task.status}</span>
                 </td>
                 <th>تاريخ وتوقيت المتابعة المطلوب</th>
-                <td style="font-family: monospace; font-weight: bold;">${task.executionDate || '-'} ${task.executionTime || '-'}</td>
+                <td style="font-family: inherit; font-weight: bold;">${task.executionDate || '-'} ${task.executionTime || '-'}</td>
               </tr>
               <tr>
                 <th>العميل ذو الصلة</th>

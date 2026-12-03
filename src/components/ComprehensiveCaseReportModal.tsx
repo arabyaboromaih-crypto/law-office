@@ -113,7 +113,7 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
 
         {/* Scrollable Printable Document Canvas */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-100 text-slate-900 font-sans leading-relaxed">
-          <div className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6 text-xs relative" style={{ fontFamily: "'Cairo', sans-serif" }}>
+          <div className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6 text-xs relative" style={{ fontFamily: "'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif" }}>
             
             {/* 1. TOP HEADER BANNER (NAVY & GOLD) */}
             <div className="bg-gradient-to-r from-[#0b1b2b] via-[#112233] to-[#0b1b2b] text-white rounded-xl p-5 border-b-4 border-amber-500 shadow-md">

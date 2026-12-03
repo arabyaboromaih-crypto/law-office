@@ -1321,7 +1321,7 @@ export default function AgendaPanel({
                 print-color-adjust: exact !important;
               }
               body {
-                font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+                font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
                 direction: rtl;
                 text-align: right;
                 background-color: #ffffff;

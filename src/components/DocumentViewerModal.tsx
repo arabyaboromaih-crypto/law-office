@@ -263,8 +263,8 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
             <head>
               <title>${fileName} - طباعة</title>
               <style>
-                @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-                body { font-family: 'Cairo', sans-serif; margin: 40px; color: #1e293b; direction: rtl; }
+                @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+                body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; margin: 40px; color: #1e293b; direction: rtl; }
                 .sheet { max-width: 800px; margin: 0 auto; padding: 30px; border: 1px solid #e2e8f0; border-radius: 10px; }
               </style>
             </head>
@@ -326,7 +326,7 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
         <!DOCTYPE html>
         <html dir="rtl">
           <head><meta charset="UTF-8"><title>${fileName}</title></head>
-          <body style="font-family: sans-serif; padding: 40px; direction: rtl;">${simulatedHtml}</body>
+          <body style="font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; padding: 40px; direction: rtl;">${simulatedHtml}</body>
         </html>
       `], { type: 'text/html;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);

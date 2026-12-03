@@ -2207,14 +2207,14 @@ export default function RealEstateFinancials({
         <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
         <td style="font-weight: bold;">${item.propertyName}</td>
         <td>${item.ownerName}</td>
-        <td style="text-align: center; font-family: monospace;">${item.forMonthYear}</td>
-        <td style="text-align: center; font-family: monospace;">${item.totalDueRent.toLocaleString('ar-EG')} ج.م</td>
-        <td style="text-align: center; font-family: monospace;">${item.totalCollectedRent.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit;">${item.forMonthYear}</td>
+        <td style="text-align: center; font-family: inherit;">${item.totalDueRent.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit;">${item.totalCollectedRent.toLocaleString('ar-EG')} ج.م</td>
         <td style="text-align: center;">${item.commissionRateText}</td>
-        <td style="text-align: center; font-family: monospace; font-weight: bold; color: #b45309;">${item.earnedCommission.toLocaleString('ar-EG')} ج.م</td>
-        <td style="text-align: center; font-family: monospace;">${item.collectedRentCommission.toLocaleString('ar-EG')} ج.م</td>
-        <td style="text-align: center; font-family: monospace; font-weight: bold; color: #047857;">${item.amountCollectedFromOwner.toLocaleString('ar-EG')} ج.م</td>
-        <td style="text-align: center; font-family: monospace; font-weight: bold; color: ${item.remainingCommission > 0 ? '#b91c1c' : '#047857'};">${item.remainingCommission.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit; font-weight: bold; color: #b45309;">${item.earnedCommission.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit;">${item.collectedRentCommission.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit; font-weight: bold; color: #047857;">${item.amountCollectedFromOwner.toLocaleString('ar-EG')} ج.م</td>
+        <td style="text-align: center; font-family: inherit; font-weight: bold; color: ${item.remainingCommission > 0 ? '#b91c1c' : '#047857'};">${item.remainingCommission.toLocaleString('ar-EG')} ج.م</td>
         <td style="text-align: center; font-weight: bold;">
           ${item.status === 'collected' ? '<span style="color: #047857; background: #d1fae5; padding: 2px 8px; border-radius: 4px;">تم التحصيل</span>' :
             item.status === 'claimed' ? '<span style="color: #0369a1; background: #e0f2fe; padding: 2px 8px; border-radius: 4px;">تمت المطالبة</span>' :
@@ -2231,9 +2231,10 @@ export default function RealEstateFinancials({
         <meta charset="UTF-8">
         <title>تقرير كشف حساب وتصفية عمولات المكتب - مؤسسة رميح للمحاماة</title>
         <style>
+          @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
           @page { size: A4 portrait; margin: 12mm; }
           body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
             direction: rtl;
             background: #fff;
             color: #0f172a;
@@ -2265,7 +2266,7 @@ export default function RealEstateFinancials({
             color: #475569;
           }
           .serial {
-            font-family: monospace;
+            font-family: inherit;
             font-weight: bold;
             color: #d97706;
             margin-top: 3px;
@@ -2306,7 +2307,7 @@ export default function RealEstateFinancials({
             background: #fafafa;
           }
           .summary-card .lbl { font-size: 8pt; color: #64748b; font-weight: bold; display: block; }
-          .summary-card .val { font-size: 11pt; font-weight: 900; margin-top: 4px; display: block; font-family: monospace; }
+          .summary-card .val { font-size: 11pt; font-weight: 900; margin-top: 4px; display: block; font-family: inherit; }
           table {
             width: 100%;
             border-collapse: collapse;
@@ -2838,7 +2839,8 @@ export default function RealEstateFinancials({
         <head>
           <title>تقرير سُلف الملاك</title>
           <style>
-            body { font-family: sans-serif; padding: 20px; direction: rtl; background: #fff; color: #111; }
+            @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+            body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; padding: 20px; direction: rtl; background: #fff; color: #111; }
             h2 { text-align: center; margin-bottom: 5px; color: #1e293b; }
             p.subtitle { text-align: center; color: #64748b; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 12px; }
@@ -2915,7 +2917,8 @@ export default function RealEstateFinancials({
         <head>
           <title>تقرير مصروفات العقارات</title>
           <style>
-            body { font-family: sans-serif; padding: 20px; direction: rtl; background: #fff; color: #111; }
+            @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+            body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; padding: 20px; direction: rtl; background: #fff; color: #111; }
             h2 { text-align: center; margin-bottom: 5px; color: #1e293b; }
             p.subtitle { text-align: center; color: #64748b; font-size: 12px; margin-bottom: 20px; }
             table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 12px; }

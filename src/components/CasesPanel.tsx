@@ -982,7 +982,8 @@ export default function CasesPanel({
                 size: A4;
                 margin: 15mm;
               }
-              body { font-family: 'Arial', sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
+              @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+              body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
               .header { text-align: center; border-bottom: 2px solid #b45309; padding-bottom: 15px; margin-bottom: 35px; }
               .header h1 { margin: 0; font-size: 24px; color: #b45309; }
               .section-title { font-size: 16px; font-weight: bold; background-color: #f1f5f9; padding: 6px 12px; margin-top: 25px; border-right: 4px solid #b45309; }
@@ -2090,7 +2091,7 @@ export default function CasesPanel({
           <title>دفتر مستندات ومرفقات قضية رقم ${c.caseNumberFirstInstance} لسنة ${c.caseYearFirstInstance}</title>
           <script src="/pdf.min.js"></script>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+            @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
             
             @page {
               size: A4;
@@ -2098,7 +2099,7 @@ export default function CasesPanel({
             }
             
             body {
-              font-family: 'Cairo', sans-serif;
+              font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
               direction: rtl;
               text-align: right;
               background-color: #fff;
@@ -2240,7 +2241,7 @@ export default function CasesPanel({
               border: none;
               padding: 10px 20px;
               border-radius: 8px;
-              font-family: 'Cairo', sans-serif;
+              font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
               font-size: 12px;
               font-weight: bold;
               cursor: pointer;
@@ -2341,7 +2342,7 @@ export default function CasesPanel({
                         <p style="margin: 0 0 15px 0; font-size: 11px; color: #451a03; line-height: 1.6;">
                           ملاحظة: لطباعة هذا المستند المرفق بجودة كاملة وبشكل مستقل، يرجى الضغط على الزر أدناه:
                         </p>
-                        <button onclick="printIframePdf('pdf-frame-${fileIdx}')" style="background-color: #b45309; color: white; border: none; padding: 6px 15px; border-radius: 6px; font-weight: bold; font-size: 11px; cursor: pointer; font-family: 'Cairo', sans-serif;">
+                        <button onclick="printIframePdf('pdf-frame-${fileIdx}')" style="background-color: #b45309; color: white; border: none; padding: 6px 15px; border-radius: 6px; font-weight: bold; font-size: 11px; cursor: pointer; font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;">
                           🖨️ طباعة ملف الـ PDF هذا الآن
                         </button>
                       </div>

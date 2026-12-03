@@ -152,8 +152,8 @@ export function generateCollectionReceiptVoucherHTML({
   <meta charset="UTF-8">
   <title>سند قبض إيجار - ${receiptNum}</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; }
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; }
     body { background-color: #f8fafc; color: #0f172a; padding: 24px; direction: rtl; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .receipt-container { max-width: 800px; margin: 0 auto; background: #ffffff; border: 3px double #d4a84f; border-radius: 16px; padding: 32px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); position: relative; }
     .receipt-container::before { content: ""; position: absolute; inset: 6px; border: 1px solid #e2e8f0; border-radius: 12px; pointer-events: none; }
@@ -163,7 +163,7 @@ export function generateCollectionReceiptVoucherHTML({
     .header-logo p { font-size: 12px; font-weight: 700; color: #d4a84f; margin-top: 4px; }
     .receipt-badge { text-align: left; background: #fdfaf3; border: 1.5px solid #d4a84f; padding: 10px 18px; border-radius: 12px; }
     .receipt-badge .title { font-size: 15px; font-weight: 900; color: #b38734; }
-    .receipt-badge .num { font-size: 14px; font-weight: 800; color: #0f172a; font-family: monospace; direction: ltr; margin-top: 2px; }
+    .receipt-badge .num { font-size: 14px; font-weight: 800; color: #0f172a; font-family: inherit; direction: ltr; margin-top: 2px; }
     .meta-grid { display: grid; grid-cols: 2; grid-template-columns: repeat(2, 1fr); gap: 14px; background: #f8fafc; padding: 16px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 22px; }
     .meta-item { font-size: 13px; color: #334155; }
     .meta-item strong { color: #0f172a; font-weight: 800; }
@@ -171,7 +171,7 @@ export function generateCollectionReceiptVoucherHTML({
     .data-table th { background: #0f172a; color: #f8fafc; padding: 10px 14px; font-size: 13px; font-weight: 800; text-align: right; border: 1px solid #0f172a; }
     .data-table td { padding: 12px 14px; font-size: 13px; font-weight: 700; border: 1px solid #cbd5e1; color: #1e293b; }
     .amount-highlight { background: #fdfaf3; border: 2px solid #d4a84f; border-radius: 12px; padding: 16px; text-align: center; margin-bottom: 24px; }
-    .amount-val { font-size: 26px; font-weight: 900; color: #0f172a; font-family: monospace; }
+    .amount-val { font-size: 26px; font-weight: 900; color: #0f172a; font-family: inherit; }
     .amount-words { font-size: 14px; font-weight: 800; color: #b38734; margin-top: 4px; }
     .signatures-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 36px; padding-top: 20px; border-top: 1px dashed #cbd5e1; text-align: center; }
     .sig-box { display: flex; flex-direction: column; align-items: center; }
@@ -218,8 +218,8 @@ export function generateCollectionReceiptVoucherHTML({
           <td style="width: 35%;"><strong>المستأجر (المسدد):</strong></td>
           <td style="font-size: 15px; font-weight: 800;">${tenant?.fullName || 'غير محدد'}</td>
         </tr>
-        ${tenant?.nationalId ? `<tr><td><strong>الرقم القومي:</strong></td><td style="font-family: monospace;">${tenant.nationalId}</td></tr>` : ''}
-        ${tenant?.phone ? `<tr><td><strong>رقم الهاتف:</strong></td><td style="font-family: monospace;">${tenant.phone}</td></tr>` : ''}
+        ${tenant?.nationalId ? `<tr><td><strong>الرقم القومي:</strong></td><td style="font-family: inherit;">${tenant.nationalId}</td></tr>` : ''}
+        ${tenant?.phone ? `<tr><td><strong>رقم الهاتف:</strong></td><td style="font-family: inherit;">${tenant.phone}</td></tr>` : ''}
         <tr>
           <td><strong>المستلم / المحصل:</strong></td>
           <td>${collectorName}</td>
@@ -230,7 +230,7 @@ export function generateCollectionReceiptVoucherHTML({
 
     <div class="amount-highlight">
       <div style="font-size: 12px; font-weight: 800; color: #64748b; margin-bottom: 2px;">المبلغ المحصل بالكامل</div>
-      <div class="amount-val">${amountNumber} <span style="font-size: 16px; font-family: 'Cairo', sans-serif;">جنيه مصري</span></div>
+      <div class="amount-val">${amountNumber} <span style="font-size: 16px; font-family: inherit;">جنيه مصري</span></div>
       <div class="amount-words">(${amountWords})</div>
     </div>
 

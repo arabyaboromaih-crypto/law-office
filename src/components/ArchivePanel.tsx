@@ -903,7 +903,8 @@ export default function ArchivePanel({
                 size: A4;
                 margin: 15mm;
               }
-              body { font-family: 'Arial', sans-serif; direction: rtl; text-align: right; padding: 15px; line-height: 1.6; }
+              @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+              body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; text-align: right; padding: 15px; line-height: 1.6; }
               .header { text-align: center; border-bottom: 3px double #059669; padding-bottom: 15px; margin-bottom: 30px; }
               .header h1 { margin: 0; font-size: 22px; color: #059669; }
               .archive-stamp { border: 2px solid #dc2626; color: #dc2626; text-transform: uppercase; font-weight: bold; padding: 4px 10px; display: inline-block; font-size: 14px; margin-top: 10px; border-radius: 4px; }
@@ -1049,7 +1050,8 @@ export default function ArchivePanel({
                 size: A4;
                 margin: 15mm;
               }
-              body { font-family: 'Arial', sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
+              @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+              body { font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; text-align: right; padding: 20px; line-height: 1.8; }
               .header { text-align: center; border-bottom: 3px double #059669; padding-bottom: 15px; margin-bottom: 30px; }
               .header h1 { margin: 0; font-size: 22px; color: #059669; }
               .archive-stamp { border: 2px solid #dc2626; color: #dc2626; font-weight: bold; padding: 4px 10px; display: inline-block; font-size: 14px; margin-top: 10px; border-radius: 4px; }
