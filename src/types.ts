@@ -1179,6 +1179,8 @@ export interface RequestNoticeAttachment {
   uploadedAt: string;
   uploadedById?: string;
   uploadedBy?: string;
+  verificationStatus?: 'verified' | 'unverified';
+  verificationWarning?: string;
 }
 
 export interface RequestNoticeRecord {

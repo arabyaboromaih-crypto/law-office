@@ -372,13 +372,19 @@ export const uploadToVercelBlob = uploadToR2;
  */
 export function getProxiedUrl(fileUrl: string | undefined): string {
   if (!fileUrl || fileUrl === '#' || fileUrl.trim() === '') return '';
+  const trimmed = fileUrl.trim();
   // If it's already a proxied URL, return directly
-  if (fileUrl.startsWith('/api/proxy?url=')) return fileUrl;
-  // Route all HTTP and HTTPS cloud URLs directly through the server proxy
-  if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
-    return `/api/proxy?url=${encodeURIComponent(fileUrl)}`;
+  if (trimmed.startsWith('/api/proxy?url=')) return trimmed;
+  // Route HTTP/HTTPS cloud URLs or relative R2 bucket keys directly through the server proxy
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('uploads/') ||
+    trimmed.startsWith('/uploads/')
+  ) {
+    return `/api/proxy?url=${encodeURIComponent(trimmed)}`;
   }
-  return fileUrl;
+  return trimmed;
 }
 
 /**
@@ -391,6 +397,7 @@ export async function downloadFile(file: {
   name: string;
   fileUrl?: string;
   downloadURL?: string;
+  storagePath?: string;
 }): Promise<void> {
   const fileName = file.name || 'مستند';
 
@@ -415,7 +422,7 @@ export async function downloadFile(file: {
   }
 
   // 2. Fetch the file via proxy or URL to get the Blob (works seamlessly across devices!)
-  const rawUrl = file.downloadURL || file.fileUrl;
+  const rawUrl = file.downloadURL || file.fileUrl || file.storagePath;
   if (rawUrl && rawUrl !== '#') {
     if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
       const a = document.createElement('a');
@@ -526,6 +533,126 @@ export function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export interface R2VerifyResult {
+  exists: boolean;
+  accessible: boolean;
+  key: string;
+  downloadURL?: string;
+  contentType?: string;
+  contentLength?: number;
+  isMultipartCorrupted?: boolean;
+  isEmptyObject?: boolean;
+  statusCode?: number;
+  errorCode?: string;
+  reason?: string;
+}
+
+/**
+ * Verifies a stored R2 attachment via /api/verify (HeadObjectCommand) with a safe HEAD /api/proxy fallback.
+ * Never throws; returns structured diagnostics so the UI can show graceful fallback and re-upload actions.
+ */
+export async function verifyStoredR2File(params: {
+  key?: string;
+  url?: string;
+  filename?: string;
+}): Promise<R2VerifyResult> {
+  const targetUrl = String(params.url || '').trim();
+  const targetKey = String(params.key || '').trim();
+
+  if (!targetKey && !targetUrl) {
+    return {
+      exists: false,
+      accessible: false,
+      key: '',
+      errorCode: 'MISSING_REFERENCE',
+      reason: 'لا يوجد رابط أو مسار تخزين محفوظ لهذا المستند.'
+    };
+  }
+
+  try {
+    const verifyRes = await fetch('/api/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: targetKey, url: targetUrl })
+    });
+
+    if (verifyRes.ok) {
+      const data = (await verifyRes.json()) as R2VerifyResult;
+      if (!data.accessible) {
+        console.warn('[R2 Verify Warning]:', {
+          filename: params.filename,
+          key: data.key || targetKey,
+          statusCode: data.statusCode,
+          errorCode: data.errorCode,
+          reason: data.reason
+        });
+      }
+      return data;
+    }
+  } catch (verifyErr) {
+    console.warn('[R2 Verify API Fallback]: /api/verify unreachable, falling back to HEAD /api/proxy:', verifyErr);
+  }
+
+  const proxyTarget = getProxiedUrl(targetUrl || targetKey);
+  if (!proxyTarget) {
+    return {
+      exists: false,
+      accessible: false,
+      key: targetKey,
+      errorCode: 'INVALID_URL',
+      reason: 'رابط المستند غير صالح.'
+    };
+  }
+
+  try {
+    const headUrl = `${proxyTarget}${proxyTarget.includes('?') ? '&' : '?'}filename=${encodeURIComponent(
+      params.filename || 'document'
+    )}`;
+    const headRes = await fetch(headUrl, { method: 'HEAD' });
+    if (headRes.ok) {
+      return {
+        exists: true,
+        accessible: true,
+        key: targetKey,
+        downloadURL: targetUrl,
+        contentType: headRes.headers.get('content-type') || undefined,
+        statusCode: headRes.status
+      };
+    }
+    const reason =
+      headRes.status === 404
+        ? 'الملف غير موجود في التخزين السحابي Cloudflare R2.'
+        : headRes.status === 403
+        ? 'تعذر الوصول للملف بسبب صلاحيات التخزين السحابي.'
+        : `تعذر التحقق من الملف عبر الخادم (HTTP ${headRes.status}).`;
+    console.warn('[R2 HEAD Proxy Warning]:', {
+      filename: params.filename,
+      key: targetKey,
+      status: headRes.status,
+      reason
+    });
+    return {
+      exists: headRes.status !== 404,
+      accessible: false,
+      key: targetKey,
+      downloadURL: targetUrl,
+      statusCode: headRes.status,
+      errorCode: `HTTP_${headRes.status}`,
+      reason
+    };
+  } catch (headErr: any) {
+    console.warn('[R2 HEAD Proxy Network Error]:', headErr);
+    return {
+      exists: false,
+      accessible: false,
+      key: targetKey,
+      downloadURL: targetUrl,
+      errorCode: 'NETWORK_ERROR',
+      reason: 'تعذر الاتصال بخادم التحقق من الملفات السحابية مؤقتاً.'
+    };
+  }
+}
+
 export async function uploadAndVerifyRequestNoticeFile(
   file: File,
   params: {
@@ -562,9 +689,11 @@ export async function uploadAndVerifyRequestNoticeFile(
     }
   }
 
-  // 1. Upload directly through the server R2 endpoint scoped to this recordId (avoids browser CORS issues with presigned PUT)
+  // 1. Upload through scoped /api/upload endpoint, with automatic scoped presigned PUT fallback (e.g. >4.5MB on Vercel)
   let downloadURL = '';
   let resolvedStorageKey = '';
+  let lastUploadError = '';
+  let serverVerifiedFlag = false;
 
   const formData = new FormData();
   formData.append('file', fileToUpload, fileToUpload.name);
@@ -573,26 +702,64 @@ export async function uploadAndVerifyRequestNoticeFile(
     params.recordId
   )}&filename=${encodeURIComponent(file.name)}`;
 
-  const serverResponse = await fetch(serverUploadEndpoint, {
-    method: 'POST',
-    body: formData
-  });
+  try {
+    const serverResponse = await fetch(serverUploadEndpoint, {
+      method: 'POST',
+      body: formData
+    });
 
-  if (serverResponse.ok) {
-    const uploadResult = await serverResponse.json();
-    downloadURL = String(uploadResult?.downloadURL || uploadResult?.url || '').trim();
-    resolvedStorageKey = String(uploadResult?.key || '').trim();
-  } else {
-    const errText = await serverResponse.text().catch(() => '');
-    throw new Error(
-      `فشل رفع الملف "${file.name}" إلى وحدة التخزين السحابية Cloudflare R2: ${
-        errText || serverResponse.statusText
-      }`
-    );
+    if (serverResponse.ok) {
+      const uploadResult = await serverResponse.json();
+      downloadURL = String(uploadResult?.downloadURL || uploadResult?.url || '').trim();
+      resolvedStorageKey = String(uploadResult?.key || '').trim();
+      serverVerifiedFlag = Boolean(uploadResult?.verified);
+    } else {
+      const errText = await serverResponse.text().catch(() => '');
+      lastUploadError = errText || serverResponse.statusText || `HTTP ${serverResponse.status}`;
+      console.warn('[RequestNotice Upload]: /api/upload returned error, trying presigned PUT fallback:', {
+        status: serverResponse.status,
+        error: lastUploadError
+      });
+    }
+  } catch (uploadErr: any) {
+    lastUploadError = uploadErr?.message || String(uploadErr);
+    console.warn('[RequestNotice Upload]: /api/upload network failure, trying presigned PUT fallback:', uploadErr);
+  }
+
+  if (!downloadURL) {
+    try {
+      const contentType = fileToUpload.type || 'application/octet-stream';
+      const presignUrl = `/api/presign?scope=requests_notices&recordId=${encodeURIComponent(
+        params.recordId
+      )}&filename=${encodeURIComponent(file.name)}&contentType=${encodeURIComponent(contentType)}`;
+      const presignResponse = await fetch(presignUrl);
+      if (presignResponse.ok) {
+        const { uploadUrl, downloadURL: presignedDownloadUrl, key } = await presignResponse.json();
+        if (uploadUrl && presignedDownloadUrl) {
+          const putResponse = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': contentType },
+            body: fileToUpload
+          });
+          if (putResponse.ok) {
+            downloadURL = String(presignedDownloadUrl).trim();
+            resolvedStorageKey = String(key || '').trim();
+          } else {
+            lastUploadError = `فشل الرفع المباشر إلى R2 (HTTP ${putResponse.status})`;
+          }
+        }
+      }
+    } catch (presignErr: any) {
+      lastUploadError = presignErr?.message || lastUploadError;
+    }
   }
 
   if (!downloadURL || (!downloadURL.startsWith('http://') && !downloadURL.startsWith('https://'))) {
-    throw new Error('لم يتم استلام رابط تخزين سحابي صالح من Cloudflare R2 للملف.');
+    throw new Error(
+      `فشل رفع الملف "${file.name}" إلى وحدة التخزين السحابية Cloudflare R2${
+        lastUploadError ? `: ${lastUploadError}` : '.'
+      }`
+    );
   }
 
   if (!resolvedStorageKey) {
@@ -600,16 +767,41 @@ export async function uploadAndVerifyRequestNoticeFile(
       const parsed = new URL(downloadURL);
       resolvedStorageKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
     } catch {
-      resolvedStorageKey = `requests_notices/${params.recordId}`;
+      resolvedStorageKey = `uploads/requests_notices/${params.recordId}/${file.name}`;
     }
   }
 
-  // 2. Verify that the uploaded file is genuinely stored in R2 and readable through the app storage proxy
-  const verifyBase = getProxiedUrl(downloadURL);
-  const verifyUrl = `${verifyBase}${verifyBase.includes('?') ? '&' : '?'}filename=${encodeURIComponent(file.name)}`;
-  const verifyResponse = await fetch(verifyUrl, { method: 'HEAD' });
-  if (!verifyResponse.ok) {
-    throw new Error('تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم.');
+  // 2. Non-blocking verification check via HeadObject (/api/verify) with graceful fallback
+  let verificationStatus: 'verified' | 'unverified' = serverVerifiedFlag ? 'verified' : 'unverified';
+  let verificationWarning: string | undefined;
+  let verifiedMimeType = '';
+
+  const verifyResult = await verifyStoredR2File({
+    key: resolvedStorageKey,
+    url: downloadURL,
+    filename: file.name
+  });
+
+  if (verifyResult.accessible) {
+    verificationStatus = 'verified';
+    if (verifyResult.key) {
+      resolvedStorageKey = verifyResult.key;
+    }
+    verifiedMimeType = verifyResult.contentType || '';
+  } else {
+    // Graceful fallback: upload itself succeeded and returned a valid URL/Key, so keep the attachment usable
+    // while surfacing a clear non-blocking warning instead of stopping the user completely.
+    verificationStatus = 'unverified';
+    verificationWarning =
+      verifyResult.reason ||
+      'تم رفع الملف إلى Cloudflare R2، ولكن تعذر تأكيد التحقق عبر الخادم حالياً؛ يمكنك المتابعة أو إعادة الرفع عند الحاجة.';
+    console.warn('[RequestNotice Upload Verification Fallback]:', {
+      fileName: file.name,
+      recordId: params.recordId,
+      key: resolvedStorageKey,
+      downloadURL,
+      verifyResult
+    });
   }
 
   const attachmentId = `rnatt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -618,7 +810,7 @@ export async function uploadAndVerifyRequestNoticeFile(
   try {
     await saveFileToIndexedDB(attachmentId, fileToUpload);
   } catch {
-    // Non-blocking: cloud URL is already verified
+    // Non-blocking: cloud URL is saved in Firestore
   }
 
   const nowIso = new Date().toISOString();
@@ -635,7 +827,7 @@ export async function uploadAndVerifyRequestNoticeFile(
     procedureType: params.procedureType,
     name: file.name,
     type: detectedType,
-    mimeType: file.type || verifyResponse.headers.get('content-type') || '',
+    mimeType: file.type || verifiedMimeType || '',
     size: formatAttachmentSize(fileToUpload.size),
     sizeBytes: fileToUpload.size,
     fileUrl: downloadURL,
@@ -644,7 +836,9 @@ export async function uploadAndVerifyRequestNoticeFile(
     uploadDate,
     uploadedAt: nowIso,
     uploadedById: params.uploadedById || '',
-    uploadedBy: params.uploadedBy || 'المكتب'
+    uploadedBy: params.uploadedBy || 'المكتب',
+    verificationStatus,
+    ...(verificationWarning ? { verificationWarning } : {})
   };
 }
 

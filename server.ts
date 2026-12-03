@@ -5,7 +5,7 @@ import multer from "multer";
 import { initializeApp } from "firebase/app";
 import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { createServer as createViteServer } from "vite";
-import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { GoogleGenAI } from "@google/genai";
 
@@ -29,6 +29,7 @@ const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || "60aba243d1a2c882097750
 const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || "9d845cb3a6d0b7152722b11b48a6bc3ce9fed59b1c5a74b124bc79b5bacbd420";
 const R2_ENDPOINT = process.env.R2_ENDPOINT || "https://b4a4577efe20571572e0ffd097128138.r2.cloudflarestorage.com";
 const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || "law-office-files";
+const R2_PUBLIC_URL = (process.env.R2_PUBLIC_URL || "").trim().replace(/\/+$/, "");
 
 const r2Client = new S3Client({
   region: "auto",
@@ -40,9 +41,81 @@ const r2Client = new S3Client({
 });
 
 const getR2FileUrl = (key: string) => {
+  const cleanKey = String(key || "").replace(/^\/+/, "");
+  if (R2_PUBLIC_URL) {
+    return `${R2_PUBLIC_URL}/${cleanKey}`;
+  }
   const urlObj = new URL(R2_ENDPOINT);
-  return `https://${R2_BUCKET_NAME}.${urlObj.hostname}/${key}`;
+  return `https://${R2_BUCKET_NAME}.${urlObj.hostname}/${cleanKey}`;
 };
+
+const safeDecodeUri = (value: string) => {
+  let out = String(value || "").trim();
+  for (let i = 0; i < 2; i++) {
+    if (out.includes("%")) {
+      try {
+        const decoded = decodeURIComponent(out);
+        if (decoded === out) break;
+        out = decoded;
+      } catch {
+        break;
+      }
+    }
+  }
+  return out;
+};
+
+const isR2StorageReference = (rawUrlOrKey: string) => {
+  const val = safeDecodeUri(rawUrlOrKey);
+  if (!val) return false;
+  if (
+    val.includes("cloudflarestorage.com") ||
+    val.includes(R2_BUCKET_NAME) ||
+    (R2_PUBLIC_URL && val.startsWith(R2_PUBLIC_URL))
+  ) {
+    return true;
+  }
+  if (!val.startsWith("http://") && !val.startsWith("https://") && !val.startsWith("blob:") && !val.startsWith("data:")) {
+    return val.startsWith("uploads/") || val.startsWith("/uploads/");
+  }
+  return false;
+};
+
+const extractR2KeyFromUrlOrPath = (rawUrlOrKey: string) => {
+  let candidate = safeDecodeUri(rawUrlOrKey);
+  if (!candidate) return "";
+  if (candidate.startsWith("/api/proxy")) {
+    try {
+      const proxyUrl = new URL(candidate, "http://localhost");
+      const inner = proxyUrl.searchParams.get("url");
+      if (inner) candidate = safeDecodeUri(inner);
+    } catch {}
+  }
+  let key = "";
+  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+    try {
+      const urlObj = new URL(candidate);
+      key = safeDecodeUri(urlObj.pathname.replace(/^\/+/, ""));
+    } catch {
+      key = candidate.replace(/^\/+/, "");
+    }
+  } else {
+    key = candidate.split("?")[0].replace(/^\/+/, "");
+  }
+  if (key.startsWith(`${R2_BUCKET_NAME}/`)) {
+    key = key.substring(R2_BUCKET_NAME.length + 1);
+  }
+  return key.replace(/^\/+/, "");
+};
+
+const getR2EnvDiagnostics = () => ({
+  hasAccessKeyEnv: Boolean(process.env.R2_ACCESS_KEY_ID),
+  hasSecretKeyEnv: Boolean(process.env.R2_SECRET_ACCESS_KEY),
+  hasEndpointEnv: Boolean(process.env.R2_ENDPOINT),
+  hasBucketEnv: Boolean(process.env.R2_BUCKET_NAME),
+  hasPublicUrlEnv: Boolean(process.env.R2_PUBLIC_URL),
+  bucketName: R2_BUCKET_NAME,
+});
 
 // Configure multer for file uploads (in-memory storage)
 const upload = multer({
@@ -174,13 +247,22 @@ ${JSON.stringify(caseData, null, 2)}
     try {
       const filename = req.query.filename as string;
       const contentType = req.query.contentType as string;
+      const scope = String(req.query.scope || "").trim();
+      const rawRecordId = String(req.query.recordId || "").replace(/[^a-zA-Z0-9_-]/g, "");
 
       if (!filename) {
         return res.status(400).json({ error: "Missing filename parameter" });
       }
 
-      const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.-]/g, "_");
-      const fileKey = `uploads/${Date.now()}_${sanitizedFilename}`;
+      const ext = path.extname(filename || "").toLowerCase();
+      const rawBase = path.basename(filename || "document", ext);
+      const cleanBase = rawBase.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "document";
+      const cleanExt = ext.replace(/[^a-zA-Z0-9.]/g, "");
+      const finalName = `${cleanBase}${cleanExt}`;
+      const fileKey =
+        scope === "requests_notices" && rawRecordId
+          ? `uploads/requests_notices/${rawRecordId}/${Date.now()}_${finalName}`
+          : `uploads/${Date.now()}_${finalName}`;
 
       const command = new PutObjectCommand({
         Bucket: R2_BUCKET_NAME,
@@ -193,9 +275,12 @@ ${JSON.stringify(caseData, null, 2)}
       const downloadURL = getR2FileUrl(fileKey);
 
       console.log(`[Express R2 Presign Success]: Generated URL for key ${fileKey}`);
-      return res.json({ uploadUrl, downloadURL });
+      return res.json({ uploadUrl, downloadURL, key: fileKey });
     } catch (err: any) {
-      console.error("[Server Presign Error]:", err);
+      console.error("[Server Presign Error]:", {
+        message: err?.message || String(err),
+        diagnostics: getR2EnvDiagnostics(),
+      });
       return res.status(500).json({ error: err.message || "Failed to generate presigned URL" });
     }
   });
@@ -254,13 +339,25 @@ ${JSON.stringify(caseData, null, 2)}
         }));
 
         const downloadURL = getR2FileUrl(fileKey);
-        console.log(`[Express R2 Upload Success]: ${downloadURL}`);
+        let verified = false;
+        try {
+          await r2Client.send(new HeadObjectCommand({ Bucket: R2_BUCKET_NAME, Key: fileKey }));
+          verified = true;
+        } catch (headErr: any) {
+          console.warn("[Express R2 Post-Upload HeadObject Warning]:", {
+            bucket: R2_BUCKET_NAME,
+            key: fileKey,
+            message: headErr?.message || String(headErr),
+          });
+        }
+        console.log(`[Express R2 Upload Success]: ${downloadURL} (verified=${verified})`);
         return res.json({
           downloadURL,
           url: downloadURL,
           key: fileKey,
           size: file.buffer.length,
           contentType,
+          verified,
         });
       }
 
@@ -280,24 +377,141 @@ ${JSON.stringify(caseData, null, 2)}
         }));
 
         const downloadURL = getR2FileUrl(fileKey);
-        console.log(`[Express R2 Upload Success]: ${downloadURL}`);
+        let verified = false;
+        try {
+          await r2Client.send(new HeadObjectCommand({ Bucket: R2_BUCKET_NAME, Key: fileKey }));
+          verified = true;
+        } catch (headErr: any) {
+          console.warn("[Express R2 Post-Upload HeadObject Warning]:", {
+            bucket: R2_BUCKET_NAME,
+            key: fileKey,
+            message: headErr?.message || String(headErr),
+          });
+        }
+        console.log(`[Express R2 Upload Success]: ${downloadURL} (verified=${verified})`);
         return res.json({
           downloadURL,
           url: downloadURL,
           key: fileKey,
           size: fileBuffer.length,
           contentType,
+          verified,
         });
       }
 
       return res.status(400).json({ error: "No file uploaded" });
     } catch (err: any) {
-      console.error("[Server Upload Error]:", err);
+      console.error("[Server Upload Error]:", {
+        message: err?.message || String(err),
+        code: err?.name || err?.Code,
+        statusCode: err?.$metadata?.httpStatusCode,
+        diagnostics: getR2EnvDiagnostics(),
+      });
       res.status(500).json({ error: err.message || "Failed to upload to Cloudflare R2" });
     }
   });
 
+  // 1.5 Verify stored R2 file existence & integrity via HeadObjectCommand
+  const handleVerifyR2 = async (req: express.Request, res: express.Response) => {
+    const rawKey = (req.method === "POST" ? req.body?.key : req.query.key) as string;
+    const rawUrl = (req.method === "POST" ? req.body?.url : req.query.url) as string;
+    const resolvedKey = extractR2KeyFromUrlOrPath(rawKey || rawUrl || "");
+
+    if (!resolvedKey) {
+      return res.status(200).json({
+        exists: false,
+        accessible: false,
+        key: "",
+        downloadURL: rawUrl || "",
+        statusCode: 400,
+        errorCode: "MISSING_KEY",
+        reason: "لم يتم تمرير مسار أو رابط صالح للملف للتحقق منه.",
+      });
+    }
+
+    try {
+      const head = await r2Client.send(
+        new HeadObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: resolvedKey,
+        })
+      );
+      const contentType = String(head.ContentType || "");
+      const contentLength = typeof head.ContentLength === "number" ? head.ContentLength : undefined;
+      const isMultipartCorrupted = contentType.toLowerCase().startsWith("multipart/form-data");
+      const isEmptyObject = contentLength === 0;
+
+      if (isMultipartCorrupted) {
+        console.warn("[Express R2 Verify Warning]: Object stored with multipart/form-data body:", {
+          bucket: R2_BUCKET_NAME,
+          key: resolvedKey,
+          contentType,
+          contentLength,
+        });
+      }
+
+      return res.status(200).json({
+        exists: true,
+        accessible: !isMultipartCorrupted && !isEmptyObject,
+        key: resolvedKey,
+        downloadURL: getR2FileUrl(resolvedKey),
+        contentType,
+        contentLength,
+        isMultipartCorrupted,
+        isEmptyObject,
+        statusCode: 200,
+        errorCode: isMultipartCorrupted
+          ? "CORRUPTED_MULTIPART_BODY"
+          : isEmptyObject
+          ? "EMPTY_OBJECT"
+          : undefined,
+        reason: isMultipartCorrupted
+          ? "تم حفظ الملف سابقاً بتغليف multipart غير صالح، يُرجى إعادة رفعه لضمان فتحه بشكل سليم."
+          : isEmptyObject
+          ? "حجم الملف المحفوظ في السحابة صفر بايت."
+          : undefined,
+      });
+    } catch (err: any) {
+      const statusCode = err?.$metadata?.httpStatusCode || 500;
+      const errorCode = err?.name || err?.Code || "R2_HEAD_ERROR";
+      console.error("[Express R2 HeadObject Verification Failed]:", {
+        bucket: R2_BUCKET_NAME,
+        key: resolvedKey,
+        statusCode,
+        errorCode,
+        message: err?.message || String(err),
+        diagnostics: getR2EnvDiagnostics(),
+      });
+
+      const isNotFound = statusCode === 404 || errorCode === "NotFound" || errorCode === "NoSuchKey";
+      const isForbidden = statusCode === 403 || errorCode === "AccessDenied" || errorCode === "Forbidden";
+
+      return res.status(200).json({
+        exists: false,
+        accessible: false,
+        key: resolvedKey,
+        downloadURL: rawUrl || getR2FileUrl(resolvedKey),
+        statusCode,
+        errorCode,
+        reason: isNotFound
+          ? "الملف غير موجود في المسار المسجل داخل Cloudflare R2."
+          : isForbidden
+          ? "تعذر الوصول إلى الملف في Cloudflare R2 بسبب صلاحيات المفاتيح أو إعدادات الربط."
+          : `تعذر التحقق من الملف عبر خادم التخزين السحابي (${err?.message || errorCode}).`,
+      });
+    }
+  };
+  app.get("/api/verify", handleVerifyR2);
+  app.post("/api/verify", handleVerifyR2);
+
   // 2. Download/View proxy endpoint (Bypasses local ISP blocks and handles secure Cloudflare R2/Firebase storage)
+  app.options("/api/proxy", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "*");
+    res.status(200).end();
+  });
+
   app.get("/api/proxy", async (req, res) => {
     const fileUrl = req.query.url as string;
     if (!fileUrl) {
@@ -305,12 +519,7 @@ ${JSON.stringify(caseData, null, 2)}
     }
 
     try {
-      let decodedUrl = decodeURIComponent(fileUrl);
-      if (decodedUrl.includes("%2F") || decodedUrl.includes("%3A")) {
-        try {
-          decodedUrl = decodeURIComponent(decodedUrl);
-        } catch (_) {}
-      }
+      const decodedUrl = safeDecodeUri(fileUrl);
 
       // Helper to detect content type from extension
       const getMimeFromPath = (pathOrUrl: string): string | null => {
@@ -371,19 +580,36 @@ ${JSON.stringify(caseData, null, 2)}
         return res.send(Buffer.from(arrayBuffer));
       } 
       
-      // Case B: Cloudflare R2 URL (Fetch from R2 via S3 SDK GetObjectCommand and stream)
-      if (decodedUrl.includes("cloudflarestorage.com") || decodedUrl.includes(R2_BUCKET_NAME)) {
-        console.log(`[Server Proxy]: ${req.method} Cloudflare R2 URL: ${decodedUrl}`);
+      // Case B: Cloudflare R2 URL or relative R2 storage key
+      if (isR2StorageReference(decodedUrl)) {
+        const key = extractR2KeyFromUrlOrPath(decodedUrl);
+        console.log(`[Server Proxy]: ${req.method} Cloudflare R2 key "${key}"`);
         try {
-          const urlObj = new URL(decodedUrl);
-          // Key is the pathname without leading slash
-          let key = decodeURIComponent(urlObj.pathname.substring(1));
-          if (key.startsWith(`${R2_BUCKET_NAME}/`)) {
-            key = key.substring(R2_BUCKET_NAME.length + 1);
-          }
-
           const isDownload = req.query.download === "1" || req.query.download === "true";
           const queryFilename = (req.query.filename as string) || path.basename(key) || "document";
+
+          if (req.method === "HEAD") {
+            const headResponse = await r2Client.send(
+              new HeadObjectCommand({
+                Bucket: R2_BUCKET_NAME,
+                Key: key,
+              })
+            );
+            const rawCt = String(headResponse.ContentType || "");
+            const safeCt = rawCt.toLowerCase().startsWith("multipart/form-data") ? null : rawCt;
+            const detectedType = getMimeFromPath(key) || getMimeFromPath(queryFilename) || safeCt || "application/octet-stream";
+
+            res.setHeader("Content-Type", detectedType);
+            if (headResponse.ContentLength !== undefined) {
+              res.setHeader("Content-Length", String(headResponse.ContentLength));
+            }
+            res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            res.setHeader("Access-Control-Allow-Headers", "*");
+            res.setHeader("Cache-Control", "public, max-age=86400");
+            return res.status(200).end();
+          }
 
           const command = new GetObjectCommand({
             Bucket: R2_BUCKET_NAME,
@@ -391,7 +617,9 @@ ${JSON.stringify(caseData, null, 2)}
           });
 
           const r2Response = await r2Client.send(command);
-          const detectedType = getMimeFromPath(key) || getMimeFromPath(queryFilename) || r2Response.ContentType || "application/octet-stream";
+          const rawCt = String(r2Response.ContentType || "");
+          const safeCt = rawCt.toLowerCase().startsWith("multipart/form-data") ? null : rawCt;
+          const detectedType = getMimeFromPath(key) || getMimeFromPath(queryFilename) || safeCt || "application/octet-stream";
           
           res.setHeader("Content-Type", detectedType);
           if (r2Response.ContentLength !== undefined) {
@@ -402,13 +630,6 @@ ${JSON.stringify(caseData, null, 2)}
           res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
           res.setHeader("Access-Control-Allow-Headers", "*");
           res.setHeader("Cache-Control", "public, max-age=86400");
-
-          if (req.method === "HEAD") {
-            try {
-              await (r2Response.Body as any)?.destroy?.();
-            } catch (_) {}
-            return res.status(200).end();
-          }
 
           const stream = r2Response.Body as any;
           if (stream) {
@@ -421,27 +642,42 @@ ${JSON.stringify(caseData, null, 2)}
           }
           return res.status(404).send("File body is empty or unavailable");
         } catch (r2Err: any) {
-          console.error("[Server Proxy R2 Error, trying direct fetch]:", r2Err);
-          try {
-            const fallbackResp = await fetch(decodedUrl);
-            if (fallbackResp.ok) {
-              const detectedType = getMimeFromPath(decodedUrl) || fallbackResp.headers.get("content-type") || "application/octet-stream";
-              const isDownload = req.query.download === "1" || req.query.download === "true";
-              const queryFilename = (req.query.filename as string) || "document";
-              res.setHeader("Content-Type", detectedType);
-              res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
-              res.setHeader("Access-Control-Allow-Origin", "*");
-              res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-              res.setHeader("Access-Control-Allow-Headers", "*");
-              res.setHeader("Cache-Control", "public, max-age=86400");
-              if (req.method === "HEAD") {
-                return res.status(200).end();
+          const statusCode = r2Err?.$metadata?.httpStatusCode || 500;
+          const errCode = r2Err?.name || r2Err?.Code || "R2Error";
+          console.error("[Server Proxy R2 Error]:", {
+            method: req.method,
+            bucket: R2_BUCKET_NAME,
+            key,
+            statusCode,
+            errCode,
+            message: r2Err?.message || String(r2Err),
+            diagnostics: getR2EnvDiagnostics(),
+          });
+          if (decodedUrl.startsWith("http")) {
+            try {
+              const fallbackResp = await fetch(decodedUrl, {
+                method: req.method === "HEAD" ? "HEAD" : "GET",
+              });
+              if (fallbackResp.ok) {
+                const detectedType = getMimeFromPath(decodedUrl) || fallbackResp.headers.get("content-type") || "application/octet-stream";
+                const isDownload = req.query.download === "1" || req.query.download === "true";
+                const queryFilename = (req.query.filename as string) || "document";
+                res.setHeader("Content-Type", detectedType);
+                res.setHeader("Content-Disposition", buildContentDisposition(isDownload, queryFilename));
+                res.setHeader("Access-Control-Allow-Origin", "*");
+                res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                res.setHeader("Access-Control-Allow-Headers", "*");
+                res.setHeader("Cache-Control", "public, max-age=86400");
+                if (req.method === "HEAD") {
+                  return res.status(200).end();
+                }
+                const ab = await fallbackResp.arrayBuffer();
+                return res.send(Buffer.from(ab));
               }
-              const ab = await fallbackResp.arrayBuffer();
-              return res.send(Buffer.from(ab));
-            }
-          } catch (fErr) {}
-          return res.status(500).send(`Failed to stream from R2: ${r2Err.message}`);
+            } catch {}
+          }
+          const outStatus = statusCode === 404 || errCode === "NoSuchKey" || errCode === "NotFound" ? 404 : statusCode === 403 || errCode === "AccessDenied" ? 403 : 500;
+          return res.status(outStatus).send(`Failed to stream from R2: ${r2Err?.message || errCode}`);
         }
       }
 

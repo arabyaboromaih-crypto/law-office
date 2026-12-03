@@ -1,62 +1,146 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import multer from "multer";
+import { PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import {
+  r2Client,
+  R2_BUCKET_NAME,
+  buildSafeR2Key,
+  getR2FileUrl,
+  getMimeFromPath,
+  getR2EnvDiagnostics,
+} from "./_r2.js";
 
-// Configure Cloudflare R2 Connection
-const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || "60aba243d1a2c882097750dd21e08cec";
-const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || "9d845cb3a6d0b7152722b11b48a6bc3ce9fed59b1c5a74b124bc79b5bacbd420";
-const R2_ENDPOINT = process.env.R2_ENDPOINT || "https://b4a4577efe20571572e0ffd097128138.r2.cloudflarestorage.com";
-const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || "law-office-files";
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
 
-const r2Client = new S3Client({
-  region: "auto",
-  endpoint: R2_ENDPOINT,
-  credentials: {
-    accessKeyId: R2_ACCESS_KEY_ID,
-    secretAccessKey: R2_SECRET_ACCESS_KEY,
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 50 * 1024 * 1024,
   },
 });
 
-const getR2FileUrl = (key) => {
-  const urlObj = new URL(R2_ENDPOINT);
-  return `https://${R2_BUCKET_NAME}.${urlObj.hostname}/${key}`;
+const runMulterSingle = (req, res) =>
+  new Promise((resolve, reject) => {
+    upload.single("file")(req, res, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+
+const streamToBuffer = (stream) => {
+  const chunks = [];
+  return new Promise((resolve, reject) => {
+    stream.on("data", (chunk) => chunks.push(chunk));
+    stream.on("error", (err) => reject(err));
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
+  });
 };
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method Not Allowed" });
   }
 
   try {
-    const filename = req.query.filename || 'uploaded_file.pdf';
+    const queryFilename = typeof req.query?.filename === "string" ? req.query.filename : "";
+    const scope = typeof req.query?.scope === "string" ? req.query.scope.trim() : "";
+    const recordId = typeof req.query?.recordId === "string" ? req.query.recordId.trim() : "";
+    const reqContentType = String(req.headers["content-type"] || "");
 
-    const streamToBuffer = (stream) => {
-      const chunks = [];
-      return new Promise((resolve, reject) => {
-        stream.on("data", (chunk) => chunks.push(chunk));
-        stream.on("error", (err) => reject(err));
-        stream.on("end", () => resolve(Buffer.concat(chunks)));
+    let fileBuffer;
+    let originalName = queryFilename || "document.pdf";
+    let contentType = "application/octet-stream";
+
+    if (reqContentType.toLowerCase().includes("multipart/form-data")) {
+      await runMulterSingle(req, res);
+      if (req.file) {
+        if (!queryFilename && req.file.originalname) {
+          try {
+            const decodedLatin1 = Buffer.from(req.file.originalname, "latin1").toString("utf8");
+            originalName = decodedLatin1 && !decodedLatin1.includes("\ufffd")
+              ? decodedLatin1
+              : req.file.originalname;
+          } catch {
+            originalName = req.file.originalname;
+          }
+        }
+        fileBuffer = req.file.buffer;
+        contentType =
+          req.file.mimetype ||
+          getMimeFromPath(originalName) ||
+          "application/octet-stream";
+      }
+    }
+
+    if (!fileBuffer) {
+      fileBuffer = await streamToBuffer(req);
+      contentType =
+        (reqContentType && !reqContentType.toLowerCase().includes("multipart/form-data")
+          ? reqContentType
+          : "") ||
+        getMimeFromPath(originalName) ||
+        "application/octet-stream";
+    }
+
+    if (!fileBuffer || fileBuffer.length === 0) {
+      return res.status(400).json({ error: "No file content received" });
+    }
+
+    const fileKey = buildSafeR2Key(originalName, scope, recordId);
+
+    console.log(
+      `[R2 Upload Serverless]: Uploading "${originalName}" (${fileBuffer.length} bytes) to bucket "${R2_BUCKET_NAME}" with key "${fileKey}"...`
+    );
+
+    await r2Client.send(
+      new PutObjectCommand({
+        Bucket: R2_BUCKET_NAME,
+        Key: fileKey,
+        Body: fileBuffer,
+        ContentType: contentType,
+      })
+    );
+
+    let verified = false;
+    try {
+      await r2Client.send(
+        new HeadObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: fileKey,
+        })
+      );
+      verified = true;
+    } catch (headErr) {
+      console.warn("[R2 Upload Serverless Post-Check Warning]:", {
+        bucket: R2_BUCKET_NAME,
+        key: fileKey,
+        message: headErr?.message || String(headErr),
       });
-    };
-
-    console.log(`[R2 Upload]: Reading stream for "${filename}"...`);
-    const fileBuffer = await streamToBuffer(req);
-
-    const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.-]/g, "_");
-    const fileKey = `uploads/${Date.now()}_${sanitizedFilename}`;
-
-    console.log(`[R2 Upload]: Uploading to R2 bucket "${R2_BUCKET_NAME}" key "${fileKey}"...`);
-    await r2Client.send(new PutObjectCommand({
-      Bucket: R2_BUCKET_NAME,
-      Key: fileKey,
-      Body: fileBuffer,
-      ContentType: req.headers["content-type"] || "application/octet-stream",
-    }));
+    }
 
     const downloadURL = getR2FileUrl(fileKey);
-    console.log(`[R2 Upload Success]: ${downloadURL}`);
+    console.log(`[R2 Upload Serverless Success]: ${downloadURL} (verified=${verified})`);
 
-    return res.status(200).json({ downloadURL, url: downloadURL });
+    return res.status(200).json({
+      downloadURL,
+      url: downloadURL,
+      key: fileKey,
+      size: fileBuffer.length,
+      contentType,
+      verified,
+    });
   } catch (error) {
-    console.error('[R2 Upload Error]:', error);
-    return res.status(500).json({ error: error.message || 'Cloudflare R2 upload failed' });
+    console.error("[R2 Upload Serverless Error]:", {
+      message: error?.message || String(error),
+      code: error?.name || error?.Code,
+      statusCode: error?.$metadata?.httpStatusCode,
+      diagnostics: getR2EnvDiagnostics(),
+    });
+    return res
+      .status(500)
+      .json({ error: error?.message || "Cloudflare R2 upload failed" });
   }
 }

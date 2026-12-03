@@ -36,7 +36,8 @@ import {
   Clock,
   CalendarPlus,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  RefreshCw
 } from 'lucide-react';
 import {
   AgendaTicket,
@@ -66,8 +67,10 @@ import {
 import {
   REQUEST_NOTICE_ALLOWED_EXTENSIONS,
   downloadFile,
+  getFileFromIndexedDB,
   getProxiedUrl,
-  uploadAndVerifyRequestNoticeFile
+  uploadAndVerifyRequestNoticeFile,
+  verifyStoredR2File
 } from '../utils/fileStorage';
 
 export type RequestsSectionTab = RequestNoticeTabKey;
@@ -350,14 +353,15 @@ function getAttachmentTypeBadge(type: RequestNoticeAttachment['type']): {
 }
 
 function getAttachmentOpenHref(att: RequestNoticeAttachment): string {
-  const raw = String(att.downloadURL || att.fileUrl || '').trim();
+  const raw = String(att.downloadURL || att.fileUrl || att.storagePath || '').trim();
   if (!raw || raw === '#') return '#';
-  if (raw.startsWith('http://') || raw.startsWith('https://')) {
-    const proxied = getProxiedUrl(raw);
+  const proxied = getProxiedUrl(raw);
+  if (!proxied) return raw;
+  if (proxied.startsWith('/api/proxy')) {
     const safeName = encodeURIComponent(att.name || 'document');
     return proxied.includes('?') ? `${proxied}&filename=${safeName}` : `${proxied}?filename=${safeName}`;
   }
-  return raw;
+  return proxied;
 }
 
 interface SharedLinkedFields {
@@ -585,6 +589,18 @@ export default function RequestsNoticesPanel({
   const [docsModalSuccess, setDocsModalSuccess] = useState<string | null>(null);
   const docsModalFileInputRef = useRef<HTMLInputElement>(null);
 
+  // Non-blocking per-attachment R2 verification & single-attachment re-upload state
+  const [attachmentVerificationMap, setAttachmentVerificationMap] = useState<
+    Record<string, { status: 'checking' | 'verified' | 'warning'; message?: string }>
+  >({});
+  const [reuploadingAttachmentTarget, setReuploadingAttachmentTarget] = useState<{
+    attachmentId: string;
+    recordId: string;
+    procedureType: 'طلب' | 'إنذار';
+    source: 'form' | 'docs_modal' | 'details';
+  } | null>(null);
+  const reuploadFileInputRef = useRef<HTMLInputElement>(null);
+
   // Document Preview Modal State
   const [previewAttachment, setPreviewAttachment] = useState<RequestNoticeAttachment | null>(null);
 
@@ -734,6 +750,92 @@ export default function RequestsNoticesPanel({
       setWarningAttachments(getScopedRecordAttachments(latest));
     }
   }, [records, activeFormModal, editingRecord, isSaving, isUploadingFormFiles, isUpdatingDocsModal]);
+
+  // Non-blocking background verification of existing attachments when opening/editing/viewing a record
+  useEffect(() => {
+    const activeAttachments: RequestNoticeAttachment[] = [];
+    if (activeFormModal === 'requests') {
+      activeAttachments.push(...requestAttachments);
+    } else if (activeFormModal === 'warnings') {
+      activeAttachments.push(...warningAttachments);
+    }
+    if (docsModalRecord) {
+      activeAttachments.push(...getScopedRecordAttachments(docsModalRecord));
+    }
+    if (detailsRecord && detailsRecord.procedureType !== 'إعلان') {
+      activeAttachments.push(...getScopedRecordAttachments(detailsRecord));
+    }
+
+    if (activeAttachments.length === 0) return;
+
+    let cancelled = false;
+    const uniqueById = new Map<string, RequestNoticeAttachment>();
+    for (const att of activeAttachments) {
+      if (att?.id && !uniqueById.has(att.id)) {
+        uniqueById.set(att.id, att);
+      }
+    }
+
+    const toCheck = Array.from(uniqueById.values()).filter((att) => {
+      const current = attachmentVerificationMap[att.id];
+      return !current;
+    });
+
+    if (toCheck.length === 0) return;
+
+    setAttachmentVerificationMap((prev) => {
+      const next = { ...prev };
+      for (const att of toCheck) {
+        next[att.id] = { status: 'checking' };
+      }
+      return next;
+    });
+
+    void (async () => {
+      for (const att of toCheck) {
+        if (cancelled) return;
+        const result = await verifyStoredR2File({
+          key: att.storagePath,
+          url: att.downloadURL || att.fileUrl,
+          filename: att.name
+        });
+        if (cancelled) return;
+
+        if (result.accessible) {
+          setAttachmentVerificationMap((prev) => ({
+            ...prev,
+            [att.id]: { status: 'verified' }
+          }));
+        } else {
+          let hasLocalBlob = false;
+          try {
+            hasLocalBlob = Boolean(await getFileFromIndexedDB(att.id));
+          } catch {
+            hasLocalBlob = false;
+          }
+          if (cancelled) return;
+
+          const fallbackMessage =
+            result.reason ||
+            (hasLocalBlob
+              ? 'تعذر التحقق من وجود الملف في Cloudflare R2؛ يتوفر حفظ محلي مؤقت على هذا الجهاز ويُنصح بإعادة الرفع.'
+              : 'تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم. يمكنك إعادة رفع الملف.');
+
+          setAttachmentVerificationMap((prev) => ({
+            ...prev,
+            [att.id]: {
+              status: 'warning',
+              message: fallbackMessage
+            }
+          }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFormModal, requestAttachments, warningAttachments, docsModalRecord, detailsRecord, attachmentVerificationMap]);
 
   const handleCloseModal = () => {
     if (isSaving || isUploadingFormFiles || isUpdatingDocsModal || ticketModalRecordId || ticketPendingDelete) return;
@@ -1411,9 +1513,17 @@ export default function RequestsNoticesPanel({
               setWarningAttachments(verifiedAttachments);
             }
 
+            const hasUnverifiedUploads = uploadedItems.some(
+              (a) => a.verificationStatus === 'unverified'
+            );
+
             if (failedErrors.length > 0) {
               setFormUploadError(
                 `تم رفع وحفظ (${uploadedItems.length}) مستندات في السحابة وقاعدة البيانات، وتعذر رفع: ${failedErrors.join(' | ')}`
+              );
+            } else if (hasUnverifiedUploads) {
+              setFormUploadSuccess(
+                `تم حفظ المستندات في قاعدة البيانات، مع تنبيه: تعذر تأكيد التحقق المباشر عبر الخادم لأحد الملفات؛ يمكنك المتابعة أو استخدام زر «إعادة رفع الملف» إذا لزم الأمر.`
               );
             } else {
               setFormUploadSuccess(
@@ -1440,12 +1550,19 @@ export default function RequestsNoticesPanel({
               `تم رفع (${uploadedItems.length}) مستندات إلى Cloudflare R2، وتعذر رفع: ${failedErrors.join(' | ')}`
             );
           } else {
+            const hasUnverifiedUploads = uploadedItems.some(
+              (a) => a.verificationStatus === 'unverified'
+            );
             setFormUploadSuccess(
-              `تم رفع ${
-                uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
-              } إلى Cloudflare R2 والتحقق من الرابط بنجاح. اضغط على «حفظ ${
-                kind === 'طلب' ? 'الطلب' : 'الإنذار'
-              }» لتثبيت السجل ومستنداته في قاعدة البيانات.`
+              hasUnverifiedUploads
+                ? `تم رفع المستند مع تنبيه غير معطّل: تعذر تأكيد التحقق المباشر عبر الخادم حالياً. اضغط على «حفظ ${
+                    kind === 'طلب' ? 'الطلب' : 'الإنذار'
+                  }» لحفظ السجل، أو استخدم «إعادة رفع الملف».`
+                : `تم رفع ${
+                    uploadedItems.length === 1 ? 'المستند' : `(${uploadedItems.length}) مستندات`
+                  } إلى Cloudflare R2 والتحقق من الرابط بنجاح. اضغط على «حفظ ${
+                    kind === 'طلب' ? 'الطلب' : 'الإنذار'
+                  }» لتثبيت السجل ومستنداته في قاعدة البيانات.`
             );
           }
         }
@@ -1454,6 +1571,134 @@ export default function RequestsNoticesPanel({
       }
     } finally {
       setIsUploadingFormFiles(false);
+    }
+  };
+
+  const triggerReuploadAttachment = (params: {
+    attachmentId: string;
+    recordId: string;
+    procedureType: 'طلب' | 'إنذار';
+    source: 'form' | 'docs_modal' | 'details';
+  }) => {
+    if (isUploadingFormFiles || isUploadingDocsModal || isUpdatingDocsModal || isSaving) return;
+    setReuploadingAttachmentTarget(params);
+    reuploadFileInputRef.current?.click();
+  };
+
+  const handleReuploadFileSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = reuploadingAttachmentTarget;
+    setReuploadingAttachmentTarget(null);
+    if (!file || !target) return;
+
+    if (target.source === 'form') {
+      setFormUploadError(null);
+      setFormUploadSuccess(null);
+      setIsUploadingFormFiles(true);
+    } else if (target.source === 'docs_modal') {
+      setDocsModalError(null);
+      setDocsModalSuccess(null);
+      setIsUploadingDocsModal(true);
+    } else {
+      setDetailsErrorMessage(null);
+      setDetailsFeedbackMessage(null);
+      setIsUploadingDocsModal(true);
+    }
+
+    try {
+      const freshAttachment = await uploadAndVerifyRequestNoticeFile(file, {
+        recordId: target.recordId,
+        procedureType: target.procedureType,
+        uploadedById: currentUser?.id,
+        uploadedBy: currentUser?.fullName
+      });
+
+      const parentRecord =
+        records.find((r) => r.id === target.recordId) ||
+        (editingRecord?.id === target.recordId ? editingRecord : null) ||
+        (docsModalRecord?.id === target.recordId ? docsModalRecord : null) ||
+        (detailsRecord?.id === target.recordId ? detailsRecord : null);
+
+      if (parentRecord) {
+        const currentList =
+          target.source === 'form'
+            ? target.procedureType === 'طلب'
+              ? requestAttachments
+              : warningAttachments
+            : getScopedRecordAttachments(parentRecord);
+
+        const replacedList = sanitizeRequestNoticeAttachments(
+          target.recordId,
+          target.procedureType,
+          currentList.map((att) => (att.id === target.attachmentId ? freshAttachment : att))
+        );
+
+        const saved = onUpdateAttachments
+          ? await onUpdateAttachments(target.recordId, target.procedureType, replacedList)
+          : await onSaveRecord(
+              {
+                ...parentRecord,
+                attachments: replacedList,
+                updatedAt: new Date().toISOString()
+              },
+              true
+            );
+
+        const synced = getScopedRecordAttachments(saved);
+        if (editingRecord?.id === saved.id) {
+          setEditingRecord(saved);
+          if (target.procedureType === 'طلب') {
+            setRequestAttachments(synced);
+          } else {
+            setWarningAttachments(synced);
+          }
+        }
+      } else {
+        // Draft record not yet saved in Firestore
+        const currentList = target.procedureType === 'طلب' ? requestAttachments : warningAttachments;
+        const replaced = sanitizeRequestNoticeAttachments(
+          target.recordId,
+          target.procedureType,
+          currentList.map((att) => (att.id === target.attachmentId ? freshAttachment : att))
+        );
+        if (target.procedureType === 'طلب') {
+          setRequestAttachments(replaced);
+        } else {
+          setWarningAttachments(replaced);
+        }
+      }
+
+      setAttachmentVerificationMap((prev) => {
+        const next = { ...prev };
+        delete next[target.attachmentId];
+        next[freshAttachment.id] = {
+          status: freshAttachment.verificationStatus === 'unverified' ? 'warning' : 'verified',
+          message: freshAttachment.verificationWarning
+        };
+        return next;
+      });
+
+      const okMsg = `تمت إعادة رفع الملف «${freshAttachment.name}» وتحديث رابطه في قاعدة البيانات بنجاح.`;
+      if (target.source === 'form') {
+        setFormUploadSuccess(okMsg);
+      } else if (target.source === 'docs_modal') {
+        setDocsModalSuccess(okMsg);
+      } else {
+        setDetailsFeedbackMessage(okMsg);
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'تعذر إعادة رفع الملف إلى Cloudflare R2.';
+      if (target.source === 'form') {
+        setFormUploadError(errMsg);
+      } else if (target.source === 'docs_modal') {
+        setDocsModalError(errMsg);
+      } else {
+        setDetailsErrorMessage(errMsg);
+      }
+    } finally {
+      setIsUploadingFormFiles(false);
+      setIsUploadingDocsModal(false);
     }
   };
 
@@ -2370,70 +2615,135 @@ export default function RequestsNoticesPanel({
                 const badge = getAttachmentTypeBadge(att.type);
                 const AttachmentTypeIcon =
                   att.type === 'image' ? ImageIcon : att.type === 'pdf' ? FileText : FileIcon;
+                const verifyInfo = attachmentVerificationMap[att.id];
+                const showWarning =
+                  verifyInfo?.status === 'warning' ||
+                  (att.verificationStatus === 'unverified' && verifyInfo?.status !== 'verified');
+                const warningText =
+                  verifyInfo?.message ||
+                  att.verificationWarning ||
+                  'تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم.';
+
                 return (
                   <div
                     key={att.id}
-                    className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className={`bg-white border rounded-xl p-3 space-y-2.5 ${
+                      showWarning ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200'
+                    }`}
                   >
-                    <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
-                        <AttachmentTypeIcon className="w-4 h-4" />
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+                          <AttachmentTypeIcon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black text-slate-900 break-all">
+                              {att.name}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
+                            >
+                              {badge.label}
+                            </span>
+                            {verifyInfo?.status === 'checking' && (
+                              <span className="text-[10px] font-bold text-slate-500 inline-flex items-center gap-1">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>جاري الفحص...</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                            <span>{att.size}</span>
+                            <span>•</span>
+                            <span className="font-mono">{att.uploadDate}</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-black text-slate-900 break-all">
-                            {att.name}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
-                          >
-                            {badge.label}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
-                          <span>{att.size}</span>
-                          <span>•</span>
-                          <span className="font-mono">{att.uploadDate}</span>
-                        </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewAttachment(att)}
+                          className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>معاينة</span>
+                        </button>
+                        <a
+                          href={getAttachmentOpenHref(att)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>فتح</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void downloadFile(att)}
+                          className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>تنزيل</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
+                          onClick={() =>
+                            triggerReuploadAttachment({
+                              attachmentId: att.id,
+                              recordId: editingRecord?.id || formRecordId,
+                              procedureType: kind,
+                              source: 'form'
+                            })
+                          }
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 border ${
+                            showWarning
+                              ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-500'
+                              : 'bg-slate-100 hover:bg-amber-50 text-slate-800 border-slate-200 hover:border-amber-300'
+                          }`}
+                          title="إعادة رفع واستبدال هذا الملف في Cloudflare R2"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>إعادة رفع</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
+                          onClick={() => void handleRemoveFormAttachment(kind, att.id)}
+                          className="min-h-[32px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewAttachment(att)}
-                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>معاينة</span>
-                      </button>
-                      <a
-                        href={getAttachmentOpenHref(att)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>فتح</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => void downloadFile(att)}
-                        className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>تنزيل</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
-                        onClick={() => void handleRemoveFormAttachment(kind, att.id)}
-                        className="min-h-[32px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف</span>
-                      </button>
-                    </div>
+                    {showWarning && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-bold">
+                        <div className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{warningText}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isUploadingFormFiles || isUpdatingDocsModal || isSaving}
+                          onClick={() =>
+                            triggerReuploadAttachment({
+                              attachmentId: att.id,
+                              recordId: editingRecord?.id || formRecordId,
+                              procedureType: kind,
+                              source: 'form'
+                            })
+                          }
+                          className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0 self-start sm:self-center"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>إعادة رفع الملف</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2989,6 +3299,13 @@ export default function RequestsNoticesPanel({
 
   return (
     <div className="space-y-4 animate-fadeIn" dir="rtl">
+      <input
+        ref={reuploadFileInputRef}
+        type="file"
+        accept={REQUEST_NOTICE_ALLOWED_EXTENSIONS.join(',')}
+        onChange={(e) => void handleReuploadFileSelection(e)}
+        className="hidden"
+      />
       {/* Compact Section Header */}
       <div className="re-dark-panel bg-slate-900 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-4 sm:p-5 text-white shadow-lg border border-slate-800 relative overflow-hidden">
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -4239,76 +4556,134 @@ export default function RequestsNoticesPanel({
                     const badge = getAttachmentTypeBadge(att.type);
                     const AttachmentTypeIcon =
                       att.type === 'image' ? ImageIcon : att.type === 'pdf' ? FileText : FileIcon;
+                    const verifyInfo = attachmentVerificationMap[att.id];
+                    const showWarning =
+                      verifyInfo?.status === 'warning' ||
+                      (att.verificationStatus === 'unverified' && verifyInfo?.status !== 'verified');
+                    const warningText =
+                      verifyInfo?.message ||
+                      att.verificationWarning ||
+                      'تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم.';
+
                     return (
                       <div
                         key={att.id}
-                        className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className={`bg-white border rounded-xl p-3.5 space-y-2.5 ${
+                          showWarning ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200'
+                        }`}
                       >
-                        <div className="flex items-start sm:items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
-                            <AttachmentTypeIcon className="w-4 h-4" />
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start sm:items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0">
+                              <AttachmentTypeIcon className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs sm:text-sm font-black text-slate-900 break-all">
+                                  {att.name}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                                <span>{att.size}</span>
+                                <span>•</span>
+                                <span className="font-mono">{att.uploadDate}</span>
+                                {att.uploadedBy && (
+                                  <>
+                                    <span>•</span>
+                                    <span>{att.uploadedBy}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs sm:text-sm font-black text-slate-900 break-all">
-                                {att.name}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded border text-[10px] font-black ${badge.badgeClass}`}
-                              >
-                                {badge.label}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
-                              <span>{att.size}</span>
-                              <span>•</span>
-                              <span className="font-mono">{att.uploadDate}</span>
-                              {att.uploadedBy && (
-                                <>
-                                  <span>•</span>
-                                  <span>{att.uploadedBy}</span>
-                                </>
-                              )}
-                            </div>
+
+                          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewAttachment(att)}
+                              className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>معاينة</span>
+                            </button>
+                            <a
+                              href={getAttachmentOpenHref(att)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>فتح</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => void downloadFile(att)}
+                              className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>تنزيل</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                              onClick={() =>
+                                triggerReuploadAttachment({
+                                  attachmentId: att.id,
+                                  recordId: docsModalRecord.id,
+                                  procedureType: docsModalRecord.procedureType as 'طلب' | 'إنذار',
+                                  source: 'docs_modal'
+                                })
+                              }
+                              className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 border ${
+                                showWarning
+                                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-500'
+                                  : 'bg-slate-100 hover:bg-amber-50 text-slate-800 border-slate-200 hover:border-amber-300'
+                              }`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>إعادة رفع</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                              onClick={() => void handleDocsModalDelete(att.id)}
+                              className="min-h-[34px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewAttachment(att)}
-                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>معاينة</span>
-                          </button>
-                          <a
-                            href={getAttachmentOpenHref(att)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>فتح</span>
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => void downloadFile(att)}
-                            className="min-h-[34px] px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>تنزيل</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isUploadingDocsModal || isUpdatingDocsModal}
-                            onClick={() => void handleDocsModalDelete(att.id)}
-                            className="min-h-[34px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>حذف</span>
-                          </button>
-                        </div>
+                        {showWarning && (
+                          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-bold">
+                            <div className="flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              <span>{warningText}</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                              onClick={() =>
+                                triggerReuploadAttachment({
+                                  attachmentId: att.id,
+                                  recordId: docsModalRecord.id,
+                                  procedureType: docsModalRecord.procedureType as 'طلب' | 'إنذار',
+                                  source: 'docs_modal'
+                                })
+                              }
+                              className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0 self-start sm:self-center"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>إعادة رفع الملف</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -4756,41 +5131,80 @@ export default function RequestsNoticesPanel({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {recAttachments.map((att) => (
-                        <div
-                          key={att.id}
-                          className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="font-bold text-slate-900 truncate">{att.name}</span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewAttachment(att)}
-                              className="px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>معاينة</span>
-                            </button>
-                            <a
-                              href={getAttachmentOpenHref(att)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
-                            >
-                              <ExternalLink className="w-3 h-3" />
-                              <span>فتح</span>
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => void downloadFile(att)}
-                              className="px-2.5 py-1 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>تنزيل</span>
-                            </button>
+                      {recAttachments.map((att) => {
+                        const verifyInfo = attachmentVerificationMap[att.id];
+                        const showWarning =
+                          verifyInfo?.status === 'warning' ||
+                          (att.verificationStatus === 'unverified' && verifyInfo?.status !== 'verified');
+                        const warningText =
+                          verifyInfo?.message ||
+                          att.verificationWarning ||
+                          'تعذر التحقق من وجود الملف في Cloudflare R2 أو الوصول إلى رابطه عبر الخادم.';
+
+                        return (
+                          <div
+                            key={att.id}
+                            className={`border rounded-xl p-2.5 space-y-2 text-xs ${
+                              showWarning ? 'bg-amber-50/40 border-amber-300' : 'bg-slate-50 border-slate-200'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900 truncate">{att.name}</span>
+                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewAttachment(att)}
+                                  className="px-2.5 py-1 bg-white hover:bg-amber-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>معاينة</span>
+                                </button>
+                                <a
+                                  href={getAttachmentOpenHref(att)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>فتح</span>
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => void downloadFile(att)}
+                                  className="px-2.5 py-1 bg-white hover:bg-emerald-50 border border-slate-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>تنزيل</span>
+                                </button>
+                              </div>
+                            </div>
+                            {showWarning && (
+                              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2.5 py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-bold">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>{warningText}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isUploadingDocsModal || isUpdatingDocsModal}
+                                  onClick={() =>
+                                    triggerReuploadAttachment({
+                                      attachmentId: att.id,
+                                      recordId: detailsRecord.id,
+                                      procedureType: detailsRecord.procedureType as 'طلب' | 'إنذار',
+                                      source: 'details'
+                                    })
+                                  }
+                                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0 self-start sm:self-center"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  <span>إعادة رفع الملف</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
