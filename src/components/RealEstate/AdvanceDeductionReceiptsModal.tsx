@@ -7,6 +7,7 @@ import {
   Wallet, RefreshCw, Eye, RotateCcw, Coins, ArrowUpDown, Tag
 } from 'lucide-react';
 import { ReOwnerAdvance, ReOwner, ReProperty, User as AuthUser } from '../../types';
+import { getStoredGeneralDirector } from '../../utils/directorIdentity';
 import { tafqeetNumber, getDeductionMethodBadge } from './AdvanceDeductionModal';
 
 interface AdvanceDeductionReceiptsModalProps {
@@ -328,7 +329,8 @@ export function generateAdvanceDeductionVoucherHTML({
       <div class="sig-block">
         <strong>اعتماد المدير العام / الختم</strong>
         <div class="sig-line"></div>
-        <p style="margin: 4px 0 0; font-size: 8.5pt; color: #64748b;">مؤسسة رميح للمحاماة</p>
+        <p style="margin: 4px 0 0; font-size: 8.5pt; color: #0f172a; font-weight: 700;">${getStoredGeneralDirector().name}</p>
+        <p style="margin: 2px 0 0; font-size: 8pt; color: #64748b;">مؤسسة رميح للمحاماة</p>
       </div>
     </div>
 

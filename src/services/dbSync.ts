@@ -19,9 +19,14 @@ import {
 import type {
   AgendaTicket,
   AgendaTicketStatus,
+  AuditLog,
   RequestNoticeAttachment,
   RequestNoticeProcedureType,
-  RequestNoticeRecord
+  RequestNoticeRecord,
+  ServiceTicket,
+  ServiceTicketAttachment,
+  ServiceTicketStatus,
+  ServiceTicketTypeOption
 } from "../types";
 
 export enum OperationType {
@@ -183,6 +188,60 @@ export async function addFirestoreDoc(collectionName: string, data: any, customI
   }
 }
 
+// Synchronize centralized office settings (including General Director identity) across Firestore settings documents
+export async function syncCentralOfficeSettingsDoc(settingsPayload: Record<string, any>) {
+  const docId = settingsPayload?.id || 'office_settings';
+  const cleanPayload = sanitizeForFirestore({
+    ...settingsPayload,
+    id: docId,
+  });
+  await Promise.all([
+    setDoc(doc(db, 'settings', docId), cleanPayload, { merge: true }),
+    setDoc(doc(db, 'office_settings', docId), cleanPayload, { merge: true }),
+  ]);
+  return cleanPayload;
+}
+
+// Create immutable append-only user activity log entry
+export async function addAuditLogDoc(entry: AuditLog) {
+  const rawId = String(entry?.id || `log-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeId = rawId.slice(0, 128) || `log-${Date.now()}`;
+  const path = `auditLogs/${safeId}`;
+  try {
+    const cleanChanges = Array.isArray(entry.changes)
+      ? entry.changes.slice(0, 40).map((ch) => ({
+          field: String(ch.field || '').slice(0, 120),
+          label: String(ch.label || '').slice(0, 200),
+          before: String(ch.before ?? '—').slice(0, 1000),
+          after: String(ch.after ?? '—').slice(0, 1000)
+        }))
+      : undefined;
+
+    const payload = sanitizeForFirestore({
+      ...entry,
+      id: safeId,
+      ...(cleanChanges && cleanChanges.length > 0 ? { changes: cleanChanges } : {})
+    });
+
+    // Remove undefined/empty optional changes array & ensure zero secret fields
+    if (!cleanChanges || cleanChanges.length === 0) {
+      delete (payload as any).changes;
+    }
+    delete (payload as any).password;
+    delete (payload as any).passwordConfirm;
+    delete (payload as any).token;
+    delete (payload as any).secret;
+
+    const docRef = doc(db, 'auditLogs', safeId);
+    await setDoc(docRef, payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
 // 2. Update document
 export async function updateFirestoreDoc(collectionName: string, docId: string, data: any) {
   if (!docId) return;
@@ -206,6 +265,7 @@ export async function deleteFirestoreDoc(collectionName: string, docId: string) 
     await deleteDoc(docRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
   }
 }
 
@@ -362,7 +422,8 @@ export async function saveCommissionStatusDoc(statusRecord: any) {
     referenceNumber: statusRecord.referenceNumber ? String(statusRecord.referenceNumber).trim() : '',
     notes: statusRecord.notes ? String(statusRecord.notes).trim() : '',
     updatedAt: statusRecord.updatedAt || new Date().toISOString().slice(0, 10),
-    updatedBy: statusRecord.updatedBy || 'المسؤول',
+    updatedBy: statusRecord.updatedBy || 'غير محدد',
+    updatedById: statusRecord.updatedById || '',
     receipts: Array.isArray(statusRecord.receipts)
       ? statusRecord.receipts.map((r: any) => ({
           id: r.id || `rec_${Date.now()}`,
@@ -377,7 +438,8 @@ export async function saveCommissionStatusDoc(statusRecord: any) {
           paymentMethod: r.paymentMethod || statusRecord.paymentMethod || 'نقدي',
           referenceNumber: r.referenceNumber || statusRecord.referenceNumber || '',
           notes: r.notes || '',
-          collectedBy: r.collectedBy || statusRecord.updatedBy || 'المسؤول',
+          collectedBy: r.collectedBy || statusRecord.updatedBy || 'غير محدد',
+          collectedById: r.collectedById || statusRecord.updatedById || '',
           createdAt: r.createdAt || statusRecord.updatedAt || ''
         }))
       : []
@@ -774,7 +836,7 @@ export async function createFullSystemBackupSnapshot(currentUserFullName: string
     appName: 'مؤسسة رميح للمحاماة والاستشارات القانونية',
     version: '2.0',
     exportDate: new Date().toISOString(),
-    exportedBy: currentUserFullName || 'المدير العام',
+    exportedBy: currentUserFullName || 'غير محدد',
     data: {
       users,
       clients,
@@ -785,7 +847,11 @@ export async function createFullSystemBackupSnapshot(currentUserFullName: string
       tasks,
       opponents,
       notifications,
-      office_settings: officeSettingsDocs?.[0] || null,
+      office_settings:
+        settingsDocs?.find((d: any) => d?.id === 'office_settings') ||
+        settingsDocs?.[0] ||
+        officeSettingsDocs?.[0] ||
+        null,
       settings: localSettings,
       realEstate: {
         owners: reOwners,
@@ -835,13 +901,18 @@ export async function restoreFullSystemBackup(backupData: FullSystemBackupPayloa
   const collectionNames = Object.keys(collectionsMap);
   const BATCH_SIZE = 450;
 
-  // 1. Clear existing collections in Firestore
+  // 1. Clear existing mutable collections in Firestore (auditLogs is immutable append-only)
   const deleteOps: Array<{ colName: string; id: string }> = [];
+  const existingAuditLogIds = new Set<string>();
   for (const colName of collectionNames) {
     const existing = await getFirestoreDocs<{ id: string }>(colName).catch(() => []);
     for (const docItem of existing) {
       if (docItem.id) {
-        deleteOps.push({ colName, id: docItem.id });
+        if (colName === 'auditLogs') {
+          existingAuditLogIds.add(docItem.id);
+        } else {
+          deleteOps.push({ colName, id: docItem.id });
+        }
       }
     }
   }
@@ -855,13 +926,23 @@ export async function restoreFullSystemBackup(backupData: FullSystemBackupPayloa
     await batch.commit();
   }
 
-  // 2. Set restored data in Firestore
+  // 2. Set restored data in Firestore (for immutable auditLogs, only create non-existing IDs)
   const setOps: Array<{ colName: string; id: string; data: any }> = [];
   for (const colName of collectionNames) {
     const items = collectionsMap[colName] || [];
     for (const item of items) {
       if (item && item.id) {
-        setOps.push({ colName, id: item.id, data: item });
+        if (colName === 'auditLogs') {
+          if (existingAuditLogIds.has(item.id)) continue;
+          const cleanLog = { ...item };
+          delete cleanLog.password;
+          delete cleanLog.passwordConfirm;
+          delete cleanLog.token;
+          delete cleanLog.secret;
+          setOps.push({ colName, id: item.id, data: sanitizeForFirestore(cleanLog) });
+        } else {
+          setOps.push({ colName, id: item.id, data: item });
+        }
       }
     }
   }
@@ -1417,4 +1498,184 @@ export async function deleteAgendaTicketDoc(params: {
     throw error;
   }
 }
+
+const VALID_SERVICE_TICKET_CATEGORIES: ServiceTicketTypeOption[] = [
+  'حجز شهر عقاري',
+  'حجز موعد',
+  'حجز سجل تجاري',
+  'أخرى'
+];
+
+const VALID_SERVICE_TICKET_STATUSES: ServiceTicketStatus[] = [
+  'جديدة',
+  'قيد التنفيذ',
+  'تم الحجز',
+  'تم التنفيذ',
+  'مؤجلة',
+  'ملغاة'
+];
+
+export function sanitizeServiceTicketAttachments(
+  ticketId: string,
+  attachments?: ServiceTicketAttachment[]
+): ServiceTicketAttachment[] {
+  if (!Array.isArray(attachments)) return [];
+  const seen = new Set<string>();
+  const cleaned: ServiceTicketAttachment[] = [];
+
+  for (const item of attachments) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    const url = String(item.downloadURL || item.fileUrl || '').trim();
+    if (!url || url === '#') continue;
+    if (item.ticketId && item.ticketId !== ticketId) continue;
+
+    seen.add(item.id);
+    cleaned.push({
+      ...item,
+      ticketId,
+      fileUrl: url,
+      downloadURL: url
+    });
+  }
+
+  return cleaned;
+}
+
+export function generateNextServiceTicketNumber(existingTickets: ServiceTicket[] = []): string {
+  let maxSeq = 0;
+  for (const ticket of existingTickets) {
+    const raw = normalizeRequestNoticeComparable(ticket.ticketNumber);
+    const match = raw.match(/(\d+)\s*$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (Number.isFinite(num) && num > maxSeq) {
+        maxSeq = num;
+      }
+    }
+  }
+  const nextSeq = maxSeq + 1;
+  return `TK-${String(nextSeq).padStart(4, '0')}`;
+}
+
+export async function saveServiceTicketDoc(
+  ticket: ServiceTicket,
+  options: { isEdit: boolean }
+): Promise<ServiceTicket> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حفظ التذكرة: لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالشبكة والمحاولة مرة أخرى.');
+  }
+
+  if (
+    !ticket ||
+    !ticket.id ||
+    !String(ticket.ticketNumber || '').trim() ||
+    !String(ticket.title || '').trim() ||
+    !VALID_SERVICE_TICKET_CATEGORIES.includes(ticket.ticketTypeCategory) ||
+    !VALID_SERVICE_TICKET_STATUSES.includes(ticket.status)
+  ) {
+    throw new Error('بيانات التذكرة غير مكتملة أو غير صالحة، يرجى التحقق من الحقول الأساسية.');
+  }
+
+  const colRef = collection(db, 'service_tickets');
+  const docRef = doc(db, 'service_tickets', ticket.id);
+  const normTicketNumber = normalizeRequestNoticeComparable(ticket.ticketNumber);
+
+  let existingDocs: ServiceTicket[] = [];
+  try {
+    const serverSnapshot = await getDocsFromServer(colRef);
+    serverSnapshot.forEach((d) => {
+      existingDocs.push({ id: d.id, ...(d.data() as any) } as ServiceTicket);
+    });
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get documents from server')) {
+      throw new Error('تعذر التحقق من قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت والمحاولة مجدداً.');
+    }
+    throw readErr;
+  }
+
+  if (!options.isEdit) {
+    const sameId = existingDocs.find((d) => d.id === ticket.id);
+    if (sameId) {
+      throw new Error('تم حفظ هذه التذكرة مسبقاً ولا يمكن تكرار حفظها.');
+    }
+  }
+
+  const duplicateNumber = existingDocs.find((d) => {
+    if (d.id === ticket.id) return false;
+    return normalizeRequestNoticeComparable(d.ticketNumber) === normTicketNumber;
+  });
+
+  if (duplicateNumber) {
+    throw new Error(`رقم التذكرة (${ticket.ticketNumber}) مستخدم مسبقاً لتذكرة أخرى. يرجى استخدام رقم مستقل.`);
+  }
+
+  const existingById = existingDocs.find((d) => d.id === ticket.id);
+  const rawAttachments =
+    ticket.attachments !== undefined
+      ? ticket.attachments
+      : options.isEdit && existingById?.attachments
+      ? existingById.attachments
+      : [];
+
+  const sanitizedAttachments = sanitizeServiceTicketAttachments(ticket.id, rawAttachments);
+
+  const resolvedCustomType =
+    ticket.ticketTypeCategory === 'أخرى'
+      ? String(ticket.customTicketType || ticket.ticketType || '').trim()
+      : '';
+  const resolvedTicketType =
+    ticket.ticketTypeCategory === 'أخرى'
+      ? resolvedCustomType
+      : ticket.ticketTypeCategory;
+
+  if (!resolvedTicketType) {
+    throw new Error('يرجى تحديد نوع التذكرة عند اختيار "أخرى".');
+  }
+
+  const normalizedLinkedType =
+    ticket.linkedEntityType === 'case' ||
+    ticket.linkedEntityType === 'client' ||
+    ticket.linkedEntityType === 'company'
+      ? ticket.linkedEntityType
+      : '';
+
+  const sanitized = sanitizeForFirestore({
+    ...ticket,
+    ticketNumber: String(ticket.ticketNumber || '').trim(),
+    ticketTypeCategory: ticket.ticketTypeCategory,
+    ticketType: resolvedTicketType,
+    customTicketType: resolvedCustomType,
+    title: String(ticket.title || '').trim(),
+    linkedEntityType: normalizedLinkedType,
+    linkedEntityId: normalizedLinkedType ? String(ticket.linkedEntityId || '').trim() : '',
+    linkedEntityName: normalizedLinkedType ? String(ticket.linkedEntityName || '').trim() : '',
+    linkedEntitySubLabel: normalizedLinkedType ? String(ticket.linkedEntitySubLabel || '').trim() : '',
+    executionDate: String(ticket.executionDate || '').trim(),
+    executionTime: String(ticket.executionTime || '').trim(),
+    competentAuthority: String(ticket.competentAuthority || '').trim(),
+    details: String(ticket.details || '').trim(),
+    assigneeId: String(ticket.assigneeId || '').trim(),
+    assigneeName: String(ticket.assigneeName || '').trim(),
+    assigneeTitle: String(ticket.assigneeTitle || '').trim(),
+    status: ticket.status,
+    notes: String(ticket.notes || '').trim(),
+    attachments: sanitizedAttachments
+  }) as ServiceTicket;
+
+  try {
+    await setDoc(docRef, sanitized, { merge: options.isEdit });
+
+    const verifiedSnap = await getDocFromServer(docRef);
+    if (!verifiedSnap.exists()) {
+      throw new Error('لم يتم تأكيد وجود التذكرة في قاعدة البيانات بعد الحفظ.');
+    }
+
+    return { id: verifiedSnap.id, ...(verifiedSnap.data() as any) } as ServiceTicket;
+  } catch (error: any) {
+    handleFirestoreError(error, options.isEdit ? OperationType.UPDATE : OperationType.CREATE, `service_tickets/${ticket.id}`);
+    throw error;
+  }
+}
+
 

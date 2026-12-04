@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Case, CaseNote, User as AppUser } from '../types';
 import { useBackHandler } from '../utils/navigationManager';
+import { getNetworkDate, getNetworkISOString } from '../utils/timeService';
 
 interface CaseNoteModalProps {
   isOpen: boolean;
@@ -35,7 +36,7 @@ export default function CaseNoteModal({
 
   if (!isOpen || !caseData) return null;
 
-  const currentUserName = currentUser.fullName || currentUser.username || 'مستخدم النظام';
+  const currentUserName = currentUser.fullName || currentUser.username || 'غير محدد';
   const notesList = caseData.caseNotes || [];
 
   // Generate current Egyptian / Arabic date-time display
@@ -61,15 +62,18 @@ export default function CaseNoteModal({
     setIsSaving(true);
     setErrorMessage(null);
     try {
-      const nowISO = new Date().toISOString();
+      const nowDate = getNetworkDate();
+      const nowISO = getNetworkISOString();
       const formattedDT = new Intl.DateTimeFormat('ar-EG', {
+        timeZone: 'Africa/Cairo',
         year: 'numeric',
         month: 'long',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
+        second: '2-digit',
         hour12: true
-      }).format(new Date());
+      }).format(nowDate);
 
       const newNote: CaseNote = {
         id: `note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,

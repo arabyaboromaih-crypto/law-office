@@ -28,8 +28,43 @@ service cloud.firestore {
     match /tasks/{taskId} {
       allow read, write: if true;
     }
+    function isValidAuditLogData(data, docId) {
+      return data.id is string && data.id == docId
+        && data.id.size() > 0 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() > 0 && data.username.size() <= 200
+        && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 250
+        && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 80
+        && data.details is string && data.details.size() > 0 && data.details.size() <= 4000
+        && data.actionType in [
+          'login', 'logout', 'add', 'edit', 'delete', 'view',
+          'archive', 'restore', 'collection', 'payout', 'expense',
+          'permissions', 'settings', 'print', 'export',
+          'failed_login', 'unauthorized_access'
+        ]
+        && (!('userId' in data) || (data.userId is string && data.userId.size() <= 150))
+        && (!('userRole' in data) || (data.userRole is string && data.userRole.size() <= 100))
+        && (!('userTitle' in data) || (data.userTitle is string && data.userTitle.size() <= 200))
+        && (!('cairoDate' in data) || (data.cairoDate is string && data.cairoDate.size() <= 30))
+        && (!('cairoTime' in data) || (data.cairoTime is string && data.cairoTime.size() <= 40))
+        && (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 200))
+        && (!('actionLabel' in data) || (data.actionLabel is string && data.actionLabel.size() <= 120))
+        && (!('module' in data) || (data.module is string && data.module.size() <= 150))
+        && (!('entityType' in data) || (data.entityType is string && data.entityType.size() <= 120))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 200))
+        && (!('entityLabel' in data) || (data.entityLabel is string && data.entityLabel.size() <= 400))
+        && (!('caseId' in data) || (data.caseId is string && data.caseId.size() <= 150))
+        && (!('dedupeKey' in data) || (data.dedupeKey is string && data.dedupeKey.size() <= 400))
+        && (!('changes' in data) || (data.changes is list && data.changes.size() <= 40))
+        && !('password' in data)
+        && !('passwordConfirm' in data)
+        && !('token' in data)
+        && !('secret' in data);
+    }
+
     match /auditLogs/{logId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create: if isValidAuditLogData(request.resource.data, logId);
+      allow update, delete: if false;
     }
     match /notifications/{notificationId} {
       allow read, write: if true;
@@ -167,5 +202,36 @@ service cloud.firestore {
         && request.resource.data.tabKey == resource.data.tabKey;
       allow delete: if isValidRequestNoticeId(ticketId);
     }
+
+    // Standalone Service & Booking Tickets (Tab 4 inside Requests, Announcements & Warnings)
+    function isValidServiceTicketData(data, docId) {
+      return data.id is string && data.id == docId && isValidRequestNoticeId(data.id)
+        && data.ticketNumber is string && data.ticketNumber.size() > 0 && data.ticketNumber.size() <= 100
+        && data.ticketTypeCategory in ['حجز شهر عقاري', 'حجز موعد', 'حجز سجل تجاري', 'أخرى']
+        && data.ticketType is string && data.ticketType.size() > 0 && data.ticketType.size() <= 200
+        && (!('customTicketType' in data) || (data.customTicketType is string && data.customTicketType.size() <= 200))
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 400
+        && data.status in ['جديدة', 'قيد التنفيذ', 'تم الحجز', 'تم التنفيذ', 'مؤجلة', 'ملغاة']
+        && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
+        && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
+        && (!('linkedEntityName' in data) || (data.linkedEntityName is string && data.linkedEntityName.size() <= 400))
+        && (!('linkedEntitySubLabel' in data) || (data.linkedEntitySubLabel is string && data.linkedEntitySubLabel.size() <= 400))
+        && (!('executionDate' in data) || (data.executionDate is string && data.executionDate.size() <= 30))
+        && (!('executionTime' in data) || (data.executionTime is string && data.executionTime.size() <= 20))
+        && (!('competentAuthority' in data) || (data.competentAuthority is string && data.competentAuthority.size() <= 300))
+        && (!('details' in data) || (data.details is string && data.details.size() <= 5000))
+        && (!('assigneeId' in data) || (data.assigneeId is string && data.assigneeId.size() <= 150))
+        && (!('assigneeName' in data) || (data.assigneeName is string && data.assigneeName.size() <= 300))
+        && (!('assigneeTitle' in data) || (data.assigneeTitle is string && data.assigneeTitle.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 3000))
+        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 50));
+    }
+
+    match /service_tickets/{ticketId} {
+      allow read: if true;
+      allow create, update: if isValidRequestNoticeId(ticketId) && isValidServiceTicketData(request.resource.data, ticketId);
+      allow delete: if isValidRequestNoticeId(ticketId);
+    }
   }
 }
+

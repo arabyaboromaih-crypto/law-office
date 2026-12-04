@@ -25,6 +25,7 @@ import {
   ReCollectionReceipt, RePayout, RePropertyExpense, ReOwnerAdvance, ReAdvanceDeductionEntry,
   ReRentDue, User, ReCommissionStatus, ReRentAdjustment 
 } from '../../types';
+import { getStoredGeneralDirector } from '../../utils/directorIdentity';
 import { 
   getDueCollectionStatus, getDueCollectionDetails, isDueCollected, 
   calculateCommissionFromSettings, getDueCommissionAmount, getPropertyCommissionSettings, 
@@ -42,6 +43,7 @@ import { MonthlyPayoutModal } from './MonthlyPayoutModal';
 import { AdvanceDeductionModal, getDeductionMethodBadge, handlePrintAdvanceVoucher } from './AdvanceDeductionModal';
 import { AdvanceDeductionReceiptsModal } from './AdvanceDeductionReceiptsModal';
 import RevertCollectionModal from './RevertCollectionModal';
+import { recordUserActivity } from '../../utils/activityLogger';
 
 const AR_MONTHS = [
   { value: 'all', label: 'جميع الشهور' },
@@ -948,9 +950,37 @@ export default function RealEstateFinancials({
         description: isPrepayment 
           ? `تم الرجوع عن تحصيل الدفع المسبق لـ (${selectedDueIdsForRevert.length}) شهر للمستأجر ${tenant.fullName}`
           : `تم الرجوع عن تحصيل (${selectedDueIdsForRevert.length}) شهر للمستأجر ${tenant.fullName}`,
-        performedBy: currentUser?.fullName || currentUser?.username || 'مستخدم النظام',
+        performedBy: currentUser?.fullName || currentUser?.username || '',
+        username: currentUser?.fullName || currentUser?.username || '',
+        userId: currentUser?.id || '',
+        userRole: currentUser?.role || '',
         createdAt: new Date().toISOString()
       }).catch(() => {});
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          isPrepayment
+            ? `الرجوع عن تحصيل الدفع المسبق لـ (${selectedDueIdsForRevert.length}) شهر للمستأجر ${tenant.fullName}`
+            : `الرجوع عن تحصيل (${selectedDueIdsForRevert.length}) شهر للمستأجر ${tenant.fullName}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: isPrepayment ? 'الرجوع عن الدفع المسبق' : 'الرجوع عن التحصيل',
+            entityType: 're_tenant',
+            entityId: tenant.id,
+            entityLabel: tenant.fullName,
+            changes: [
+              {
+                field: 'collectionStatus',
+                label: 'حالة تحصيل الشهور المحددة',
+                before: isPrepayment ? 'مدفوع مسبقاً' : 'تم التحصيل',
+                after: 'تم التراجع / غير محصل',
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       alert(isPrepayment 
         ? `✅ تم الرجوع عن الدفع المسبق لـ (${selectedDueIdsForRevert.length}) شهر بنجاح وإلغاء تسجيل الدفع المسبق لها.`
@@ -1542,6 +1572,31 @@ export default function RealEstateFinancials({
         }
       }
 
+      if (currentUser && records.length > 0) {
+        const totalCollectedAmt = records.reduce((s, r) => s + (r.amountCollectedFromOwner || 0), 0);
+        const firstRec = records[0];
+        recordUserActivity(
+          currentUser,
+          'collection',
+          `تحصيل عمولة المكتب لـ (${records.length}) شهر للعقار "${firstRec.propertyName || ''}" (المالك: ${firstRec.ownerName || ''}) بمبلغ إجمالي ${totalCollectedAmt.toLocaleString('ar-EG')} ج.م`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'تحصيل عمولة المكتب',
+            entityType: 're_commission',
+            entityId: firstRec.propertyId || firstRec.id,
+            entityLabel: `${firstRec.propertyName || 'عقار'} — ${firstRec.ownerName || ''}`,
+            changes: [
+              {
+                field: 'commissionCollection',
+                label: 'حالة تحصيل العمولة',
+                before: 'غير محصلة / جزئية',
+                after: `تم تحصيل ${totalCollectedAmt.toLocaleString('ar-EG')} ج.م (${records.length} شهر)`,
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
+
       // Update selected details group if open in modal
       if (selectedDetailsGroup) {
         setSelectedDetailsGroup((prev: any) => {
@@ -1606,13 +1661,37 @@ export default function RealEstateFinancials({
         referenceNumber: "",
         notes: `تم التراجع عن تحصيل العمولة بتاريخ ${new Date().toLocaleDateString("ar-EG")}`,
         updatedAt: new Date().toISOString().slice(0, 10),
-        updatedBy: currentUser.fullName || currentUser.username
+        updatedBy: currentUser.fullName || currentUser.username,
+        updatedById: currentUser.id
       };
 
       if (onSaveCommissionStatus) {
         await onSaveCommissionStatus(revertedRec);
       } else {
         await saveCommissionStatusDoc(revertedRec);
+      }
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `التراجع عن تحصيل عمولة المكتب لشهر (${stmt.forMonthYear || commSelectedMonthYear}) للعقار "${stmt.propertyName || ''}" (المالك: ${stmt.ownerName || ''})`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'التراجع عن تحصيل عمولة',
+            entityType: 're_commission',
+            entityId: docId,
+            entityLabel: `${stmt.propertyName || 'عقار'} — ${stmt.forMonthYear || commSelectedMonthYear}`,
+            changes: [
+              {
+                field: 'status',
+                label: 'حالة تحصيل العمولة',
+                before: `محصلة (${(stmt.amountCollectedFromOwner || 0).toLocaleString('ar-EG')} ج.م)`,
+                after: 'غير مطالبة / تم التراجع',
+              },
+            ],
+          }
+        ).catch(() => {});
       }
 
       // Update selected details group if open
@@ -1690,11 +1769,29 @@ export default function RealEstateFinancials({
         referenceNumber: commModalRefNo,
         notes: commModalNotes,
         updatedAt: new Date().toISOString().slice(0, 10),
-        updatedBy: currentUser.fullName || currentUser.username
+        updatedBy: currentUser.fullName || currentUser.username,
+        updatedById: currentUser.id
       };
 
       if (onSaveCommissionStatus) {
         await onSaveCommissionStatus(statusRecord);
+      }
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          isCollected ? 'collection' : 'edit',
+          isCollected
+            ? `تسجيل تحصيل عمولة المكتب بقيمة ${Number(commModalAmount).toLocaleString('ar-EG')} ج.م لعقار "${editingCommRecord.propertyName}" عن المدة (${editingCommRecord.forMonthYear || commSelectedMonthYear})`
+            : `تحديث حالة عمولة المكتب لعقار "${editingCommRecord.propertyName}" عن المدة (${editingCommRecord.forMonthYear || commSelectedMonthYear}) إلى (${commModalStatus})`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: isCollected ? 'تحصيل عمولة مكتب' : 'تحديث حالة عمولة',
+            entityType: 're_commission',
+            entityId: docId,
+            entityLabel: `${editingCommRecord.propertyName || 'عقار'} — ${editingCommRecord.forMonthYear || commSelectedMonthYear}`,
+          }
+        ).catch(() => {});
       }
       setEditingCommRecord(null);
     } catch (err: any) {
@@ -1731,11 +1828,27 @@ export default function RealEstateFinancials({
         referenceNumber: '',
         notes: `تم التراجع عن تحصيل العمولة بتاريخ ${new Date().toLocaleDateString('ar-EG')}`,
         updatedAt: new Date().toISOString().slice(0, 10),
-        updatedBy: currentUser.fullName || currentUser.username
+        updatedBy: currentUser.fullName || currentUser.username,
+        updatedById: currentUser.id
       };
 
       if (onSaveCommissionStatus) {
         await onSaveCommissionStatus(statusRecord);
+      }
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `التراجع عن تحصيل عمولة عقار "${record.propertyName}" عن المدة (${record.forMonthYear || commSelectedMonthYear}) بمبلغ ${(record.amountCollectedFromOwner || record.earnedCommission).toLocaleString('ar-EG')} ج.م`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'التراجع عن تحصيل عمولة',
+            entityType: 're_commission',
+            entityId: docId,
+            entityLabel: `${record.propertyName || 'عقار'} — ${record.forMonthYear || commSelectedMonthYear}`,
+          }
+        ).catch(() => {});
       }
       if (editingCommRecord?.id === record.id) {
         setEditingCommRecord(null);
@@ -1804,6 +1917,7 @@ export default function RealEstateFinancials({
         paymentMethod: ownerPayoutMethod as any,
         bankTransactionRef: ownerPayoutRefNo,
         createdBy: currentUser.fullName || currentUser.username,
+        createdById: currentUser.id,
         notes: ownerPayoutNotes || `صرف مستحقات إيجار عقار ${ownerPayoutModalGroup.propertyName} للمالك ${ownerPayoutModalGroup.ownerName}`,
         status: 'payout_completed',
         isCancelled: false,
@@ -1825,7 +1939,8 @@ export default function RealEstateFinancials({
             payoutRefNo: ownerPayoutRefNo,
             payoutNotes: ownerPayoutNotes,
             payoutReceiptNumber: receiptNumber,
-            payoutRecordedBy: currentUser.fullName || currentUser.username
+            payoutRecordedBy: currentUser.fullName || currentUser.username,
+            payoutRecordedById: currentUser.id
           });
         }
       }
@@ -1836,8 +1951,34 @@ export default function RealEstateFinancials({
         action: 'صرف مستحقات إيجار للمالك (سند صرف)',
         details: `تم إصدار سند صرف رقم ${receiptNumber} بمبلغ ${amountToDisburse.toLocaleString('ar-EG')} ج.م بطريقة (${ownerPayoutMethod}) لعقار ${ownerPayoutModalGroup.propertyName} للمالك ${ownerPayoutModalGroup.ownerName}.`,
         timestamp: new Date().toISOString(),
-        user: currentUser.fullName || currentUser.username
+        user: currentUser.fullName || currentUser.username,
+        username: currentUser.fullName || currentUser.username,
+        userId: currentUser.id,
+        userRole: currentUser.role
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'payout',
+          `إصدار سند صرف رقم ${receiptNumber} بمبلغ ${amountToDisburse.toLocaleString('ar-EG')} ج.م بطريقة (${ownerPayoutMethod}) لعقار "${ownerPayoutModalGroup.propertyName}" للمالك ${ownerPayoutModalGroup.ownerName}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'صرف مستحقات المالك',
+            entityType: 're_payout',
+            entityId: ownerPayoutModalGroup.propertyId || receiptNumber,
+            entityLabel: `سند صرف ${receiptNumber} — ${ownerPayoutModalGroup.ownerName}`,
+            changes: [
+              {
+                field: 'payoutStatus',
+                label: 'حالة صرف المستحقات',
+                before: 'بانتظار الصرف',
+                after: `تم الصرف (${amountToDisburse.toLocaleString('ar-EG')} ج.م)`,
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       alert(`✅ تم حفظ سند الصرف بنجاح برقم (${receiptNumber}) وخصم المبلغ (${amountToDisburse.toLocaleString('ar-EG')} ج.م) من مستحقات المالك.`);
       setOwnerPayoutModalGroup(null);
@@ -1880,7 +2021,8 @@ export default function RealEstateFinancials({
           payoutRefNo: '',
           payoutNotes: '',
           payoutReceiptNumber: '',
-          payoutRecordedBy: ''
+          payoutRecordedBy: '',
+          payoutRecordedById: ''
         });
       }
 
@@ -1890,8 +2032,34 @@ export default function RealEstateFinancials({
         action: 'إلغاء وتراجع عن سند صرف مالك',
         details: `تم إلغاء سند الصرف رقم ${payout.receiptNumber || payout.id} بمبلغ ${(payout.netAmountPaid || 0).toLocaleString('ar-EG')} ج.م وإعادة المبلغ إلى صافي مستحق المالك.`,
         timestamp: new Date().toISOString(),
-        user: currentUser.fullName || currentUser.username
+        user: currentUser.fullName || currentUser.username,
+        username: currentUser.fullName || currentUser.username,
+        userId: currentUser.id,
+        userRole: currentUser.role
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `إلغاء سند الصرف رقم ${payout.receiptNumber || payout.id} بمبلغ ${(payout.netAmountPaid || 0).toLocaleString('ar-EG')} ج.م وإعادة المبلغ لمستحقات المالك ${payout.ownerName || ''}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'إلغاء سند صرف',
+            entityType: 're_payout',
+            entityId: payout.id,
+            entityLabel: `سند ${payout.receiptNumber || payout.id}`,
+            changes: [
+              {
+                field: 'status',
+                label: 'حالة سند الصرف',
+                before: 'تم الصرف',
+                after: 'ملغي / تم التراجع',
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       alert('✅ تم إلغاء سند الصرف بنجاح وإعادة المبلغ المسترجع إلى رصيد المالك المستحق.');
     } catch (err: any) {
@@ -1955,7 +2123,7 @@ export default function RealEstateFinancials({
           isCancelled: false,
           signedByOwner: true,
           signatureDate: duesWithReceipt[0].payoutDate || todayISO,
-          createdBy: (duesWithReceipt[0] as any).payoutRecordedBy || currentUser.fullName || 'الإدارة المالية',
+          createdBy: (duesWithReceipt[0] as any).payoutRecordedBy || currentUser.fullName || 'غير محدد',
           createdAt: duesWithReceipt[0].payoutDate || new Date().toISOString(),
           includedDues: row.dues.map(d => ({
             dueId: d.id,
@@ -2061,6 +2229,7 @@ export default function RealEstateFinancials({
         signedByOwner: true,
         signatureDate: payoutDate,
         createdBy: currentUser.fullName || currentUser.username,
+        createdById: currentUser.id,
         createdAt: new Date().toISOString(),
         includedDues: includedDuesData
       };
@@ -2080,7 +2249,8 @@ export default function RealEstateFinancials({
           payoutRefNo: bankTransactionRef,
           payoutNotes: notes,
           payoutReceiptNumber: receiptNumber,
-          payoutRecordedBy: currentUser.fullName || currentUser.username
+          payoutRecordedBy: currentUser.fullName || currentUser.username,
+          payoutRecordedById: currentUser.id
         });
       }
 
@@ -2089,8 +2259,34 @@ export default function RealEstateFinancials({
         action: `صرف إيجار شهر ${row.monthNameAr} (سند صرف)`,
         details: `تم إصدار سند صرف رقم ${receiptNumber} بمبلغ ${payoutAmount.toLocaleString('ar-EG')} ج.م بطريقة (${paymentMethod}) لعقار ${row.propertyName} للمالك ${row.ownerName} عن شهر ${row.monthNameAr}.`,
         timestamp: new Date().toISOString(),
-        user: currentUser.fullName || currentUser.username
+        user: currentUser.fullName || currentUser.username,
+        username: currentUser.fullName || currentUser.username,
+        userId: currentUser.id,
+        userRole: currentUser.role
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'payout',
+          `صرف إيجار شهر ${row.monthNameAr} بسند رقم ${receiptNumber} بمبلغ ${payoutAmount.toLocaleString('ar-EG')} ج.م بطريقة (${paymentMethod}) لعقار "${row.propertyName}" للمالك ${row.ownerName}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'صرف إيجار شهري للمالك',
+            entityType: 're_payout',
+            entityId: savedPayout.id,
+            entityLabel: `${row.propertyName} — ${row.monthNameAr}`,
+            changes: [
+              {
+                field: 'payoutStatus',
+                label: 'حالة صرف الشهر',
+                before: 'بانتظار الصرف',
+                after: `تم الصرف (${payoutAmount.toLocaleString('ar-EG')} ج.م)`,
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       setMonthlyPayoutModalRow(null);
 
@@ -2162,7 +2358,8 @@ export default function RealEstateFinancials({
           payoutRefNo: '',
           payoutNotes: '',
           payoutReceiptNumber: '',
-          payoutRecordedBy: ''
+          payoutRecordedBy: '',
+          payoutRecordedById: ''
         });
       }
 
@@ -2172,8 +2369,34 @@ export default function RealEstateFinancials({
         action: 'الرجوع في صرف إيجار مالك',
         details: `تم التراجع عن صرف إيجار عقار ${group.propertyName} للمالك ${group.ownerName} وإعادة الاستحقاقات إلى بانتظار الصرف.`,
         timestamp: new Date().toISOString(),
-        user: currentUser.fullName || currentUser.username
+        user: currentUser.fullName || currentUser.username,
+        username: currentUser.fullName || currentUser.username,
+        userId: currentUser.id,
+        userRole: currentUser.role
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `التراجع عن صرف إيجار عقار "${group.propertyName}" للمالك ${group.ownerName} وإعادة الاستحقاقات إلى بانتظار الصرف`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'الرجوع في صرف إيجار',
+            entityType: 're_payout',
+            entityId: group.propertyId,
+            entityLabel: `${group.propertyName} — ${group.ownerName}`,
+            changes: [
+              {
+                field: 'payoutStatus',
+                label: 'حالة الصرف للعقار',
+                before: `تم الصرف (${group.totalDisbursedSum.toLocaleString('ar-EG')} ج.م)`,
+                after: 'بانتظار الصرف',
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       alert('✅ تم التراجع عن عملية صرف الإيجار بنجاح وإعادة الحساب إلى بانتظار الصرف.');
     } catch (err: any) {
@@ -2411,6 +2634,7 @@ export default function RealEstateFinancials({
           </div>
           <div class="sig-box">
             <strong>اعتماد المدير العام</strong>
+            <div style="font-size: 9pt; font-weight: 700; color: #0b1b2b; margin-top: 4px;">${getStoredGeneralDirector().name}</div>
             <div class="sig-line"></div>
           </div>
           <div class="sig-box">
@@ -2454,6 +2678,7 @@ export default function RealEstateFinancials({
         paymentMethod: advancePaymentMethod,
         isDeducted: false,
         recordedBy: currentUser.fullName,
+        recordedById: currentUser.id,
         createdAt: new Date().toISOString()
       };
 
@@ -2464,8 +2689,25 @@ export default function RealEstateFinancials({
         entityName: 'سلفة مالك',
         details: `تسجيل سلفة جديدة بقيمة ${advanceAmount} ج.م للمالك (${ownerObj?.name || 'مالك'}) - عقار (${propObj?.name || 'عقار'})`,
         username: currentUser.fullName,
+        userId: currentUser.id,
+        userRole: currentUser.role,
         timestamp: new Date().toLocaleString('ar-EG')
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'expense',
+          `تسجيل سلفة مالك جديدة بقيمة ${Number(advanceAmount).toLocaleString('ar-EG')} ج.م للمالك (${ownerObj?.name || 'مالك'}) — عقار (${propObj?.name || 'عقار'})`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'تسجيل سلفة مالك',
+            entityType: 're_advance',
+            entityId: advanceOwnerId,
+            entityLabel: `سلفة: ${ownerObj?.name || 'مالك'} — ${Number(advanceAmount).toLocaleString('ar-EG')} ج.م`,
+          }
+        ).catch(() => {});
+      }
 
       setIsAddAdvanceModalOpen(false);
       setAdvanceOwnerId('');
@@ -2544,6 +2786,7 @@ export default function RealEstateFinancials({
             deductionRef: advance.deductionRef || '',
             deductionNotes: advance.deductionNotes || '',
             deductedBy: advance.deductedBy || currentUser.fullName,
+            deductedById: advance.deductedById || currentUser.id,
             createdAt: advance.createdAt || new Date().toISOString()
           }] : []);
 
@@ -2556,6 +2799,7 @@ export default function RealEstateFinancials({
         deductionRef: deductionRef || '',
         deductionNotes: deductionNotes || '',
         deductedBy: currentUser.fullName,
+        deductedById: currentUser.id,
         createdAt: new Date().toISOString()
       };
 
@@ -2568,6 +2812,7 @@ export default function RealEstateFinancials({
         isDeducted: isFullyDeducted,
         deductedAt: deductionDate || nowStr,
         deductedBy: currentUser.fullName,
+        deductedById: currentUser.id,
         deductedAmount: newTotalDeducted,
         remainingAmount: newRemaining,
         deductions: updatedDeductions,
@@ -2587,8 +2832,37 @@ export default function RealEstateFinancials({
         entityName: 'سلفة مالك',
         details: actionDesc,
         username: currentUser.fullName,
+        userId: currentUser.id,
+        userRole: currentUser.role,
         timestamp: nowStr
       });
+
+      if (currentUser) {
+        const prevRemaining = Math.max(
+          0,
+          (advance.amount || 0) - existingDeductions.reduce((s, d) => s + (d.amount || 0), 0)
+        );
+        recordUserActivity(
+          currentUser,
+          'payout',
+          actionDesc,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'خصم / تسوية سلفة مالك',
+            entityType: 're_advance',
+            entityId: advance.id,
+            entityLabel: `سلفة ${ownerName}`,
+            changes: [
+              {
+                field: 'remainingAmount',
+                label: 'المتبقي من السلفة',
+                before: `${prevRemaining.toLocaleString('ar-EG')} ج.م`,
+                after: `${newRemaining.toLocaleString('ar-EG')} ج.م`,
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
 
       setAdvanceDeductionModalData(null);
     } catch (err) {
@@ -2616,6 +2890,7 @@ export default function RealEstateFinancials({
           deductions: updatedDeductions,
           unDeductedAt: nowStr,
           unDeductedBy: currentUser.fullName,
+          unDeductedById: currentUser.id,
         });
 
         await addFirestoreDoc('re_logs', {
@@ -2623,13 +2898,39 @@ export default function RealEstateFinancials({
           entityName: 'سلفة مالك',
           details: `تم إلغاء حركة خصم بقيمة ${targetEntry?.amount || 0} ج.م من سلفة المالك (${advance.ownerName || 'مالك'}) [المتبقي بعد الإلغاء: ${newRemaining} ج.م]`,
           username: currentUser.fullName,
+          userId: currentUser.id,
+          userRole: currentUser.role,
           timestamp: nowStr
         });
+
+        if (currentUser) {
+          recordUserActivity(
+            currentUser,
+            'edit',
+            `إلغاء حركة خصم بقيمة ${(targetEntry?.amount || 0).toLocaleString('ar-EG')} ج.م من سلفة المالك (${advance.ownerName || 'مالك'}) — المتبقي الآن ${newRemaining.toLocaleString('ar-EG')} ج.م`,
+            {
+              module: 'العقارات والتحصيل',
+              actionLabel: 'إلغاء خصم سلفة',
+              entityType: 're_advance',
+              entityId: advance.id,
+              entityLabel: `سلفة ${advance.ownerName || 'مالك'}`,
+              changes: [
+                {
+                  field: 'remainingAmount',
+                  label: 'المتبقي من السلفة',
+                  before: `${Math.max(0, (advance.amount || 0) - ((advance.deductions || []).reduce((s, d) => s + (d.amount || 0), 0))).toLocaleString('ar-EG')} ج.م`,
+                  after: `${newRemaining.toLocaleString('ar-EG')} ج.م`,
+                },
+              ],
+            }
+          ).catch(() => {});
+        }
       } else {
         await updateFirestoreDoc('re_advances', advance.id, {
           isDeducted: false,
           unDeductedAt: nowStr,
           unDeductedBy: currentUser.fullName,
+          unDeductedById: currentUser.id,
           deductionMethod: null,
           deductionDate: null,
           deductionRef: null,
@@ -2638,7 +2939,8 @@ export default function RealEstateFinancials({
           remainingAmount: advance.amount || 0,
           deductions: [],
           deductedAt: null,
-          deductedBy: null
+          deductedBy: null,
+          deductedById: null
         });
 
         await addFirestoreDoc('re_logs', {
@@ -2646,8 +2948,33 @@ export default function RealEstateFinancials({
           entityName: 'سلفة مالك',
           details: `تم إلغاء كافة خصومات سلفة المالك (${advance.ownerName || 'مالك'}) بقيمة ${advance.amount} ج.م وإعادة السلفة جارية بالكامل`,
           username: currentUser.fullName,
+          userId: currentUser.id,
+          userRole: currentUser.role,
           timestamp: nowStr
         });
+
+        if (currentUser) {
+          recordUserActivity(
+            currentUser,
+            'edit',
+            `إلغاء كافة خصومات سلفة المالك (${advance.ownerName || 'مالك'}) بقيمة ${(advance.amount || 0).toLocaleString('ar-EG')} ج.م وإعادة السلفة جارية بالكامل`,
+            {
+              module: 'العقارات والتحصيل',
+              actionLabel: 'إلغاء خصومات سلفة',
+              entityType: 're_advance',
+              entityId: advance.id,
+              entityLabel: `سلفة ${advance.ownerName || 'مالك'}`,
+              changes: [
+                {
+                  field: 'isDeducted',
+                  label: 'حالة السلفة',
+                  before: 'مسددة / مخصومة',
+                  after: 'جارية (تم إلغاء الخصم)',
+                },
+              ],
+            }
+          ).catch(() => {});
+        }
       }
 
       if (advanceDeductionModalData?.advance?.id === advance.id) {
@@ -2683,6 +3010,7 @@ export default function RealEstateFinancials({
         attachmentUrl: expenseAttachmentUrl || '',
         attachmentName: expenseAttachmentName || '',
         recordedBy: currentUser.fullName,
+        recordedById: currentUser.id,
         isDeducted: false,
         createdAt: new Date().toISOString()
       };
@@ -2694,8 +3022,25 @@ export default function RealEstateFinancials({
         entityName: 'مصروف عقار',
         details: `تسجيل مصروف عقار جديد بقيمة ${expenseAmount} ج.م (${expenseCategory}) للعقار (${propObj?.name || 'عقار'})`,
         username: currentUser.fullName,
+        userId: currentUser.id,
+        userRole: currentUser.role,
         timestamp: new Date().toLocaleString('ar-EG')
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'expense',
+          `تسجيل مصروف عقار بقيمة ${Number(expenseAmount).toLocaleString('ar-EG')} ج.م (${expenseCategory}) للعقار "${propObj?.name || 'عقار'}"`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'تسجيل مصروف عقار',
+            entityType: 're_expense',
+            entityId: expensePropertyId,
+            entityLabel: `${propObj?.name || 'عقار'} — ${expenseCategory}`,
+          }
+        ).catch(() => {});
+      }
 
       setIsAddExpenseModalOpen(false);
       setExpensePropertyId('');
@@ -2763,6 +3108,7 @@ export default function RealEstateFinancials({
         isDeducted: true,
         deductedAt: nowStr,
         deductedBy: currentUser.fullName,
+        deductedById: currentUser.id,
         deductedAmount: expense.amount
       });
 
@@ -2771,8 +3117,33 @@ export default function RealEstateFinancials({
         entityName: 'مصروف عقار',
         details: `تم خصم مصروف عقار بقيمة ${expense.amount} ج.م (${expense.category}) للعقار (${expense.propertyName || 'عقار'}) من مستحقات المالك (${ownerName}) عند التسوية المالية (المستحقات المتبقية: ${remainingAfterDeduction} ج.م)`,
         username: currentUser.fullName,
+        userId: currentUser.id,
+        userRole: currentUser.role,
         timestamp: nowStr
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'payout',
+          `خصم مصروف عقار بقيمة ${(expense.amount || 0).toLocaleString('ar-EG')} ج.م (${expense.category}) للعقار "${expense.propertyName || 'عقار'}" من مستحقات المالك (${ownerName})`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'خصم مصروف من مستحقات المالك',
+            entityType: 're_expense',
+            entityId: expense.id,
+            entityLabel: `${expense.propertyName || 'عقار'} — ${expense.category}`,
+            changes: [
+              {
+                field: 'isDeducted',
+                label: 'حالة خصم المصروف',
+                before: 'معلق (غير مخصوم)',
+                after: 'مخصوم من مستحقات المالك',
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
     } catch (err) {
       console.error('Error deducting expense:', err);
       alert('حدث خطأ أثناء خصم المصروف');
@@ -2786,7 +3157,8 @@ export default function RealEstateFinancials({
       await updateFirestoreDoc('re_expenses', expense.id, {
         isDeducted: false,
         unDeductedAt: nowStr,
-        unDeductedBy: currentUser.fullName
+        unDeductedBy: currentUser.fullName,
+        unDeductedById: currentUser.id
       });
 
       await addFirestoreDoc('re_logs', {
@@ -2794,8 +3166,33 @@ export default function RealEstateFinancials({
         entityName: 'مصروف عقار',
         details: `تم إلغاء خصم مصروف عقار بقيمة ${expense.amount} ج.م (${expense.category}) للعقار (${expense.propertyName || 'عقار'})`,
         username: currentUser.fullName,
+        userId: currentUser.id,
+        userRole: currentUser.role,
         timestamp: nowStr
       });
+
+      if (currentUser) {
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `إلغاء خصم مصروف عقار بقيمة ${(expense.amount || 0).toLocaleString('ar-EG')} ج.م (${expense.category}) للعقار "${expense.propertyName || 'عقار'}" وإعادته للمصروفات المعلقة`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'إلغاء خصم مصروف',
+            entityType: 're_expense',
+            entityId: expense.id,
+            entityLabel: `${expense.propertyName || 'عقار'} — ${expense.category}`,
+            changes: [
+              {
+                field: 'isDeducted',
+                label: 'حالة خصم المصروف',
+                before: 'مخصوم من مستحقات المالك',
+                after: 'معلق (غير مخصوم)',
+              },
+            ],
+          }
+        ).catch(() => {});
+      }
     } catch (err) {
       console.error('Error reverting expense deduction:', err);
     }
@@ -7668,7 +8065,7 @@ export default function RealEstateFinancials({
                                   {p.notes || 'صرف مستحقات إيجار للمالك'}
                                 </td>
                                 <td className="p-3 text-center text-[11px] text-[#9EA7B8]">
-                                  {p.createdBy || 'النظام'}
+                                  {p.createdBy || 'غير محدد'}
                                 </td>
                                 <td className="p-3 text-center">
                                   {isReverted ? (

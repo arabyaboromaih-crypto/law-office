@@ -1,6 +1,7 @@
 import { Case, Client, User, CaseSession } from '../types';
 import { getEffectiveStageInfo } from './stageUtils';
 import { isExplicitDetentionSessionRecord } from './hearingSync';
+import { getStoredGeneralDirector } from './directorIdentity';
 
 export interface CaseReportOptions {
   generatedBy?: string;
@@ -259,7 +260,7 @@ export function generateCaseReportHTML(
   const formattedDate = options.reportDate || new Date().toISOString().split('T')[0];
   const todayStr = new Date().toISOString().split('T')[0];
   const currentTime = options.reportTime || new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-  const generatedBy = options.generatedBy || assignedLawyer?.fullName || 'أ. عربي رميح';
+  const generatedBy = options.generatedBy || assignedLawyer?.fullName || 'إدارة المكتب';
 
   const seenSessions = new Set<string>();
   const uniqueSessions = (caseSessions || []).filter(s => {
@@ -1158,7 +1159,7 @@ export function generateCaseReportHTML(
 
               <div class="sig-box">
                 <div class="sig-title">اعتماد الإدارة العليا</div>
-                <div class="sig-name">المدير العام/ أ. عربي رميح</div>
+                <div class="sig-name">المدير العام/ ${getStoredGeneralDirector().name}</div>
                 <div class="sig-line"></div>
               </div>
             </div>

@@ -5,6 +5,7 @@ import {
 import { 
   ReRentDue, ReOwner, ReProperty, ReUnit, ReTenant, User, ReCollectionReceipt, ReCommissionStatus, ReOwnerAdvance, RePropertyExpense, ReRentAdjustment, RePayout
 } from '../../types';
+import { getStoredGeneralDirector } from '../../utils/directorIdentity';
 import { 
   getDueCollectionStatus, 
   getDueCollectionDetails,
@@ -1205,7 +1206,7 @@ export function generateRealEstateReportHTML(params: {
 
       <div class="meta-box">
         <div><strong>تاريخ الإصدار:</strong> ${issuedAt}</div>
-        <div><strong>مُعد التقرير:</strong> ${currentUser?.fullName || (currentUser as any)?.name || 'عربي أبو رميح'}</div>
+        <div><strong>مُعد التقرير:</strong> ${currentUser?.fullName || (currentUser as any)?.name || 'مستخدم النظام'}</div>
         <div class="serial-badge">${serialNumber}</div>
       </div>
     </div>
@@ -2540,6 +2541,7 @@ export function generateRealEstateReportHTML(params: {
       </div>
       <div class="sig-col">
         <span class="sig-title">اعتماد رئيس المؤسسة والختم الرسمي</span>
+        <div style="font-size: 9pt; font-weight: 800; color: #0b1b2b; margin-top: 4px;">${getStoredGeneralDirector().name}</div>
         <span class="sig-dots">الختم والتوقيع الرسمي</span>
       </div>
     </div>

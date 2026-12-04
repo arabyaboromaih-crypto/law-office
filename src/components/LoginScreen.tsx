@@ -12,6 +12,7 @@ import {
 import { cleanDigits, toEn } from '../utils/arabicNumbers';
 import { useBackHandler } from '../utils/navigationManager';
 import officeBgUrl from '../assets/images/office_background_hd_1794709053954.jpg';
+import { getStoredGeneralDirector } from '../utils/directorIdentity';
 
 // Keyboard layout translations
 const enToArMap: { [key: string]: string } = {
@@ -114,12 +115,14 @@ function findUserByIdentifier(users: User[], identifier: string): User | undefin
 
 interface LoginScreenProps {
   users: User[];
+  generalDirectorName?: string;
   onLoginSuccess: (user: User) => void;
   isInstalledApp?: boolean;
   onInstallClick?: () => void;
 }
 
-export default function LoginScreen({ users, onLoginSuccess, isInstalledApp = false, onInstallClick }: LoginScreenProps) {
+export default function LoginScreen({ users, generalDirectorName, onLoginSuccess, isInstalledApp = false, onInstallClick }: LoginScreenProps) {
+  const directorDisplayName = (generalDirectorName || '').trim() || getStoredGeneralDirector().name;
   const isDev = (import.meta as any).env?.DEV || window.location.hostname.includes('localhost') || window.location.hostname.includes('127.0.0.1') || window.location.hostname.includes('ais-dev');
 
   const [phone, setPhone] = useState(''); // This acts as identifier (username or phone)
@@ -242,7 +245,7 @@ export default function LoginScreen({ users, onLoginSuccess, isInstalledApp = fa
     const found = findUserByIdentifier(users, forgotPhone);
 
     if (found) {
-      setForgotMsg(`مرحباً بك زميلنا الأستاذ/الأستاذة: ${found.fullName} (${found.title}).\nلقد وجدنا الحساب بنجاح!\n\n🔒 لدواعي الأمن والحفاظ على سرية البيانات، تم إخفاء كلمات المرور بالنظام الموحد. يرجى التواصل مع المدير العام (الأستاذ / عربي رميح) مباشرة لإعادة تعيين كلمة المرور الخاصة بك.`);
+      setForgotMsg(`مرحباً بك زميلنا الأستاذ/الأستاذة: ${found.fullName} (${found.title}).\nلقد وجدنا الحساب بنجاح!\n\n🔒 لدواعي الأمن والحفاظ على سرية البيانات، تم إخفاء كلمات المرور بالنظام الموحد. يرجى التواصل مع المدير العام (${directorDisplayName}) مباشرة لإعادة تعيين كلمة المرور الخاصة بك.`);
       setForgotSuccess(true);
     } else {
       setForgotMsg('عذراً، البيانات المدخلة غير مسجلة على النظام القضائي لدينا. يرجى التحقق من المدخلات.');

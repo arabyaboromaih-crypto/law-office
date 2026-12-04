@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
+import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
 import { 
   Users, Building2, Plus, Search, Phone, Mail, MapPin, Briefcase, FileText, 
   MessageSquare, Trash2, Edit3, X, Eye, Printer, UserPlus, FileUp, CheckCircle, Archive,
@@ -51,6 +51,7 @@ interface ClientsPanelProps {
   onSetSelectedClientIdForReturn?: (id: string | null) => void;
   requestsNotices?: RequestNoticeRecord[];
   agendaTickets?: AgendaTicket[];
+  auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
@@ -58,7 +59,7 @@ export default function ClientsPanel({
   clients, companies, cases, currentUser, sessions = [], users = [], onAddClient, onUpdateClient, onDeleteClient, onAddCompany, onUpdateCompany, onArchiveCompany, onDeleteCompany,
   onNavigateToTab, onSetCasesSearchQuery, onUpdateCase, onAddSession, onUpdateSession, onDeleteSession, onOpenCaseFile,
   returnToClient, onSetReturnToClient, selectedClientId, onClearSelectedClientId, onSetSelectedClientIdForReturn,
-  requestsNotices = [], agendaTickets = [], onOpenLinkedRequestNotice
+  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice
 }: ClientsPanelProps) {
   
   // Tabs: Clients vs Companies
@@ -1366,6 +1367,8 @@ export default function ClientsPanel({
                           singleMode={true}
                           allowedExtensions={['.pdf', '.jpg', '.jpeg', '.png', '.webp']}
                           defaultCategory="الهوية الشخصية"
+                          uploaderName={currentUser?.fullName}
+                          uploaderId={currentUser?.id}
                           onFilesUploaded={async (uploadedFiles) => {
                             if (uploadedFiles.length > 0) {
                               const f = uploadedFiles[0];
@@ -1461,6 +1464,8 @@ export default function ClientsPanel({
                           singleMode={true}
                           allowedExtensions={['.pdf', '.jpg', '.jpeg', '.png', '.webp']}
                           defaultCategory="التوكيل الرسمي"
+                          uploaderName={currentUser?.fullName}
+                          uploaderId={currentUser?.id}
                           onFilesUploaded={async (uploadedFiles) => {
                             if (uploadedFiles.length > 0) {
                               const f = uploadedFiles[0];
@@ -1860,6 +1865,7 @@ export default function ClientsPanel({
                       categories={['عقد تأسيس', 'سجل تجاري', 'بطاقة ضريبية', 'قيمة مضافة', 'توكيل قانوني', 'تفويض بنكي', 'أخرى']}
                       defaultCategory="عقد تأسيس"
                       uploaderName={currentUser.fullName}
+                      uploaderId={currentUser.id}
                       onFilesUploaded={(newFiles) => {
                         setCompanyDocsList(prev => {
                           const converted = newFiles.map(f => ({
@@ -1868,6 +1874,8 @@ export default function ClientsPanel({
                             type: f.type === 'word' ? 'word' : f.type === 'pdf' ? 'pdf' : 'image' as any,
                             uploadDate: f.uploadDate,
                             fileUrl: f.fileUrl,
+                            uploadedBy: f.uploadedBy || currentUser.fullName,
+                            uploadedById: f.uploadedById || currentUser.id,
                             storagePath: f.storagePath || `companies/docs/${f.id}`
                           }));
                           return [...prev, ...converted];
@@ -1943,7 +1951,7 @@ export default function ClientsPanel({
                                   <div>
                                     <span className="text-slate-400 block text-[9px] font-medium">بواسطة الزميل:</span>
                                     <span className="font-bold text-slate-700 truncate block mt-0.5">
-                                      👤 {currentUser ? currentUser.fullName : 'المدير العام'}
+                                      👤 {d.uploadedBy || 'غير محدد'}
                                     </span>
                                   </div>
                                 </div>
@@ -3311,6 +3319,13 @@ export default function ClientsPanel({
       {viewingCompanyDoc && (
         <DocumentViewerModal
           file={viewingCompanyDoc}
+          currentUser={currentUser}
+          entityContext={{
+            module: 'الشركات',
+            entityType: 'company_doc',
+            entityId: viewingCompanyDoc.id,
+            entityLabel: viewingCompanyDoc.name
+          }}
           onClose={() => setViewingCompanyDoc(null)}
         />
       )}
@@ -3326,6 +3341,7 @@ export default function ClientsPanel({
             clients={clients}
             requestsNotices={requestsNotices}
             agendaTickets={agendaTickets}
+            auditLogs={auditLogs}
             onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
             onUpdateCase={async (updated) => {
               if (onUpdateCase) await onUpdateCase(updated);

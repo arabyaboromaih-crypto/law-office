@@ -296,7 +296,8 @@ export default function CommissionCollectModal({
 
     setIsLocalSaving(true);
     const nowStr = new Date().toISOString().slice(0, 10);
-    const updatedByName = currentUser?.fullName || currentUser?.username || 'المسؤول';
+    const updatedByName = currentUser?.fullName || currentUser?.username || '';
+    const updatedById = currentUser?.id || '';
     const propertyId = statement?.propertyId || group?.propertyId || (statementsList[0]?.propertyId) || '';
     const ownerId = statement?.ownerId || group?.ownerId || (statementsList[0]?.ownerId) || '';
 
@@ -332,6 +333,7 @@ export default function CommissionCollectModal({
           referenceNumber: effectiveReceiptNumber,
           notes: notes.trim(),
           collectedBy: updatedByName,
+          collectedById: updatedById,
           createdAt: new Date().toISOString()
         };
 
@@ -351,6 +353,7 @@ export default function CommissionCollectModal({
           notes: notes.trim(),
           updatedAt: nowStr,
           updatedBy: updatedByName,
+          updatedById: updatedById,
           receipts: [singleReceipt]
         };
         recordsToSave.push(rec);
@@ -376,6 +379,7 @@ export default function CommissionCollectModal({
             referenceNumber: effectiveReceiptNumber,
             notes: notes.trim(),
             collectedBy: updatedByName,
+            collectedById: updatedById,
             createdAt: new Date().toISOString()
           };
 
@@ -395,6 +399,7 @@ export default function CommissionCollectModal({
             notes: notes.trim(),
             updatedAt: nowStr,
             updatedBy: updatedByName,
+            updatedById: updatedById,
             receipts: [singleReceipt]
           });
         } else {
@@ -432,6 +437,7 @@ export default function CommissionCollectModal({
               referenceNumber: effectiveReceiptNumber,
               notes: notes.trim(),
               collectedBy: updatedByName,
+              collectedById: updatedById,
               createdAt: new Date().toISOString()
             };
 
@@ -451,6 +457,7 @@ export default function CommissionCollectModal({
               notes: notes.trim(),
               updatedAt: nowStr,
               updatedBy: updatedByName,
+              updatedById: updatedById,
               receipts: [singleReceipt]
             });
 

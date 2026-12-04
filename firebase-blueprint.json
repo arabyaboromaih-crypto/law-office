@@ -105,11 +105,52 @@
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "System audit log/report",
+      "description": "Immutable user activity log capturing real mutations, views, timestamps with seconds, linked entities, and redacted field diffs",
       "type": "object",
       "properties": {
-        "id": { "type": "string" }
-      }
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "fullName": { "type": "string" },
+        "userRole": { "type": "string" },
+        "userTitle": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "cairoDate": { "type": "string" },
+        "cairoTime": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "login",
+            "logout",
+            "add",
+            "edit",
+            "delete",
+            "view",
+            "archive",
+            "restore",
+            "collection",
+            "payout",
+            "expense",
+            "permissions",
+            "settings",
+            "print",
+            "export",
+            "failed_login",
+            "unauthorized_access"
+          ]
+        },
+        "actionLabel": { "type": "string" },
+        "module": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "entityLabel": { "type": "string" },
+        "caseId": { "type": "string" },
+        "details": { "type": "string" },
+        "changes": { "type": "array" },
+        "dedupeKey": { "type": "string" }
+      },
+      "required": ["id", "username", "fullName", "timestamp", "actionType", "details"]
     },
     "Notification": {
       "title": "Notification",
@@ -141,7 +182,8 @@
         "generalDirectorPhone": { "type": "string" },
         "generalDirectorEmail": { "type": "string" },
         "isSystemUnlocked": { "type": "boolean" },
-        "isDirectorAssigned": { "type": "boolean" }
+        "isDirectorAssigned": { "type": "boolean" },
+        "directorIdentityVersion": { "type": "number" }
       }
     },
     "ReOwner": {
@@ -380,6 +422,46 @@
         "updatedByName": { "type": "string" }
       },
       "required": ["id", "recordId", "tabKey", "procedureType", "referenceNumber", "title", "followUpDate", "status"]
+    },
+    "ServiceTicket": {
+      "title": "ServiceTicket",
+      "description": "Independent operational and reservation tickets managed inside Requests, Announcements & Warnings -> Tickets tab",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ticketNumber": { "type": "string", "maxLength": 100 },
+        "ticketTypeCategory": {
+          "type": "string",
+          "enum": ["حجز شهر عقاري", "حجز موعد", "حجز سجل تجاري", "أخرى"]
+        },
+        "ticketType": { "type": "string", "maxLength": 200 },
+        "customTicketType": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 400 },
+        "linkedEntityType": { "type": "string", "enum": ["case", "client", "company", ""] },
+        "linkedEntityId": { "type": "string", "maxLength": 150 },
+        "linkedEntityName": { "type": "string", "maxLength": 400 },
+        "linkedEntitySubLabel": { "type": "string", "maxLength": 400 },
+        "executionDate": { "type": "string", "maxLength": 30 },
+        "executionTime": { "type": "string", "maxLength": 20 },
+        "competentAuthority": { "type": "string", "maxLength": 300 },
+        "details": { "type": "string", "maxLength": 5000 },
+        "assigneeId": { "type": "string", "maxLength": 150 },
+        "assigneeName": { "type": "string", "maxLength": 300 },
+        "assigneeTitle": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["جديدة", "قيد التنفيذ", "تم الحجز", "تم التنفيذ", "مؤجلة", "ملغاة"]
+        },
+        "notes": { "type": "string", "maxLength": 3000 },
+        "attachments": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "createdById": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "updatedById": { "type": "string" },
+        "updatedByName": { "type": "string" }
+      },
+      "required": ["id", "ticketNumber", "ticketTypeCategory", "ticketType", "title", "status"]
     }
   },
   "firestore": {
@@ -422,6 +504,10 @@
     "settings": {
       "schema": "OfficeSetting",
       "description": "Centralized settings collection"
+    },
+    "office_settings": {
+      "schema": "OfficeSetting",
+      "description": "Mirrored centralized office settings including General Director identity"
     },
     "re_owners": {
       "schema": "ReOwner",
@@ -484,6 +570,10 @@
     "agenda_tickets": {
       "schema": "AgendaTicket",
       "description": "Follow-up agenda tickets linked to requests, announcements, and warnings"
+    },
+    "service_tickets": {
+      "schema": "ServiceTicket",
+      "description": "Standalone service and booking tickets inside the Tickets tab"
     }
   }
 }

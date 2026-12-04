@@ -836,11 +836,194 @@ export async function uploadAndVerifyRequestNoticeFile(
     uploadDate,
     uploadedAt: nowIso,
     uploadedById: params.uploadedById || '',
-    uploadedBy: params.uploadedBy || 'المكتب',
+    uploadedBy: params.uploadedBy || 'غير محدد',
     verificationStatus,
     ...(verificationWarning ? { verificationWarning } : {})
   };
 }
+
+export async function uploadAndVerifyServiceTicketFile(
+  file: File,
+  params: {
+    ticketId: string;
+    uploadedById?: string;
+    uploadedBy?: string;
+  }
+) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالشبكة قبل رفع المرفق.');
+  }
+
+  if (!params.ticketId) {
+    throw new Error('معرّف التذكرة مطلوب لربط المرفق قبل الرفع.');
+  }
+
+  const validation = validateFile(file, REQUEST_NOTICE_ALLOWED_EXTENSIONS);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'صيغة أو حجم الملف غير مدعوم.');
+  }
+
+  const detectedType = detectRequestNoticeAttachmentType(file.name, file.type);
+  if (!detectedType) {
+    throw new Error('يُسمح فقط برفع ملفات PDF وWord والصور.');
+  }
+
+  let fileToUpload = file;
+  if (detectedType === 'image' && file.type && !file.type.includes('svg')) {
+    try {
+      fileToUpload = await compressImage(file);
+    } catch {
+      fileToUpload = file;
+    }
+  }
+
+  let downloadURL = '';
+  let resolvedStorageKey = '';
+  let lastUploadError = '';
+  let serverVerifiedFlag = false;
+
+  const formData = new FormData();
+  formData.append('file', fileToUpload, fileToUpload.name);
+
+  const serverUploadEndpoint = `/api/upload?scope=service_tickets&recordId=${encodeURIComponent(
+    params.ticketId
+  )}&filename=${encodeURIComponent(file.name)}`;
+
+  try {
+    const serverResponse = await fetch(serverUploadEndpoint, {
+      method: 'POST',
+      body: formData
+    });
+
+    if (serverResponse.ok) {
+      const uploadResult = await serverResponse.json();
+      downloadURL = String(uploadResult?.downloadURL || uploadResult?.url || '').trim();
+      resolvedStorageKey = String(uploadResult?.key || '').trim();
+      serverVerifiedFlag = Boolean(uploadResult?.verified);
+    } else {
+      const errText = await serverResponse.text().catch(() => '');
+      lastUploadError = errText || serverResponse.statusText || `HTTP ${serverResponse.status}`;
+      console.warn('[ServiceTicket Upload]: /api/upload returned error, trying presigned PUT fallback:', {
+        status: serverResponse.status,
+        error: lastUploadError
+      });
+    }
+  } catch (uploadErr: any) {
+    lastUploadError = uploadErr?.message || String(uploadErr);
+    console.warn('[ServiceTicket Upload]: /api/upload network failure, trying presigned PUT fallback:', uploadErr);
+  }
+
+  if (!downloadURL) {
+    try {
+      const contentType = fileToUpload.type || 'application/octet-stream';
+      const presignUrl = `/api/presign?scope=service_tickets&recordId=${encodeURIComponent(
+        params.ticketId
+      )}&filename=${encodeURIComponent(file.name)}&contentType=${encodeURIComponent(contentType)}`;
+      const presignResponse = await fetch(presignUrl);
+      if (presignResponse.ok) {
+        const { uploadUrl, downloadURL: presignedDownloadUrl, key } = await presignResponse.json();
+        if (uploadUrl && presignedDownloadUrl) {
+          const putResponse = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': contentType },
+            body: fileToUpload
+          });
+          if (putResponse.ok) {
+            downloadURL = String(presignedDownloadUrl).trim();
+            resolvedStorageKey = String(key || '').trim();
+          } else {
+            lastUploadError = `فشل الرفع المباشر إلى R2 (HTTP ${putResponse.status})`;
+          }
+        }
+      }
+    } catch (presignErr: any) {
+      lastUploadError = presignErr?.message || lastUploadError;
+    }
+  }
+
+  if (!downloadURL || (!downloadURL.startsWith('http://') && !downloadURL.startsWith('https://'))) {
+    throw new Error(
+      `فشل رفع الملف "${file.name}" إلى وحدة التخزين السحابية Cloudflare R2${
+        lastUploadError ? `: ${lastUploadError}` : '.'
+      }`
+    );
+  }
+
+  if (!resolvedStorageKey) {
+    try {
+      const parsed = new URL(downloadURL);
+      resolvedStorageKey = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+    } catch {
+      resolvedStorageKey = `uploads/service_tickets/${params.ticketId}/${file.name}`;
+    }
+  }
+
+  let verificationStatus: 'verified' | 'unverified' = serverVerifiedFlag ? 'verified' : 'unverified';
+  let verificationWarning: string | undefined;
+  let verifiedMimeType = '';
+
+  const verifyResult = await verifyStoredR2File({
+    key: resolvedStorageKey,
+    url: downloadURL,
+    filename: file.name
+  });
+
+  if (verifyResult.accessible) {
+    verificationStatus = 'verified';
+    if (verifyResult.key) {
+      resolvedStorageKey = verifyResult.key;
+    }
+    verifiedMimeType = verifyResult.contentType || '';
+  } else {
+    verificationStatus = 'unverified';
+    verificationWarning =
+      verifyResult.reason ||
+      'تم رفع الملف إلى Cloudflare R2، ولكن تعذر تأكيد التحقق عبر الخادم حالياً؛ يمكنك المتابعة أو إعادة الرفع عند الحاجة.';
+    console.warn('[ServiceTicket Upload Verification Fallback]:', {
+      fileName: file.name,
+      ticketId: params.ticketId,
+      key: resolvedStorageKey,
+      downloadURL,
+      verifyResult
+    });
+  }
+
+  const attachmentId = `tkatt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  try {
+    await saveFileToIndexedDB(attachmentId, fileToUpload);
+  } catch {
+    // Non-blocking: cloud URL is saved in Firestore
+  }
+
+  const nowIso = new Date().toISOString();
+  let uploadDate = nowIso.slice(0, 10);
+  try {
+    uploadDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  } catch {
+    // Fallback to ISO date
+  }
+
+  return {
+    id: attachmentId,
+    ticketId: params.ticketId,
+    name: file.name,
+    type: detectedType,
+    mimeType: file.type || verifiedMimeType || '',
+    size: formatAttachmentSize(fileToUpload.size),
+    sizeBytes: fileToUpload.size,
+    fileUrl: downloadURL,
+    downloadURL,
+    storagePath: resolvedStorageKey,
+    uploadDate,
+    uploadedAt: nowIso,
+    uploadedById: params.uploadedById || '',
+    uploadedBy: params.uploadedBy || 'غير محدد',
+    verificationStatus,
+    ...(verificationWarning ? { verificationWarning } : {})
+  };
+}
+
 
 
 

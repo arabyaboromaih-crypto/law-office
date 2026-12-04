@@ -262,6 +262,8 @@ ${JSON.stringify(caseData, null, 2)}
       const fileKey =
         scope === "requests_notices" && rawRecordId
           ? `uploads/requests_notices/${rawRecordId}/${Date.now()}_${finalName}`
+          : scope === "service_tickets" && rawRecordId
+          ? `uploads/service_tickets/${rawRecordId}/${Date.now()}_${finalName}`
           : `uploads/${Date.now()}_${finalName}`;
 
       const command = new PutObjectCommand({
@@ -301,6 +303,9 @@ ${JSON.stringify(caseData, null, 2)}
         const finalName = `${safeBase}${cleanExt}`;
         if (scope === "requests_notices" && rawRecordId) {
           return `uploads/requests_notices/${rawRecordId}/${Date.now()}_${finalName}`;
+        }
+        if (scope === "service_tickets" && rawRecordId) {
+          return `uploads/service_tickets/${rawRecordId}/${Date.now()}_${finalName}`;
         }
         return `uploads/${Date.now()}_${finalName}`;
       };
@@ -726,7 +731,13 @@ ${JSON.stringify(caseData, null, 2)}
 
   // Health check API
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok" });
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const now = new Date();
+    res.json({
+      status: "ok",
+      iso: now.toISOString(),
+      epochMs: now.getTime(),
+    });
   });
 
   // Serve static public assets directly (pdf-viewer, sample.pdf, pdf.js, etc.)

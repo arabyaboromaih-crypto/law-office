@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { uploadToR2WithProgress, validateFile, UploadTask } from '../utils/fileStorage';
+import { getActiveActivityActor } from '../utils/activityLogger';
 
 interface MultiUploadManagerProps {
   onFilesUploaded: (files: Array<{
@@ -21,6 +22,7 @@ interface MultiUploadManagerProps {
     size: string;
     fileUrl: string;
     uploadedBy?: string;
+    uploadedById?: string;
     storagePath?: string;
     downloadURL?: string;
   }>) => void;
@@ -28,6 +30,7 @@ interface MultiUploadManagerProps {
   maxFiles?: number;
   defaultCategory?: string;
   uploaderName?: string;
+  uploaderId?: string;
   categories?: string[];
   singleMode?: boolean; // For fields like ID card/POA where only 1 file is uploaded
 }
@@ -37,7 +40,8 @@ export default function MultiUploadManager({
   allowedExtensions = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png', '.gif', '.webp'],
   maxFiles = 10,
   defaultCategory = 'مستندات رسمية',
-  uploaderName = 'المكتب',
+  uploaderName,
+  uploaderId,
   categories = ['صحيفة دعوى', 'مذكرة دفاع', 'حافظة مستندات', 'حكم', 'محضر جلسة', 'توكيل', 'مستندات رسمية', 'أخرى'],
   singleMode = false
 }: MultiUploadManagerProps) {
@@ -171,6 +175,14 @@ export default function MultiUploadManager({
         const category = customCategories[taskId] || globalCategory;
         const sizeInMB = task.file?.size ? (task.file.size / (1024 * 1024)).toFixed(2) : '0';
         
+        const liveActor = getActiveActivityActor();
+        const resolvedUploaderName =
+          (uploaderName && uploaderName !== 'المكتب' ? uploaderName : '') ||
+          liveActor?.fullName ||
+          liveActor?.username ||
+          '';
+        const resolvedUploaderId = uploaderId || liveActor?.id || '';
+
         onFilesUploaded([{
           id: `file-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
           name: customName,
@@ -180,7 +192,8 @@ export default function MultiUploadManager({
           size: `${sizeInMB} MB`,
           fileUrl: downloadURL,
           downloadURL: downloadURL,
-          uploadedBy: uploaderName
+          uploadedById: resolvedUploaderId,
+          uploadedBy: resolvedUploaderName
         }]);
       })
       .catch((err) => {

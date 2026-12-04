@@ -31,7 +31,7 @@ interface TasksPanelProps {
   companies: Company[];
   cases: Case[];
   currentUser: User;
-  onAddAuditLog: (user: User, actionType: 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'login', details: string) => void;
+  onAddAuditLog: (user: User, actionType: string, details: string, extras?: any) => void;
 }
 
 export default function TasksPanel({
@@ -310,8 +310,36 @@ export default function TasksPanel({
 
   // View Attachment directly via Proxy URL or modal fallback
   const handleViewAttachmentFile = (att: TaskAttachment) => {
+    const associatedTask =
+      viewingTask ||
+      editingTask ||
+      userViewingTask ||
+      managerDecisionTask ||
+      tasks.find((t) => (t.attachments || []).some((a) => a.id === att.id)) ||
+      null;
+    const resolvedCaseId = associatedTask?.caseId || linkedCaseId || undefined;
+
+    const logDirectView = () => {
+      if (!currentUser) return;
+      onAddAuditLog(
+        currentUser,
+        'view',
+        `استعراض وفتح مرفق مهمة (${att.name})${associatedTask ? ` — مهمة: ${associatedTask.title}` : ''}`,
+        {
+          module: 'المهام',
+          actionLabel: 'استعراض مرفق مهمة',
+          entityType: 'task_attachment',
+          entityId: att.id,
+          entityLabel: associatedTask ? `${att.name} (${associatedTask.title})` : att.name,
+          ...(resolvedCaseId ? { caseId: resolvedCaseId } : {}),
+          dedupeKey: `view-task-att-${currentUser.id}-${att.id}`
+        }
+      );
+    };
+
     const rawUrl = (att as any).downloadURL || att.fileUrl;
     if (rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
+      logDirectView();
       const proxyUrl = getProxiedUrl(rawUrl);
       window.open(proxyUrl, '_blank');
       return;
@@ -319,6 +347,7 @@ export default function TasksPanel({
     if (att.id) {
       getFileFromIndexedDB(att.id).then(blob => {
         if (blob) {
+          logDirectView();
           const blobUrl = URL.createObjectURL(blob);
           window.open(blobUrl, '_blank');
         } else {
@@ -330,6 +359,7 @@ export default function TasksPanel({
       return;
     }
     if (rawUrl && rawUrl.startsWith('blob:')) {
+      logDirectView();
       window.open(rawUrl, '_blank');
       return;
     }
@@ -398,7 +428,6 @@ export default function TasksPanel({
     };
 
     setTasks(prev => [newTask, ...prev]);
-    onAddAuditLog(currentUser, 'add', `تم إنشاء مهمة جديدة برقم [${generatedNum}] وعنوان "${newTask.title}"`);
     setIsCreateModalOpen(false);
     alert('تم حفظ وإضافة المهمة بنجاح 💾');
   };
@@ -621,14 +650,6 @@ export default function TasksPanel({
         return t;
       }));
 
-      onAddAuditLog(
-        currentUser, 
-        'edit', 
-        isSubmitToDepartment 
-          ? `تم إرسال المهمة [${userViewingTask.taskNumber}] للمدير الإداري للاعتماد النهائي`
-          : `تم تحديث المتابعة ومستندات المهمة [${userViewingTask.taskNumber}]`
-      );
-
       setIsUserTaskModalOpen(false);
       setUserViewingTask(null);
       
@@ -674,7 +695,6 @@ export default function TasksPanel({
       return t;
     }));
 
-    onAddAuditLog(currentUser, 'edit', `تم اعتماد قرار [${decisionType}] بشأن المهمة [${managerDecisionTask.taskNumber}]`);
     setIsManagerDecisionModalOpen(false);
     setManagerDecisionTask(null);
     alert('تم تسجيل قرار الاعتماد بنجاح 📋');
@@ -756,7 +776,6 @@ export default function TasksPanel({
     };
 
     setTasks(prev => prev.map(t => t.id === editingTask.id ? updatedTask : t));
-    onAddAuditLog(currentUser, 'edit', `تم تعديل بيانات المهمة رقم [${editingTask.taskNumber}] وعنوان "${updatedTask.title}"`);
     setIsEditModalOpen(false);
     setEditingTask(null);
     alert('تم تحديث وتعديل المهمة بنجاح 💾');
@@ -768,7 +787,6 @@ export default function TasksPanel({
     if (!confirmDelete) return;
 
     setTasks(prev => prev.filter(t => t.id !== task.id));
-    onAddAuditLog(currentUser, 'delete', `تم حذف المهمة رقم [${task.taskNumber}] وعنوان "${task.title}"`);
     alert('تم حذف المهمة بنجاح 🗑️');
   };
 
@@ -795,7 +813,6 @@ export default function TasksPanel({
       }
       return t;
     }));
-    onAddAuditLog(currentUser, 'edit', `تحديث سريع ومزامن لحالة المهمة إلى [${newStatus}]`);
   };
 
   // Direct print of a beautifully detailed PDF Report for a Legal Task
@@ -2392,6 +2409,7 @@ export default function TasksPanel({
                 categories={['عقد تأسيس', 'سجل تجاري', 'مستند قضائي', 'توكيل قانوني', 'أخرى']}
                 defaultCategory="مستند قضائي"
                 uploaderName={currentUser.fullName}
+                uploaderId={currentUser.id}
                 onFilesUploaded={(uploadedFiles) => {
                   setTaskAttachments(prev => {
                     const mapped = uploadedFiles.map(f => ({
@@ -2668,6 +2686,7 @@ export default function TasksPanel({
                 categories={['عقد تأسيس', 'سجل تجاري', 'مستند قضائي', 'توكيل قانوني', 'أخرى']}
                 defaultCategory="مستند قضائي"
                 uploaderName={currentUser.fullName}
+                uploaderId={currentUser.id}
                 onFilesUploaded={(uploadedFiles) => {
                   setTaskAttachments(prev => {
                     const mapped = uploadedFiles.map(f => ({
@@ -3193,6 +3212,7 @@ export default function TasksPanel({
                     categories={['عقد تأسيس', 'سجل تجاري', 'مستند قضائي', 'توكيل قانوني', 'أخرى']}
                     defaultCategory="أخرى"
                     uploaderName={currentUser.fullName}
+                    uploaderId={currentUser.id}
                     onFilesUploaded={(uploadedFiles) => {
                       setUserNewAttachmentsList(prev => {
                         const mapped = uploadedFiles.map(f => ({
@@ -3560,6 +3580,14 @@ export default function TasksPanel({
       {viewingAttachmentModal && (
         <DocumentViewerModal
           file={viewingAttachmentModal}
+          currentUser={currentUser}
+          entityContext={{
+            module: 'المهام',
+            entityType: 'task_attachment',
+            entityId: viewingAttachmentModal.id,
+            entityLabel: viewingAttachmentModal.name,
+            ...(viewingTask?.caseId ? { caseId: viewingTask.caseId } : {})
+          }}
           onClose={() => setViewingAttachmentModal(null)}
         />
       )}

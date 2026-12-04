@@ -170,7 +170,7 @@ export default function RealEstateBackupPanel({
         module: 'real_estate_management',
         version: '1.0',
         createdAt: new Date().toISOString(),
-        exportedBy: currentUser?.fullName || 'مدير النظام',
+        exportedBy: currentUser?.fullName || currentUser?.username || 'غير محدد',
         filename,
         data: {
           owners: finalOwners,

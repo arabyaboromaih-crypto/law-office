@@ -9,7 +9,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ReOwner, ReProperty, ReUnit, ReTenant, 
-  ReCollectionReceipt, RePayout, RePropertyExpense, ReOwnerAdvance, ReRealEstateLog, ReRentDue, User, ReCommissionStatus, ReRentAdjustment 
+  ReCollectionReceipt, RePayout, RePropertyExpense, ReOwnerAdvance, ReRealEstateLog, ReRentDue, User, ReCommissionStatus, ReRentAdjustment, AuditActionType 
 } from '../types';
 import { 
   subscribeCollection, addFirestoreDoc, 
@@ -30,6 +30,7 @@ import { Database } from 'lucide-react';
 import { uploadToR2WithProgress } from '../utils/fileStorage';
 import { validateNationalId } from '../utils/validation';
 import { useBackHandler } from '../utils/navigationManager';
+import { recordUserActivity, diffRealEstateEntity, ActivityLogExtras } from '../utils/activityLogger';
 
 // Helpers for Contract Duration & Dates calculation (Max 59 years)
 export const parseYearsFromDurationString = (str?: string): number => {
@@ -566,16 +567,44 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
   const canPayoutOwner = currentUser.role === 'admin' || currentUser.permissions?.payoutOwner !== false;
   const canDeleteRealEstate = currentUser.role === 'admin' || currentUser.permissions?.deleteRealEstate === true;
 
-  // Helper log generator
-  const logAction = async (actionType: ReRealEstateLog['actionType'], entityName: string, details: string) => {
+  // Helper log generator (writes both to re_logs and unified user activity auditLogs)
+  const logAction = async (
+    actionType: ReRealEstateLog['actionType'],
+    entityName: string,
+    details: string,
+    extras?: ActivityLogExtras
+  ) => {
     const newLog: Omit<ReRealEstateLog, 'id'> = {
       actionType,
       entityName,
       details,
-      username: currentUser.fullName,
+      username: currentUser.fullName || currentUser.username,
+      userId: currentUser.id,
+      userRole: currentUser.role,
       timestamp: new Date().toLocaleString('ar-EG')
     };
     await addFirestoreDoc('re_logs', newLog);
+
+    let mappedType: AuditActionType = actionType as AuditActionType;
+    let mappedLabel = extras?.actionLabel;
+    if (entityName.includes('النسخ الاحتياطي')) {
+      if (details.includes('استعادة')) {
+        mappedType = 'restore';
+        mappedLabel = mappedLabel || 'استعادة نسخة احتياطية عقارية';
+      } else {
+        mappedType = 'export';
+        mappedLabel = mappedLabel || 'نسخ احتياطي عقاري';
+      }
+    }
+    await recordUserActivity(currentUser, mappedType, details, {
+      module: 'العقارات والتحصيل',
+      actionLabel: mappedLabel || (entityName ? `${actionType === 'add' ? 'إضافة' : actionType === 'edit' ? 'تعديل' : actionType === 'delete' ? 'حذف' : actionType === 'collection' ? 'تحصيل' : actionType === 'payout' ? 'صرف' : 'مصروف'} ${entityName}` : undefined),
+      entityType: extras?.entityType || entityName,
+      entityId: extras?.entityId,
+      entityLabel: extras?.entityLabel || entityName,
+      changes: extras?.changes,
+      dedupeKey: extras?.dedupeKey
+    });
   };
 
   // Upload handler for Cloudflare R2
@@ -1772,6 +1801,7 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
               paymentMethod: collectForm.paymentMethod,
               receiptNumber: receiptNo,
               collectedBy: currentUser.fullName,
+              collectedById: currentUser.id,
               collectionNotes: collectForm.notes || (isFutureMonth ? 'دفع مسبق' : '')
             }
           });
@@ -1789,6 +1819,7 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
               paymentDate: collectForm.paidDate,
               paymentMethod: collectForm.paymentMethod as any,
               collectedBy: currentUser.fullName,
+              collectedById: currentUser.id,
               notes: collectForm.notes || (monthsCount > 1 ? `تحصيل إيجار شهر ${due.monthNameAr} ضمن دفعة (${monthsCount} أشهر)` : `تحصيل إيجار شهر ${due.monthNameAr}`),
               createdAt: new Date().toISOString()
             }
@@ -1843,7 +1874,8 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
           payoutMethod: payoutDueForm.payoutMethod,
           payoutRefNo: payoutDueForm.payoutRefNo,
           payoutNotes: payoutDueForm.notes,
-          payoutRecordedBy: currentUser.fullName
+          payoutRecordedBy: currentUser.fullName,
+          payoutRecordedById: currentUser.id
         });
 
         // 2. Add payout record in re_payouts
@@ -1857,6 +1889,7 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
           paymentMethod: payoutDueForm.payoutMethod,
           bankTransactionRef: payoutDueForm.payoutRefNo,
           createdBy: currentUser.fullName,
+          createdById: currentUser.id,
           notes: payoutDueForm.notes || `صرف مستحقات إيجار شهر ${selectedDueToPayout.monthNameAr}`,
           status: 'payout_completed',
           signedByOwner: true,
@@ -1886,12 +1919,22 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
           createdAt: new Date().toISOString()
         };
         if (editingId) {
+          const prevOwner = owners.find(o => o.id === editingId);
           await updateFirestoreDoc('re_owners', editingId, ownerDataToSave);
-          await logAction('edit', 'مالك عقار', `تعديل بيانات المالك: ${ownerDataToSave.name}`);
+          const ownerChanges = diffRealEstateEntity('owner', prevOwner, ownerDataToSave);
+          await logAction('edit', 'مالك عقار', `تعديل بيانات المالك: ${ownerDataToSave.name}`, {
+            entityType: 're_owner',
+            entityId: editingId,
+            entityLabel: ownerDataToSave.name,
+            changes: ownerChanges
+          });
           alert('✅ تم تعديل بيانات المالك بنجاح!');
         } else {
           await addFirestoreDoc('re_owners', ownerDataToSave);
-          await logAction('add', 'مالك عقار', `تسجيل مالك جديد: ${ownerDataToSave.name}`);
+          await logAction('add', 'مالك عقار', `تسجيل مالك جديد: ${ownerDataToSave.name}`, {
+            entityType: 're_owner',
+            entityLabel: ownerDataToSave.name
+          });
           alert('✅ تم حفظ وإضافة المالك الجديد بنجاح في قاعدة البيانات!');
         }
         setOwnerForm({ name: '', phone: '', email: '', commissionType: 'percentage', commissionValue: 5, bankAccount: '', paymentMethod: 'تحويل بنكي', notes: '' });
@@ -1901,22 +1944,42 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
       if (modalType === 'property') {
         if (!isAccountant) return alert('⚠️ الصلاحية غير كافية لإدارة بيانات العقارات.');
         if (editingId) {
+          const prevProp = properties.find(p => p.id === editingId);
           await updateFirestoreDoc('re_properties', editingId, propertyForm);
-          await logAction('edit', 'عقار تحت الإدارة', `تعديل عقار: ${propertyForm.name}`);
+          const propChanges = diffRealEstateEntity('property', prevProp, propertyForm);
+          await logAction('edit', 'عقار تحت الإدارة', `تعديل عقار: ${propertyForm.name}`, {
+            entityType: 're_property',
+            entityId: editingId,
+            entityLabel: propertyForm.name,
+            changes: propChanges
+          });
         } else {
           await addFirestoreDoc('re_properties', propertyForm);
-          await logAction('add', 'عقار تحت الإدارة', `إضافة عقار جديد: ${propertyForm.name}`);
+          await logAction('add', 'عقار تحت الإدارة', `إضافة عقار جديد: ${propertyForm.name}`, {
+            entityType: 're_property',
+            entityLabel: propertyForm.name
+          });
         }
       }
 
       if (modalType === 'unit') {
         if (!isAccountant) return alert('⚠️ الصلاحية غير كافية لإدارة الوحدات.');
         if (editingId) {
+          const prevUnit = units.find(u => u.id === editingId);
           await updateFirestoreDoc('re_units', editingId, unitForm);
-          await logAction('edit', 'وحدة عقارية', `تعديل وحدة ${unitForm.unitNumber} بالعقار`);
+          const unitChanges = diffRealEstateEntity('unit', prevUnit, unitForm);
+          await logAction('edit', 'وحدة عقارية', `تعديل وحدة ${unitForm.unitNumber} بالعقار`, {
+            entityType: 're_unit',
+            entityId: editingId,
+            entityLabel: `وحدة ${unitForm.unitNumber}`,
+            changes: unitChanges
+          });
         } else {
           await addFirestoreDoc('re_units', unitForm);
-          await logAction('add', 'وحدة عقارية', `إضافة وحدة جديدة: ${unitForm.unitNumber}`);
+          await logAction('add', 'وحدة عقارية', `إضافة وحدة جديدة: ${unitForm.unitNumber}`, {
+            entityType: 're_unit',
+            entityLabel: `وحدة ${unitForm.unitNumber}`
+          });
         }
       }
 
@@ -2128,7 +2191,13 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
             }));
 
             try {
-              await logAction('edit', 'مستأجر', `تعديل بيانات المستأجر والعقد: ${sanitizedData.fullName}`);
+              const tenantChanges = diffRealEstateEntity('tenant', existingTenant, savedTenantObj);
+              await logAction('edit', 'مستأجر', `تعديل بيانات المستأجر والعقد: ${sanitizedData.fullName}`, {
+                entityType: 're_tenant',
+                entityId: editingId,
+                entityLabel: sanitizedData.fullName,
+                changes: tenantChanges
+              });
             } catch (err) {
               console.error('Secondary error logging action:', err);
             }
@@ -2150,7 +2219,11 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
               }
             }
             try {
-              await logAction('add', 'مستأجر', `تسجيل عقد مستأجر جديد: ${newTenant.fullName}`);
+              await logAction('add', 'مستأجر', `تسجيل عقد مستأجر جديد: ${newTenant.fullName}`, {
+                entityType: 're_tenant',
+                entityId: createdDocId,
+                entityLabel: newTenant.fullName
+              });
             } catch (err) {
               console.error('Secondary error logging action:', err);
             }
@@ -2282,6 +2355,7 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
               paymentMethod: collectionForm.paymentMethod,
               receiptNumber: receiptNo,
               collectedBy: currentUser.fullName,
+              collectedById: currentUser.id,
               createdAt: new Date().toISOString()
             };
             await addFirestoreDoc('re_dues', newDue);
@@ -2298,7 +2372,8 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
         if (!isAccountant) return alert('⚠️ الصلاحية غير كافية لإجراء تسويات الملاك المالية.');
         const finalPayout = {
           ...payoutForm,
-          createdBy: currentUser.fullName
+          createdBy: currentUser.fullName,
+          createdById: currentUser.id
         };
         if (editingId) {
           await updateFirestoreDoc('re_payouts', editingId, finalPayout);
@@ -2317,7 +2392,8 @@ export default function RealEstatePanel({ currentUser }: RealEstatePanelProps) {
         const finalExpense = {
           ...expenseForm,
           ownerId,
-          recordedBy: currentUser.fullName
+          recordedBy: currentUser.fullName,
+          recordedById: currentUser.id
         };
 
         if (editingId) {

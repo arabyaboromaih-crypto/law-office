@@ -22,9 +22,10 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CaseFile, Case } from '../types';
+import { CaseFile, Case, User } from '../types';
 import { getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
 import { useBackHandler } from '../utils/navigationManager';
+import { recordUserActivity, getCaseDisplayLabel } from '../utils/activityLogger';
 import WhatsAppShareButton from './WhatsAppShareButton';
 
 export interface DocumentViewerModalProps {
@@ -48,10 +49,25 @@ export interface DocumentViewerModalProps {
     opponent?: any;
     subject?: string;
   };
+  currentUser?: User | null;
+  entityContext?: {
+    module?: string;
+    entityType?: string;
+    entityId?: string;
+    entityLabel?: string;
+    caseId?: string;
+  };
 }
 
-export default function DocumentViewerModal({ file, onClose, caseData }: DocumentViewerModalProps) {
+export default function DocumentViewerModal({
+  file,
+  onClose,
+  caseData,
+  currentUser,
+  entityContext
+}: DocumentViewerModalProps) {
   useBackHandler(!!file, onClose);
+  const loggedFileViewKeyRef = useRef<string | null>(null);
 
   const [resolvedUrl, setResolvedUrl] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -148,9 +164,37 @@ export default function DocumentViewerModal({ file, onClose, caseData }: Documen
 
   useEffect(() => {
     if (!file) {
+      loggedFileViewKeyRef.current = null;
       setResolvedUrl('');
       setIsLoading(false);
       return;
+    }
+
+    const viewKey = `${file.id || ''}|${file.name || ''}|${entityContext?.entityId || ''}`;
+    if (currentUser && loggedFileViewKeyRef.current !== viewKey) {
+      loggedFileViewKeyRef.current = viewKey;
+      const fallbackCaseLabel = caseData
+        ? getCaseDisplayLabel(caseData as Partial<Case>)
+        : undefined;
+      const contextLabel = entityContext?.entityLabel || fallbackCaseLabel || file.name;
+      const resolvedCaseId =
+        entityContext?.caseId ||
+        (caseData as any)?.id ||
+        (entityContext?.entityType === 'case_file' ? entityContext?.entityId : undefined);
+      recordUserActivity(
+        currentUser,
+        'view',
+        `استعراض ومعاينة المستند (${file.name})${contextLabel && contextLabel !== file.name ? ` — ${contextLabel}` : ''}`,
+        {
+          module: entityContext?.module || 'المستندات',
+          actionLabel: 'معاينة مستند',
+          entityType: entityContext?.entityType || (caseData ? 'case_file' : 'document'),
+          entityId: entityContext?.entityId || file.id,
+          entityLabel: file.name,
+          ...(resolvedCaseId ? { caseId: resolvedCaseId } : {}),
+          dedupeKey: `view-doc-${currentUser.id}-${file.id || file.name}`
+        }
+      ).catch(() => {});
     }
 
     let isMounted = true;

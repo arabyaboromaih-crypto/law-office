@@ -20,6 +20,7 @@ import {
 } from './RealEstateData';
 import { generateCollectionReceiptVoucherHTML, printReceiptDirectly } from './TenantCollectionReceiptsModal';
 import { saveRentAdjustmentDoc, deleteFirestoreDoc, updateFirestoreDoc } from '../../services/dbSync';
+import { recordUserActivity, diffRealEstateEntity } from '../../utils/activityLogger';
 import { ArrearsPaymentSection } from './ArrearsPaymentSection';
 import { PrepaymentSection } from './PrepaymentSection';
 
@@ -707,6 +708,28 @@ export default function AddCollectionReceiptModal({
         }
       }
 
+      if (currentUser) {
+        const prevRentVal = editingMonthDue.rentAmount !== undefined ? editingMonthDue.rentAmount : (actualRentAmount || 0);
+        const changes = diffRealEstateEntity(
+          'rent_adjustment',
+          { adjustedRentAmount: prevRentVal, notes: '' },
+          { adjustedRentAmount: newAmount, notes: editRentNotesInput.trim() }
+        );
+        recordUserActivity(
+          currentUser,
+          'edit',
+          `تعديل قيمة الإيجار الشهري للمستأجر (${currentTenant?.fullName || editingMonthDue.tenantName || 'مستأجر'}) لعقار (${currentProperty?.name || ''}) من (${prevRentVal.toLocaleString('ar-EG')} ج.م) إلى (${newAmount.toLocaleString('ar-EG')} ج.م) ابتداءً من شهر ${editingMonthDue.monthNameAr || formatMonthYearAr(targetMonthYear)}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'تعديل قيمة إيجار',
+            entityType: 'rent_adjustment',
+            entityId: adjDocId,
+            entityLabel: `${currentTenant?.fullName || 'مستأجر'} — ${formatMonthYearAr(targetMonthYear)}`,
+            changes
+          }
+        ).catch(() => {});
+      }
+
       setSuccessToast(`تم حفظ وتطبيق القيمة الإيجارية الجديدة بنجاح ابتداءً من شهر (${editingMonthDue.monthNameAr || formatMonthYearAr(targetMonthYear)}) وما بعده بمبلغ ${newAmount.toLocaleString('ar-EG')} ج.م`);
       setEditingMonthDue(null);
     } catch (err: any) {
@@ -809,6 +832,30 @@ export default function AddCollectionReceiptModal({
           adjustedRentAmount: origRent,
           updatedAt: nowISO
         } as any, dueDataToSave);
+      }
+
+      if (currentUser) {
+        const prevRentVal = editingMonthDue.rentAmount !== undefined ? editingMonthDue.rentAmount : (actualRentAmount || 0);
+        recordUserActivity(
+          currentUser,
+          'restore',
+          `إعادة الإيجار الشهري للمستأجر (${currentTenant?.fullName || editingMonthDue.tenantName || 'مستأجر'}) لعقار (${currentProperty?.name || ''}) إلى القيمة التعاقدية الأصلية (${origRent.toLocaleString('ar-EG')} ج.م) ابتداءً من شهر ${editingMonthDue.monthNameAr || formatMonthYearAr(targetMonthYear)}`,
+          {
+            module: 'العقارات والتحصيل',
+            actionLabel: 'استعادة قيمة الإيجار الأصلية',
+            entityType: 'rent_adjustment',
+            entityId: adjDocId,
+            entityLabel: `${currentTenant?.fullName || 'مستأجر'} — ${formatMonthYearAr(targetMonthYear)}`,
+            changes: [
+              {
+                field: 'rentAmount',
+                label: 'قيمة الإيجار الشهري',
+                before: `${prevRentVal} ج.م`,
+                after: `${origRent} ج.م`
+              }
+            ]
+          }
+        ).catch(() => {});
       }
 
       if (selectionMode === 'single') {
@@ -1105,7 +1152,8 @@ export default function AddCollectionReceiptModal({
                 forMonthYear: payableDues.map(d => d.monthNameAr || formatMonthYearAr(d.forMonthYear)).join(' + '),
                 paymentDate: paidDate,
                 paymentMethod: paymentMethod as any,
-                collectedBy: currentUser?.fullName || 'الإدارة المالية',
+                collectedBy: currentUser?.fullName || currentUser?.username || 'غير محدد',
+                collectedById: currentUser?.id || '',
                 notes: notes || (payableDues.length > 1 ? `تحصيل إيجار (${payableDues.length}) أشهر` : `تحصيل إيجار شهر ${payableDues[0]?.monthNameAr || ''}`),
                 status: 'collected',
                 createdAt: new Date().toISOString()

@@ -3,6 +3,7 @@ import { Case, Client, User, CaseSession } from '../types';
 import { buildLitigationTimeline, generateCaseReportHTML } from '../utils/caseReportGenerator';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
 import { isExplicitDetentionSessionRecord } from '../utils/hearingSync';
+import { getStoredGeneralDirector } from '../utils/directorIdentity';
 import { Printer, MessageSquare, X, Scale, FileText, Calendar, Shield, Award, MapPin, Phone, UserCheck, CheckCircle2, Clock } from 'lucide-react';
 
 interface ComprehensiveCaseReportModalProps {
@@ -56,7 +57,7 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
     }
     const htmlContent = generateCaseReportHTML(caseData, clients, users, caseSessions, {
       reportDate: formattedDate,
-      generatedBy: assignedLawyer?.fullName || 'أ. عربي رميح'
+      generatedBy: assignedLawyer?.fullName || 'إدارة المكتب'
     });
     printWindow.document.write(htmlContent);
     printWindow.document.close();
@@ -149,7 +150,7 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
                   </div>
                   <div className="text-[10px] text-slate-300 space-y-0.5">
                     <div>التاريخ: <strong className="text-amber-400">{formattedDate}</strong></div>
-                    <div>المحرر: <strong className="text-white">{assignedLawyer?.fullName || 'أ. عربي رميح'}</strong></div>
+                    <div>المحرر: <strong className="text-white">{assignedLawyer?.fullName || 'إدارة المكتب'}</strong></div>
                     <div>الكود: <strong className="text-amber-300 font-mono">{reportCode}</strong></div>
                   </div>
                 </div>
@@ -449,7 +450,7 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
               <div className="grid grid-cols-3 gap-4 text-center items-center">
                 <div>
                   <p className="font-extrabold text-slate-900 text-xs">إعداد التقرير والمتابعة:</p>
-                  <p className="text-[11px] text-slate-600 mt-1">المحامي/ {assignedLawyer?.fullName || 'أ. عربي رميح'}</p>
+                  <p className="text-[11px] text-slate-600 mt-1">المحامي/ {assignedLawyer?.fullName || 'إدارة المكتب'}</p>
                   <div className="mt-6 border-b border-dotted border-slate-400 w-28 mx-auto" />
                 </div>
 
@@ -465,7 +466,7 @@ export const ComprehensiveCaseReportModal: React.FC<ComprehensiveCaseReportModal
 
                 <div>
                   <p className="font-extrabold text-slate-900 text-xs">اعتماد الإدارة العليا:</p>
-                  <p className="text-[11px] text-slate-600 mt-1">المدير العام/ أ. عربي رميح</p>
+                  <p className="text-[11px] text-slate-600 mt-1">المدير العام/ {getStoredGeneralDirector().name}</p>
                   <div className="mt-6 border-b border-dotted border-slate-400 w-28 mx-auto" />
                 </div>
               </div>

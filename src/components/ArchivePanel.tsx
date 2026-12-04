@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Case, Company, User, CaseFile, CompanyDoc, CompanyPartner, HearingSession, CaseClient, Opponent, Client } from '../types';
 import { 
   Archive, RotateCcw, Search, Printer, FileText, Building2, Gavel, Calendar, MapPin, X, Info, Plus, Trash2, Upload, Eye,
@@ -20,6 +20,7 @@ import { getEffectiveStageInfo } from '../utils/stageUtils';
 import { useBackHandler } from '../utils/navigationManager';
 import { ref, uploadBytes, getDownloadURL, deleteObject, uploadBytesResumable } from "firebase/storage";
 import { storage } from "../services/firebase";
+import { recordUserActivity } from '../utils/activityLogger';
 import WhatsAppShareButton from './WhatsAppShareButton';
 import PartyRoleSelect from './PartyRoleSelect';
 
@@ -207,6 +208,9 @@ export default function ArchivePanel({
   const [newFileType, setNewFileType] = useState<'pdf' | 'word' | 'image' | 'voice' | 'video' | 'doc'>('pdf');
   const [newFileCategory, setNewFileCategory] = useState('صحيفة دعوى');
   const [newFileUploader, setNewFileUploader] = useState(currentUser.fullName);
+  useEffect(() => {
+    setNewFileUploader(currentUser?.fullName || currentUser?.username || '');
+  }, [currentUser?.id, currentUser?.fullName, currentUser?.username]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handlePrevStep = () => {
@@ -277,6 +281,31 @@ export default function ArchivePanel({
 
   // Preview state for newly attached documents in the archive registration modals
   const [previewingFile, setPreviewingFile] = useState<{ id: string; name: string; type: string; category?: string; size?: string } | null>(null);
+  const loggedArchivePreviewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!previewingFile) {
+      loggedArchivePreviewRef.current = null;
+      return;
+    }
+    const key = `${previewingFile.id}|${previewingFile.name}`;
+    if (currentUser && loggedArchivePreviewRef.current !== key) {
+      loggedArchivePreviewRef.current = key;
+      recordUserActivity(
+        currentUser,
+        'view',
+        `استعراض ومعاينة وثيقة من الأرشيف العام (${previewingFile.name})`,
+        {
+          module: 'الأرشيف العام',
+          actionLabel: 'معاينة وثيقة مؤرشفة',
+          entityType: 'archive_file',
+          entityId: previewingFile.id,
+          entityLabel: previewingFile.name,
+          dedupeKey: `view-archive-${currentUser.id}-${previewingFile.id}`
+        }
+      ).catch(() => {});
+    }
+  }, [previewingFile, currentUser]);
 
   // Editing state for case details
   const [isEditingCase, setIsEditingCase] = useState(false);
@@ -338,6 +367,8 @@ export default function ArchivePanel({
           type: coDocType === 'doc' ? 'pdf' : coDocType as any,
           uploadDate: todayStr,
           fileUrl: downloadURL,
+          uploadedBy: currentUser?.fullName || currentUser?.username || '',
+          uploadedById: currentUser?.id || '',
           storagePath: storagePath,
           downloadURL: downloadURL
         };
@@ -646,7 +677,9 @@ export default function ArchivePanel({
       category: newFileCategory,
       uploadDate: new Date().toISOString().split('T')[0],
       size: finalSize,
-      fileUrl: stagedDeviceFile ? stagedDeviceFile.fileUrl : '#'
+      fileUrl: stagedDeviceFile ? stagedDeviceFile.fileUrl : '#',
+      uploadedById: currentUser?.id || '',
+      uploadedBy: newFileUploader || currentUser?.fullName || currentUser?.username || ''
     };
 
     setNewCaseFiles(prev => [...prev, newFile]);

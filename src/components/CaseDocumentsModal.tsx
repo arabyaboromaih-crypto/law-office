@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { Case, CaseFile, User as AppUser } from '../types';
 import { uploadToR2, saveFileToIndexedDB, getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
+import { recordUserActivity, getCaseDisplayLabel } from '../utils/activityLogger';
+import { getNetworkDate } from '../utils/timeService';
 import WhatsAppShareButton from './WhatsAppShareButton';
 
 export const DOCUMENT_TYPE_OPTIONS = [
@@ -193,7 +195,7 @@ export default function CaseDocumentsModal({
           const fileId = `file-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
           const fileType = getFileType(item.file.name, item.file.type);
           
-          const now = new Date();
+          const now = getNetworkDate();
           const uploadDate = now.toLocaleDateString('ar-EG', {
             year: 'numeric',
             month: 'short',
@@ -211,7 +213,8 @@ export default function CaseDocumentsModal({
             size: formatFileSize(item.file.size),
             fileUrl: downloadUrl,
             downloadURL: downloadUrl,
-            uploadedBy: currentUser.fullName || currentUser.username || 'المكتب'
+            uploadedById: currentUser.id,
+            uploadedBy: currentUser.fullName || currentUser.username || ''
           };
 
           // 2. Cache blob locally in permanent IndexedDB for immediate offline/fast access
@@ -278,9 +281,28 @@ export default function CaseDocumentsModal({
     }
   };
 
+  const logCaseDocumentView = (file: CaseFile) => {
+    if (!file || !currentUser) return;
+    recordUserActivity(
+      currentUser,
+      'view',
+      `عرض وفتح المستند (${file.name}) في ${getCaseDisplayLabel(caseData)}`,
+      {
+        module: 'المستندات',
+        actionLabel: 'عرض مستند',
+        entityType: 'case_file',
+        entityId: file.id || caseData.id,
+        entityLabel: `${file.name} — ${getCaseDisplayLabel(caseData)}`,
+        caseId: caseData.id,
+        dedupeKey: `view-casedoc-${currentUser.id}-${file.id || file.name}`
+      }
+    ).catch(() => {});
+  };
+
   // Open document directly via current proxy without any intermediate modal
   const handleViewDocument = (file: CaseFile) => {
     if (!file) return;
+    logCaseDocumentView(file);
     const rawUrl = file.downloadURL || file.fileUrl;
     if (rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
       const proxyUrl = getProxiedUrl(rawUrl);
@@ -737,7 +759,10 @@ export default function CaseDocumentsModal({
                                 href={directProxyUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  logCaseDocumentView(file);
+                                }}
                                 className="text-xs font-black text-slate-900 hover:text-amber-600 truncate block transition-colors"
                                 title={fileName}
                               >
@@ -769,8 +794,8 @@ export default function CaseDocumentsModal({
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[9px]">بواسطة:</span>
-                          <span className="font-bold text-slate-700 truncate block" title={file.uploadedBy || 'المكتب'}>
-                            {file.uploadedBy || 'المكتب'}
+                          <span className="font-bold text-slate-700 truncate block" title={file.uploadedBy || 'غير محدد'}>
+                            {file.uploadedBy || 'غير محدد'}
                           </span>
                         </div>
                       </div>
@@ -784,7 +809,10 @@ export default function CaseDocumentsModal({
                             href={directProxyUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              logCaseDocumentView(file);
+                            }}
                             className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 hover:text-amber-300 text-xs font-black rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
                             title="فتح المستند مباشرة عبر البروكسي دون وسيط"
                           >

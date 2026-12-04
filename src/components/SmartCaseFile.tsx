@@ -5,10 +5,13 @@ import {
   Trash2, Download, Eye, Gavel, Clock, ArrowRight, Edit3, 
   Upload, X, Send, FilePlus, Receipt, Coins, MessageSquare, AlertTriangle, File,
   UserCheck, CheckCircle, Search, ChevronDown, PlusCircle, UserPlus, ShieldAlert,
-  Camera, Edit, Lock, Paperclip, Save, Loader2, Link2, Megaphone, ExternalLink, BookmarkCheck
+  Camera, Edit, Lock, Paperclip, Save, Loader2, Link2, Megaphone, ExternalLink, BookmarkCheck,
+  Filter, RotateCcw, Tag, Monitor, Briefcase, ChevronUp
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { db } from '../services/firebase';
+import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
 import MultiUploadManager from './MultiUploadManager';
@@ -26,6 +29,14 @@ import { isExpertSession, isDetentionSession } from './SessionCard';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
 import { deduplicateSessions, normalizeHearingDate, getTodayDateString, resolveSessionActualType, isExplicitDetentionSessionRecord } from '../utils/hearingSync';
 import { buildCaseShareText, copyTextToClipboard } from '../utils/caseShareUtils';
+import { recordUserActivity, getCaseDisplayLabel, getAuditCairoParts } from '../utils/activityLogger';
+import {
+  buildCaseActivityFeed,
+  CASE_ACTIVITY_CATEGORIES,
+  CaseActivityCategory,
+  mergeAuditLogsWithSources,
+  NormalizedCaseActivityItem,
+} from '../utils/caseActivityLogUtils';
 import PartyRoleSelect, { capacityOptions, SearchableDropdown } from './PartyRoleSelect';
 import {
   filterLinkedRequestsNoticesForCase,
@@ -48,6 +59,7 @@ interface SmartCaseFileProps {
   clients?: Client[];
   requestsNotices?: RequestNoticeRecord[];
   agendaTickets?: AgendaTicket[];
+  auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
@@ -64,6 +76,7 @@ export default function SmartCaseFile({
   clients = [],
   requestsNotices = [],
   agendaTickets = [],
+  auditLogs = [],
   onOpenLinkedRequestNotice
 }: SmartCaseFileProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'experts' | 'documents' | 'financials' | 'links' | 'ai' | 'timeline'>('overview');
@@ -110,27 +123,78 @@ export default function SmartCaseFile({
     return filterLinkedRequestsNoticesForCase(requestsNotices, localCase.id);
   }, [requestsNotices, localCase.id]);
 
+  // Real-time case-scoped audit logs subscription (ensures cross-device live sync across all views)
+  const [scopedCaseAuditLogs, setScopedCaseAuditLogs] = useState<AuditLog[]>([]);
+
+  useEffect(() => {
+    if (!localCase?.id || !db) {
+      setScopedCaseAuditLogs([]);
+      return;
+    }
+    try {
+      const q = query(collection(db, 'auditLogs'), where('caseId', '==', localCase.id));
+      const unsubscribe = onSnapshot(
+        q,
+        (snapshot) => {
+          const items: AuditLog[] = [];
+          snapshot.forEach((docSnap) => {
+            items.push({ id: docSnap.id, ...(docSnap.data() as any) } as AuditLog);
+          });
+          setScopedCaseAuditLogs(items);
+        },
+        (err) => {
+          console.warn('[SmartCaseFile] Scoped case auditLogs listener warning:', err?.message || err);
+        }
+      );
+      return () => unsubscribe();
+    } catch {
+      setScopedCaseAuditLogs([]);
+      return undefined;
+    }
+  }, [localCase?.id]);
+
+  const mergedAuditLogs = useMemo(
+    () => mergeAuditLogsWithSources(auditLogs, scopedCaseAuditLogs),
+    [auditLogs, scopedCaseAuditLogs]
+  );
+
+  const caseActivityItems = useMemo(
+    () =>
+      buildCaseActivityFeed({
+        caseData: localCase,
+        auditLogs: mergedAuditLogs,
+        users,
+        caseSessions,
+        linkedRecords: linkedCaseRecords,
+        agendaTickets,
+      }),
+    [localCase, mergedAuditLogs, users, caseSessions, linkedCaseRecords, agendaTickets]
+  );
+
   const handleUpdateCaseSynced = async (updated: Case) => {
     latestCaseRef.current = updated;
     setLocalCase(updated);
     await onUpdateCase(updated);
   };
 
-  // 1. Audit Log/Timeline Helper (Safely preserves latest case state to prevent overwriting notes/files/sessions)
-  const logAction = async (action: string, details: string, caseOverride?: Case) => {
-    const logEntry = {
-      username: currentUser.username || currentUser.fullName,
-      fullName: currentUser.fullName,
-      timestamp: new Date().toISOString(),
-      action,
-      details
-    };
-    const targetCase = caseOverride || latestCaseRef.current || localCase;
-    const updatedLogs = [...((targetCase as any).auditTrail || []), logEntry];
-    const updatedCase = { ...targetCase, auditTrail: updatedLogs };
-    latestCaseRef.current = updatedCase;
-    setLocalCase(updatedCase);
-    await onUpdateCase(updatedCase);
+  // 1. Audit Log/Timeline Helper (Logs standalone UI actions like Share/Export cleanly; primary mutations already log via App + Firestore)
+  const logAction = async (action: string, details: string, _caseOverride?: Case) => {
+    if (action === 'مشاركة') {
+      await recordUserActivity(
+        currentUser,
+        'export',
+        `${details} — ${getCaseDisplayLabel(localCase)}`,
+        {
+          module: 'القضايا',
+          actionLabel: 'مشاركة / نسخ بيانات',
+          entityType: 'case',
+          entityId: localCase.id,
+          caseId: localCase.id,
+          entityLabel: getCaseDisplayLabel(localCase),
+          dedupeKey: `share-case-${currentUser.id}-${localCase.id}`
+        }
+      ).catch(() => {});
+    }
   };
 
   // دالة نسخ بيانات القضية المنظمة للحافظة (Clipboard) تلقائياً
@@ -145,7 +209,7 @@ export default function SmartCaseFile({
           setIsCopied(false);
           setCopySuccessToast(false);
         }, 3000);
-        logAction('مشاركة', 'تم نسخ بيانات القضية المنظمة إلى الحافظة');
+        await logAction('مشاركة', 'تم نسخ ومشاركة بيانات القضية المنظمة إلى الحافظة');
       }
     } catch (err) {
       console.error('Error copying case details:', err);
@@ -287,7 +351,7 @@ export default function SmartCaseFile({
             { id: 'financials', label: 'الماليات والأرصدة', icon: Coins },
             { id: 'links', label: 'الطلبات والإعلانات والإنذارات', icon: Link2, badge: linkedCaseRecords.length },
             { id: 'ai', label: 'المساعد القانوني AI', icon: Sparkles },
-            { id: 'timeline', label: 'السجل والنشاط', icon: Activity }
+            { id: 'timeline', label: 'سجل النشاط', icon: Activity, badge: caseActivityItems.length }
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -406,7 +470,11 @@ export default function SmartCaseFile({
                 <AiAssistantTab localCase={localCase} />
               )}
               {activeTab === 'timeline' && (
-                <TimelineTab localCase={localCase} caseSessions={caseSessions} />
+                <TimelineTab
+                  localCase={localCase}
+                  activityItems={caseActivityItems}
+                  users={users}
+                />
               )}
             </AnimatePresence>
           </div>
@@ -3663,9 +3731,28 @@ function DocumentsTab({
 
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
+  const logSmartCaseDocView = (file: CaseFile) => {
+    if (!file || !currentUser) return;
+    recordUserActivity(
+      currentUser,
+      'view',
+      `عرض وفتح المستند (${file.name}) من ${getCaseDisplayLabel(localCase)}`,
+      {
+        module: 'المستندات',
+        actionLabel: 'معاينة مستند',
+        entityType: 'case_file',
+        entityId: file.id || localCase.id,
+        caseId: localCase.id,
+        entityLabel: `${file.name} — ${getCaseDisplayLabel(localCase)}`,
+        dedupeKey: `view-smartfile-${currentUser.id}-${file.id || file.name}`
+      }
+    ).catch(() => {});
+  };
+
   // Direct access to open file via current Proxy without intermediate modal or download
   const handleOpenFile = (file: CaseFile) => {
     if (!file) return;
+    logSmartCaseDocView(file);
     const rawUrl = file.downloadURL || file.fileUrl;
     if (rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
       const proxyUrl = getProxiedUrl(rawUrl);
@@ -3787,7 +3874,10 @@ function DocumentsTab({
                             href={directProxyUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              logSmartCaseDocView(file);
+                            }}
                             className="text-[11px] font-black text-slate-950 hover:text-amber-600 truncate block transition-colors"
                             title={fileName}
                           >
@@ -3826,8 +3916,8 @@ function DocumentsTab({
                       </div>
                       <div>
                         <span className="text-slate-400 block text-[9px] font-medium">بواسطة الزميل:</span>
-                        <span className="font-bold text-slate-700 truncate block mt-0.5" title={file.uploadedBy || 'المدير العام'}>
-                          👤 {file.uploadedBy || 'المدير العام'}
+                        <span className="font-bold text-slate-700 truncate block mt-0.5" title={file.uploadedBy || 'غير محدد'}>
+                          👤 {file.uploadedBy || 'غير محدد'}
                         </span>
                       </div>
                     </div>
@@ -3840,7 +3930,10 @@ function DocumentsTab({
                         href={directProxyUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          logSmartCaseDocView(file);
+                        }}
                         className="px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 hover:text-amber-300 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
                         title="فتح المستند مباشرة عبر البروكسي دون وسيط"
                       >
@@ -4616,118 +4709,723 @@ function FormattedMarkdown({ text }: { text: string }) {
   );
 }
 
-// ======================== SUB COMPONENT: TIMELINE & ACTIVITY TAB ========================
-function TimelineTab({ localCase, caseSessions }: { localCase: Case, caseSessions: HearingSession[] }) {
-  const [filterType, setFilterType] = useState<'all' | 'sessions' | 'finance' | 'files' | 'audit'>('all');
+// ======================== SUB COMPONENT: CASE ACTIVITY LOG TAB ========================
+const CASE_ACTIVITY_PAGE_SIZE = 30;
 
-  const timelineEvents: Array<{ date: string, title: string, category: 'sessions' | 'finance' | 'files' | 'audit', details: string }> = [];
+const CASE_ACTION_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'جميع أنواع العمليات' },
+  { value: 'add', label: 'إضافة وإنشاء' },
+  { value: 'edit', label: 'تعديل وتحديث' },
+  { value: 'delete', label: 'حذف' },
+  { value: 'view', label: 'معاينة واطلاع' },
+  { value: 'collection', label: 'تحصيل أتعاب' },
+  { value: 'expense', label: 'مصروفات قضائية' },
+  { value: 'archive', label: 'أرشفة' },
+  { value: 'restore', label: 'استعادة من الأرشيف' },
+  { value: 'export', label: 'مشاركة ونسخ' },
+];
 
-  // 1. Sessions
-  caseSessions.forEach(sess => {
-    const actualType = resolveSessionActualType(sess, localCase);
-    timelineEvents.push({
-      date: sess.date,
-      title: `📅 ${actualType.label}`,
-      category: 'sessions',
-      details: `المطلوب: ${sess.subject} ${sess.decision ? `| القرار: ${sess.decision}` : ''}`
+function TimelineTab({
+  localCase,
+  activityItems,
+  users,
+}: {
+  localCase: Case;
+  activityItems: NormalizedCaseActivityItem[];
+  users: AppUser[];
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<CaseActivityCategory>('all');
+  const [selectedActorKey, setSelectedActorKey] = useState<string>('ALL');
+  const [selectedActionType, setSelectedActionType] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [visibleCount, setVisibleCount] = useState<number>(CASE_ACTIVITY_PAGE_SIZE);
+  const [selectedDetailItem, setSelectedDetailItem] = useState<NormalizedCaseActivityItem | null>(null);
+  const [expandedInlineIds, setExpandedInlineIds] = useState<Record<string, boolean>>({});
+
+  useBackHandler(Boolean(selectedDetailItem), () => setSelectedDetailItem(null));
+
+  const todayCairoYMD = useMemo(() => getAuditCairoParts().cairoDateYMD, []);
+
+  // Build actor filter options (every actor appearing in case logs + registered users)
+  const actorOptions = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; roleLabel: string; count: number }>();
+    for (const item of activityItems) {
+      const existing = map.get(item.actorKey);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(item.actorKey, {
+          key: item.actorKey,
+          name: item.actorName,
+          roleLabel: item.actorRoleLabel,
+          count: 1,
+        });
+      }
+    }
+    for (const u of users) {
+      if (!u?.id || map.has(u.id)) continue;
+      map.set(u.id, {
+        key: u.id,
+        name: u.fullName || u.username,
+        roleLabel: u.title || u.role,
+        count: 0,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ar'));
+  }, [activityItems, users]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<CaseActivityCategory, number> = {
+      all: activityItems.length,
+      case_parties: 0,
+      sessions: 0,
+      experts_detention: 0,
+      requests_tickets: 0,
+      documents: 0,
+      notes_tasks: 0,
+      finance: 0,
+    };
+    for (const item of activityItems) {
+      counts[item.category] = (counts[item.category] || 0) + 1;
+    }
+    return counts;
+  }, [activityItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activityItems.filter((item) => {
+      if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
+      if (selectedActorKey !== 'ALL' && item.actorKey !== selectedActorKey) return false;
+      if (selectedActionType !== 'all' && item.actionType !== selectedActionType) return false;
+      if (dateFrom && item.cairoYMD < dateFrom) return false;
+      if (dateTo && item.cairoYMD > dateTo) return false;
+      if (q && !item.searchBlob.includes(q)) return false;
+      return true;
     });
-  });
+  }, [activityItems, selectedCategory, selectedActorKey, selectedActionType, dateFrom, dateTo, searchQuery]);
 
-  // 2. Financials
-  (localCase.payments || []).forEach(p => {
-    timelineEvents.push({
-      date: p.date,
-      title: `💰 دفعة مالية مقبوضة`,
-      category: 'finance',
-      details: `استلام مبلغ ${p.amount} ج.م. سند رقم: ${p.receiptNumber} (${p.notes || ''})`
-    });
-  });
+  const stats = useMemo(() => {
+    const uniqueActors = new Set<string>();
+    let todayCount = 0;
+    let editsWithDiffCount = 0;
+    for (const item of activityItems) {
+      uniqueActors.add(item.actorKey);
+      if (item.cairoYMD === todayCairoYMD) todayCount += 1;
+      if (item.safeChanges.length > 0 || item.actionType === 'edit') editsWithDiffCount += 1;
+    }
+    return {
+      total: activityItems.length,
+      actorsCount: uniqueActors.size,
+      todayCount,
+      editsWithDiffCount,
+    };
+  }, [activityItems, todayCairoYMD]);
 
-  const expensesList: any[] = (localCase as any).expenses || [];
-  expensesList.forEach(exp => {
-    timelineEvents.push({
-      date: exp.date,
-      title: `💸 تسجيل رسوم/مصروف قضائي`,
-      category: 'finance',
-      details: `صرف مبلغ ${exp.amount} ج.م. غرض الصرف: ${exp.reason}`
-    });
-  });
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    selectedCategory !== 'all' ||
+    selectedActorKey !== 'ALL' ||
+    selectedActionType !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
-  // 3. Files
-  (localCase.files || []).forEach(f => {
-    timelineEvents.push({
-      date: f.uploadDate,
-      title: `📁 رفع مستند قضائي`,
-      category: 'files',
-      details: `اسم الملف: ${f.name} | التصنيف: ${f.category}`
-    });
-  });
+  const resetFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setSelectedActorKey('ALL');
+    setSelectedActionType('all');
+    setDateFrom('');
+    setDateTo('');
+    setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+  };
 
-  // 4. Audit trail
-  const auditLogs: any[] = (localCase as any).auditTrail || [];
-  auditLogs.forEach(log => {
-    timelineEvents.push({
-      date: log.timestamp.split('T')[0],
-      title: `👤 نشاط المستخدم: ${log.fullName}`,
-      category: 'audit',
-      details: `${log.action}: ${log.details}`
-    });
-  });
-
-  // Sort events chronologically (latest first)
-  const sortedEvents = timelineEvents
-    .filter(evt => filterType === 'all' || evt.category === filterType)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  const displayedItems = filteredItems.slice(0, visibleCount);
+  const remainingCount = Math.max(0, filteredItems.length - displayedItems.length);
 
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-      
-      {/* Category Filters */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-print">
-        {[
-          { id: 'all', label: 'كل الأحداث والنشاطات' },
-          { id: 'sessions', label: 'جلسات المحكمة' },
-          { id: 'finance', label: 'الحسابات والمعاملات' },
-          { id: 'files', label: 'الأوراق والمرفقات' },
-          { id: 'audit', label: 'سجل نشاط المستخدمين' }
-        ].map(item => (
-          <button
-            key={item.id}
-            onClick={() => setFilterType(item.id as any)}
-            className={`px-4 py-1.5 rounded-full text-xs font-black whitespace-nowrap cursor-pointer transition-all ${
-              filterType === item.id 
-                ? 'bg-amber-500 text-slate-950 font-black border border-amber-500' 
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+      {/* Header & Immutability Notice */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+            <Activity className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-black text-slate-900">
+              سجل النشاط الشامل للقضية ({getCaseDisplayLabel(localCase)})
+            </h3>
+            <p className="text-[11px] text-slate-500 font-semibold mt-0.5">
+              رصد تاريخي تلقائي ودائم لجميع التعديلات والجلسات والمستندات والطلبات والأرصدة المرتبطة بهذه القضية بتوقيت القاهرة (حتى الثانية)
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-1.5 rounded-xl text-[11px] font-bold self-start md:self-auto shrink-0">
+          <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+          <span>سجل محمي غير قابل للتعديل أو الحذف</span>
+        </div>
       </div>
 
-      {/* Visual vertical timeline */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm relative overflow-hidden">
-        {sortedEvents.length === 0 ? (
-          <div className="p-8 text-center text-slate-400 text-xs font-bold">لا يوجد أحداث مسجلة تندرج تحت هذا التصنيف بعد.</div>
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] text-slate-500 font-bold">إجمالي أنشطة القضية</p>
+            <p className="text-base font-black text-slate-900 mt-0.5 tabular-nums">
+              {stats.total.toLocaleString('ar-EG')}
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+            <Activity className="w-4 h-4" />
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] text-slate-500 font-bold">المشاركون في الملف</p>
+            <p className="text-base font-black text-amber-700 mt-0.5 tabular-nums">
+              {stats.actorsCount.toLocaleString('ar-EG')}
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4" />
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] text-slate-500 font-bold">أنشطة اليوم</p>
+            <p className="text-base font-black text-emerald-700 mt-0.5 tabular-nums">
+              {stats.todayCount.toLocaleString('ar-EG')}
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <Clock className="w-4 h-4" />
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] text-slate-500 font-bold">التعديلات الموثقة بالفروق</p>
+            <p className="text-base font-black text-blue-700 mt-0.5 tabular-nums">
+              {stats.editsWithDiffCount.toLocaleString('ar-EG')}
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+            <Filter className="w-4 h-4" />
+          </div>
+        </div>
+      </div>
+
+      {/* Category Filter Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-print">
+        {CASE_ACTIVITY_CATEGORIES.map((cat) => {
+          const count = categoryCounts[cat.id] || 0;
+          const isActive = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => {
+                setSelectedCategory(cat.id);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all border flex items-center gap-1.5 shrink-0 ${
+                isActive
+                  ? 'bg-slate-900 text-amber-400 border-slate-900 shadow-xs'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>{cat.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
+                  isActive ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {count.toLocaleString('ar-EG')}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Search & Multi-Filters Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs space-y-3 no-print">
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+            }}
+            placeholder="ابحث في سجل القضية باسم المنفذ، الصفة الوظيفية، تفاصيل العملية، اسم المستند أو الجلسة، أو القيم المعدلة..."
+            className="w-full pr-9 pl-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 placeholder:text-slate-400"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute left-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              title="مسح البحث"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 mb-1">المستخدم المنفذ</label>
+            <select
+              value={selectedActorKey}
+              onChange={(e) => {
+                setSelectedActorKey(e.target.value);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-amber-500"
+            >
+              <option value="ALL">جميع المستخدمين ({activityItems.length.toLocaleString('ar-EG')})</option>
+              {actorOptions.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.name} — {opt.roleLabel} ({opt.count.toLocaleString('ar-EG')})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 mb-1">نوع العملية</label>
+            <select
+              value={selectedActionType}
+              onChange={(e) => {
+                setSelectedActionType(e.target.value);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-amber-500"
+            >
+              {CASE_ACTION_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 mb-1">من تاريخ</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 mb-1">إلى تاريخ</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px]">
+          <span className="text-slate-600 font-semibold">
+            المعروض:{' '}
+            <strong className="text-slate-900 tabular-nums">
+              {filteredItems.length.toLocaleString('ar-EG')}
+            </strong>{' '}
+            من أصل{' '}
+            <strong className="text-slate-900 tabular-nums">
+              {activityItems.length.toLocaleString('ar-EG')}
+            </strong>{' '}
+            عملية (مرتبة من الأحدث إلى الأقدم)
+          </span>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDateFrom(todayCairoYMD);
+                setDateTo(todayCairoYMD);
+                setVisibleCount(CASE_ACTIVITY_PAGE_SIZE);
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                dateFrom === todayCairoYMD && dateTo === todayCairoYMD
+                  ? 'bg-amber-500 text-slate-950 border-amber-500'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            >
+              أنشطة اليوم
+            </button>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                مسح الفلاتر
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Activity Timeline Feed */}
+      <div className="space-y-3">
+        {displayedItems.length === 0 ? (
+          <div className="bg-white border border-slate-200 border-dashed rounded-2xl p-10 text-center space-y-2">
+            <Activity className="w-8 h-8 text-slate-300 mx-auto" />
+            <p className="text-xs font-bold text-slate-600">
+              {hasActiveFilters
+                ? 'لا توجد أنشطة مطابقة لمعايير البحث والتصفية الحالية في هذه القضية.'
+                : 'لا توجد أنشطة مسجلة لهذه القضية حتى الآن.'}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:underline cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                إعادة ضبط الفلاتر
+              </button>
+            )}
+          </div>
         ) : (
-          <div className="relative border-r-2 border-amber-500/30 mr-4 pr-6 space-y-6">
-            {sortedEvents.map((evt, idx) => (
-              <div key={idx} className="relative">
-                {/* Visual marker */}
-                <div className="absolute -right-[29px] top-1 w-4 h-4 rounded-full bg-white border-2 border-amber-500 flex items-center justify-center shadow-xs">
-                  <div className="w-2 h-2 rounded-full bg-amber-500" />
-                </div>
-                
-                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-1 hover:bg-slate-100/55 transition-colors">
-                  <span className="text-[10px] text-slate-400 font-extrabold">{evt.date}</span>
-                  <h4 className="text-xs font-black text-slate-800">{evt.title}</h4>
-                  <p className="text-xs text-slate-500 font-semibold leading-relaxed">{evt.details}</p>
-                </div>
-              </div>
-            ))}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs">
+            <div className="relative border-r-2 border-amber-500/35 mr-2 sm:mr-3 pr-4 sm:pr-6 space-y-3.5">
+              {displayedItems.map((item) => {
+                const { raw } = item;
+                const isExpanded = !!expandedInlineIds[item.id];
+                const visibleChanges =
+                  isExpanded || item.safeChanges.length <= 3
+                    ? item.safeChanges
+                    : item.safeChanges.slice(0, 3);
+                const hiddenChangesCount = Math.max(0, item.safeChanges.length - visibleChanges.length);
+
+                return (
+                  <article key={item.id} className="relative">
+                    {/* Timeline Marker */}
+                    <div className="absolute -right-[25px] sm:-right-[33px] top-4 w-3.5 h-3.5 rounded-full bg-white border-2 border-amber-500 flex items-center justify-center shadow-2xs">
+                      <div className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    </div>
+
+                    <div className="bg-slate-50/70 hover:bg-white border border-slate-200/90 hover:border-amber-300/80 rounded-2xl p-3.5 sm:p-4 transition-all space-y-2.5">
+                      {/* Card Top Bar: Action Badge + Category + Linked Item + Exact Date/Time to Second */}
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-2 border-b border-slate-200/70">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${item.badgeClass}`}>
+                            {item.actionLabel}
+                          </span>
+
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-200/70 text-slate-700 border border-slate-300/60">
+                            {item.categoryLabel}
+                          </span>
+
+                          {item.linkedItemLabel && (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-1 max-w-full">
+                              <Tag className="w-2.5 h-2.5 shrink-0 text-amber-700" />
+                              <span className="truncate">{item.linkedItemLabel}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700 font-semibold bg-white border border-slate-200 px-2.5 py-1 rounded-lg self-start md:self-auto shrink-0">
+                          <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>
+                            {item.cairoWeekdayAr ? `${item.cairoWeekdayAr} ` : ''}
+                            {item.cairoDateDisplay}
+                          </span>
+                          <span className="text-slate-300">|</span>
+                          <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                          <span dir="ltr" className="font-bold text-slate-900 tabular-nums">
+                            {item.cairoTimeWithSeconds}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Real Actor Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="w-7 h-7 rounded-full bg-slate-900 text-amber-400 text-[10px] font-black flex items-center justify-center shrink-0">
+                            {item.actorName
+                              .split(' ')
+                              .filter(Boolean)
+                              .slice(0, 2)
+                              .map((n) => n[0])
+                              .join('')}
+                          </div>
+                          <span className="text-xs font-black text-slate-900">{item.actorName}</span>
+                          {item.actorUsername && (
+                            <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                              @{item.actorUsername}
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 text-[10px] font-bold flex items-center gap-1">
+                            <Briefcase className="w-2.5 h-2.5 text-amber-600" />
+                            <span>{item.actorRoleLabel}</span>
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDetailItem(item)}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>تفاصيل ومقارنة التعديل</span>
+                        </button>
+                      </div>
+
+                      {/* Detailed Activity Description */}
+                      <p className="text-xs sm:text-[13px] text-slate-800 font-semibold leading-relaxed bg-white border border-slate-200/80 rounded-xl px-3 py-2">
+                        {raw.details}
+                      </p>
+
+                      {/* Inline Before vs After Diffs Preview */}
+                      {item.safeChanges.length > 0 && (
+                        <div className="bg-white border border-slate-200 rounded-xl p-2.5 sm:p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-slate-700">
+                              البيانات المتغيرة ({item.safeChanges.length.toLocaleString('ar-EG')} حقل)
+                            </span>
+                            {item.safeChanges.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedInlineIds((prev) => ({
+                                    ...prev,
+                                    [item.id]: !prev[item.id],
+                                  }))
+                                }
+                                className="text-[11px] font-bold text-amber-700 hover:underline flex items-center gap-0.5 cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                    عرض أقل
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                    عرض كل الحقول (+{hiddenChangesCount})
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {visibleChanges.map((diff, idx) => (
+                              <div
+                                key={`${item.id}-diff-${idx}`}
+                                className="bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
+                              >
+                                <span className="font-bold text-slate-800 shrink-0 sm:min-w-[140px]">
+                                  {diff.label}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5 flex-1 sm:justify-end">
+                                  <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 break-words max-w-full">
+                                    <strong className="font-semibold text-rose-600 ml-1">السابق:</strong>
+                                    {diff.before}
+                                  </span>
+                                  <span className="text-slate-400 font-bold">←</span>
+                                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 break-words max-w-full">
+                                    <strong className="font-semibold text-emerald-700 ml-1">الجديد:</strong>
+                                    {diff.after}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Footer Meta */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
+                        <span className="flex items-center gap-1">
+                          <Monitor className="w-3 h-3 shrink-0" />
+                          <span>{raw.deviceInfo || 'متصفح الويب'}</span>
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>سجل نشاط موثق</span>
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
+
+      {/* Pagination Load More */}
+      {remainingCount > 0 && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + CASE_ACTIVITY_PAGE_SIZE)}
+            className="px-5 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 shadow-2xs cursor-pointer transition-colors"
+          >
+            عرض المزيد ({Math.min(CASE_ACTIVITY_PAGE_SIZE, remainingCount).toLocaleString('ar-EG')} من أصل{' '}
+            {remainingCount.toLocaleString('ar-EG')} نشاط متبقٍ)
+          </button>
+        </div>
+      )}
+
+      {/* Full Activity Detail & Before/After Inspector Modal */}
+      {selectedDetailItem && (
+        <div
+          className="fixed inset-0 z-[130] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          dir="rtl"
+          onClick={() => setSelectedDetailItem(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 border-b border-amber-500/30">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-400 flex items-center justify-center shrink-0">
+                  <Activity className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-black text-white truncate">
+                    تفاصيل النشاط والتعديلات المسجلة
+                  </h4>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    {selectedDetailItem.actionLabel} — {selectedDetailItem.categoryLabel}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDetailItem(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto text-right">
+              {/* Metadata Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">منفذ العملية</span>
+                  <span className="font-black text-slate-900 block mt-0.5">
+                    {selectedDetailItem.actorName}
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-800 block mt-0.5">
+                    {selectedDetailItem.actorRoleLabel}
+                    {selectedDetailItem.actorUsername ? ` (@${selectedDetailItem.actorUsername})` : ''}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">تاريخ ووقت التنفيذ الفعلي (توقيت القاهرة)</span>
+                  <span className="font-bold text-slate-900 block mt-0.5">
+                    {selectedDetailItem.cairoWeekdayAr ? `${selectedDetailItem.cairoWeekdayAr} ` : ''}
+                    {selectedDetailItem.cairoDateDisplay}
+                  </span>
+                  <span dir="ltr" className="text-xs font-black text-amber-700 tabular-nums inline-block mt-0.5">
+                    {selectedDetailItem.cairoTimeWithSeconds}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">العنصر / القسم المرتبط</span>
+                  <span className="font-bold text-slate-800 block mt-0.5">
+                    {selectedDetailItem.linkedItemLabel}
+                  </span>
+                  <span className="text-[11px] text-slate-500 block mt-0.5">
+                    القسم: {selectedDetailItem.categoryLabel}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">مصدر التوثيق والجهاز</span>
+                  <span className="font-bold text-slate-800 block mt-0.5">
+                    {selectedDetailItem.raw.deviceInfo || 'متصفح الويب'}
+                  </span>
+                  <span className="text-[11px] text-emerald-700 font-bold flex items-center gap-1 mt-0.5">
+                    <Lock className="w-3 h-3" />
+                    <span>سجل محمي غير قابل للتعديل</span>
+                  </span>
+                </div>
+              </div>
+
+              {/* Description */}
+              <div className="p-3.5 rounded-xl bg-amber-50/50 border border-amber-200">
+                <span className="text-[10px] font-bold text-amber-800 block mb-1">الوصف التفصيلي للعملية</span>
+                <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed">
+                  {selectedDetailItem.raw.details}
+                </p>
+              </div>
+
+              {/* Full Before vs After Table */}
+              {selectedDetailItem.safeChanges.length > 0 ? (
+                <div className="space-y-2">
+                  <h5 className="text-xs font-black text-slate-800">
+                    مقارنة البيانات السابقة والجديدة ({selectedDetailItem.safeChanges.length.toLocaleString('ar-EG')} حقل)
+                  </h5>
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-right text-xs">
+                      <thead className="bg-slate-100 text-slate-700 text-[11px]">
+                        <tr>
+                          <th className="py-2 px-3 font-bold border-b border-slate-200">الحقل / البند</th>
+                          <th className="py-2 px-3 font-bold border-b border-slate-200">القيمة السابقة</th>
+                          <th className="py-2 px-3 font-bold border-b border-slate-200">القيمة الجديدة</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedDetailItem.safeChanges.map((c, idx) => (
+                          <tr key={`${selectedDetailItem.id}-modal-diff-${idx}`} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">{c.label}</td>
+                            <td className="py-2 px-3 text-rose-800 bg-rose-50/40 break-words">{c.before}</td>
+                            <td className="py-2 px-3 text-emerald-900 bg-emerald-50/40 font-semibold break-words">{c.after}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 font-semibold">
+                  هذه العملية لا تتضمن مقارنة حقول سابقة وجديدة (عملية إنشاء أو حذف أو معاينة/تصدير موثقة بالوصف أعلاه).
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDetailItem(null)}
+                  className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -5206,7 +5904,7 @@ function PrintableReport({ caseData, sessions, isPreview = false }: { caseData: 
                     <td className="p-2 font-semibold text-slate-900">📄 {f.name}</td>
                     <td className="p-2"><span className="bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-[10px] text-slate-700">{f.category || f.type || 'مستند قانوني'}</span></td>
                     <td className="p-2 font-mono text-[11px] text-slate-600">{f.uploadDate || '2026-01-01'}</td>
-                    <td className="p-2 text-slate-500">{f.size || '1.2 MB'} ({f.uploadedBy || 'المكتب'})</td>
+                    <td className="p-2 text-slate-500">{f.size || '1.2 MB'}{f.uploadedBy ? ` (${f.uploadedBy})` : ''}</td>
                   </tr>
                 ))}
               </tbody>

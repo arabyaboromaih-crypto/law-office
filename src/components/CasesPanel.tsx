@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType } from '../types';
+import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { 
   Search, Plus, Gavel, FileText, UserCheck, Calendar, Archive, Eye, Printer, Download,
@@ -88,7 +88,7 @@ interface CasesPanelProps {
   onDeleteCompany: (companyId: string) => void;
   onAddClient?: (c: Client) => Promise<void> | void;
   onUpdateClient?: (c: Client) => Promise<void> | void;
-  onAddAuditLog?: (user: User, action: 'add' | 'edit' | 'delete' | 'archive', details: string) => void;
+  onAddAuditLog?: (user: User, action: string, details: string, extras?: any) => void;
   onAddTask?: (task: LegalTask) => void;
   sessions?: HearingSession[];
   onAddSession?: (session: HearingSession) => Promise<void> | void;
@@ -105,6 +105,7 @@ interface CasesPanelProps {
   onSetSelectedClientIdForReturn?: (id: string | null) => void;
   requestsNotices?: RequestNoticeRecord[];
   agendaTickets?: AgendaTicket[];
+  auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
 }
 
@@ -143,7 +144,7 @@ export default function CasesPanel({
   sessions = [], onAddSession, onUpdateSession, onDeleteSession, tasks = [], onNavigateToTab,
   externalSearchQuery, onClearExternalSearch, selectedCaseId, onClearSelectedCaseId,
   returnToClient, onSetReturnToClient, onSetSelectedClientIdForReturn,
-  requestsNotices = [], agendaTickets = [], onOpenLinkedRequestNotice
+  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice
 }: CasesPanelProps) {
   
   // Tab within panel: Cases vs Companies
@@ -435,6 +436,9 @@ export default function CasesPanel({
   const [newFileCategory, setNewFileCategory] = useState<string>('صحيفة دعوى');
   const [newFileType, setNewFileType] = useState<'pdf' | 'word' | 'image'>('pdf');
   const [newFileUploader, setNewFileUploader] = useState(currentUser?.fullName || '');
+  useEffect(() => {
+    setNewFileUploader(currentUser?.fullName || currentUser?.username || '');
+  }, [currentUser?.id, currentUser?.fullName, currentUser?.username]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Manual Client Modal state (إضافة موكل يدويًا من نافذة القضية)
@@ -592,9 +596,6 @@ export default function CasesPanel({
             companyId: targetCompanyId
           };
           onAddClient(newCl);
-          if (onAddAuditLog) {
-            onAddAuditLog(currentUser, 'add', `تأسيس شركة: تسجيل الموكل ${partName} كـ ممثل قانوني وشريك مرتبط بالشركة تلقائياً`);
-          }
         }
       }
     }
@@ -613,9 +614,6 @@ export default function CasesPanel({
     if (existingCl) {
       if (onUpdateClient) {
         onUpdateClient({ ...existingCl, companyId: targetCompanyId });
-        if (onAddAuditLog) {
-          onAddAuditLog(currentUser, 'edit', `ربط الشريك وتوثيقه: ${partner?.name || ''} بالشركة: ${coName}`);
-        }
         alert('تم ربط الشريك كـ موكل للشركة بنجاح!');
       }
     } else {
@@ -630,9 +628,6 @@ export default function CasesPanel({
           companyId: targetCompanyId
         };
         onAddClient(newCl);
-        if (onAddAuditLog) {
-          onAddAuditLog(currentUser, 'add', `تأسيس شركة: تسجيل الموكل الشريك ${partner.name} كـ ممثل قانوني معتمد`);
-        }
         alert('تم تسجيل الشريك كـ موكل جديد وربطه بالشركة تلقائياً بنجاح!');
       }
     }
@@ -929,23 +924,14 @@ export default function CasesPanel({
             companyId: targetCompanyId
           };
           onAddClient(newCl);
-          if (onAddAuditLog) {
-            onAddAuditLog(currentUser, 'add', `تأسيس شركة: تسجيل الموكل الشريك الأول ${firstPartner?.name || ''} كـ ممثل قانوني للشركة وتوثيقه بالنظام تلقائياً`);
-          }
         }
       }
     }
 
     if (editingCompany) {
       onUpdateCompany(companyData);
-      if (onAddAuditLog) {
-        onAddAuditLog(currentUser, 'edit', `تعديل الملف القانوني للشركة: ${coName} (مرحلة: ${companyStageTab === 'establishment' ? 'التأسيس وقيد السجل' : 'ما بعد التأسيس'})`);
-      }
     } else {
       onAddCompany(companyData);
-      if (onAddAuditLog) {
-        onAddAuditLog(currentUser, 'add', `تسجيل ملف شركة جديدة بالنظام: ${coName} (مرحلة: التأسيس وقيد السجل)`);
-      }
     }
     setShowCompanyModal(false);
   };
@@ -1440,10 +1426,6 @@ export default function CasesPanel({
         throw new Error('خدمة حفظ الموكل غير متاحة حالياً');
       }
 
-      if (onAddAuditLog && currentUser) {
-        onAddAuditLog(currentUser, existingClient ? 'edit' : 'add', `إضافة موكل يدويًا من نافذة القضية: ${clientObj.name}${clientObj.phone ? ` - هاتف: ${clientObj.phone}` : ''}`);
-      }
-
       // Automatically link to current case form
       const newCaseClient: CaseClient = {
         name: clientObj.name,
@@ -1855,7 +1837,8 @@ export default function CasesPanel({
           size: stagedSessionFile.size,
           fileUrl: stagedSessionFile.fileUrl,
           downloadURL: stagedSessionFile.fileUrl,
-          uploadedBy: currentUser?.fullName || 'النظام'
+          uploadedById: currentUser?.id || '',
+          uploadedBy: currentUser?.fullName || currentUser?.username || ''
         };
 
         const updatedCase = {
@@ -1967,7 +1950,9 @@ export default function CasesPanel({
       category: newFileCategory,
       uploadDate: new Date().toISOString().split('T')[0],
       size: `${(Math.random() * 5 + 1).toFixed(1)} MB`,
-      fileUrl: '#'
+      fileUrl: '#',
+      uploadedById: currentUser?.id || '',
+      uploadedBy: newFileUploader || currentUser?.fullName || currentUser?.username || ''
     };
 
     setUploadedFiles([...uploadedFiles, newFile]);
@@ -2362,7 +2347,7 @@ export default function CasesPanel({
                       </p>
                       
                       ${file.category === 'أحكام' ? `
-                        <p>بناء على ما تداولته الجلسات القضائية العلنية المسجلة بالدائرة المختصة بمحكمة ${c.court}، نرفق لسيادتكم الحكم الصادر في النزاع القانوني القائم لصالح موكل مكتبنا الأستاذ عربي رميح.</p>
+                        <p>بناء على ما تداولته الجلسات القضائية العلنية المسجلة بالدائرة المختصة بمحكمة ${c.court}، نرفق لسيادتكم الحكم الصادر في النزاع القانوني القائم لصالح موكل مكتبنا ${c.clientName}.</p>
                         <p style="font-weight: 600; padding: 15px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; line-height: 1.8; color: #1e293b; margin-top: 15px;">
                           وقررت المحكمة حكمها النهائي: قبول الدعوى شكلاً وموضوعاً، وبإلزام المدعى عليه بالوفاء بالحقوق وتأدية المصاريف المترتبة على ذلك قانوناً.
                         </p>
@@ -5145,6 +5130,7 @@ export default function CasesPanel({
                       categories={['صحيفة دعوى', 'مذكرة دفاع', 'حافظة مستندات', 'حكم', 'محضر جلسة', 'توكيل', 'تقرير خبير', 'إنذار رسمي', 'أخرى']}
                       defaultCategory="صحيفة دعوى"
                       uploaderName={currentUser.fullName}
+                      uploaderId={currentUser.id}
                       onFilesUploaded={(newFiles) => {
                         setUploadedFiles(prev => {
                           const newList = [...prev, ...newFiles];
@@ -5227,8 +5213,8 @@ export default function CasesPanel({
                                   </div>
                                   <div>
                                     <span className="text-slate-400 block text-[9px] font-medium">بواسطة الزميل:</span>
-                                    <span className="font-bold text-slate-700 truncate block mt-0.5" title={f.uploadedBy || 'المدير العام'}>
-                                      👤 {f.uploadedBy || 'المدير العام'}
+                                    <span className="font-bold text-slate-700 truncate block mt-0.5" title={f.uploadedBy || 'غير محدد'}>
+                                      👤 {f.uploadedBy || 'غير محدد'}
                                     </span>
                                   </div>
                                 </div>
@@ -5755,6 +5741,7 @@ export default function CasesPanel({
             clients={clients}
             requestsNotices={requestsNotices}
             agendaTickets={agendaTickets}
+            auditLogs={auditLogs}
             onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
             onUpdateCase={async (updated) => {
               await onUpdateCase(updated);
@@ -6364,9 +6351,6 @@ export default function CasesPanel({
                             await onUpdateCompany(updatedCompany);
                             setEditingCompany(updatedCompany);
                             setCompanyStageTab('post-establishment');
-                            if (onAddAuditLog) {
-                              onAddAuditLog(currentUser, 'edit', `تحويل ملف الشركة القانوني: ${coName} إلى مرحلة ما بعد التأسيس (قائمة الشركاء والخصومات النشطة)`);
-                            }
                             alert('تهانينا! تم ترقية ملف الشركة بنجاح إلى مرحلة ما بعد التأسيس.');
                           }}
                           className={`px-5 py-2.5 rounded-xl font-black text-xs transition-all flex items-center gap-1.5 shadow-md active:scale-95 ${
@@ -6667,9 +6651,6 @@ export default function CasesPanel({
                                 onClick={() => {
                                   if (onUpdateClient && client) {
                                     onUpdateClient({ ...client, companyId: '' });
-                                    if (onAddAuditLog) {
-                                      onAddAuditLog(currentUser, 'edit', `إلغاء ارتباط الموكل: ${client?.name || ''} من الشركة: ${coName}`);
-                                    }
                                     alert('تم إلغاء ارتباط الموكل بالشركة.');
                                   }
                                 }}
@@ -6699,6 +6680,7 @@ export default function CasesPanel({
                           categories={['عقد تأسيس', 'سجل تجاري', 'بطاقة ضريبية', 'قيمة مضافة', 'توكيل قانوني', 'تفويض بنكي', 'أخرى']}
                           defaultCategory="عقد تأسيس"
                           uploaderName={currentUser.fullName}
+                          uploaderId={currentUser.id}
                           onFilesUploaded={(newFiles) => {
                             setCompanyDocsList(prev => {
                               const converted = newFiles.map(f => ({
@@ -6707,6 +6689,8 @@ export default function CasesPanel({
                                 type: f.type === 'word' ? 'word' : f.type === 'pdf' ? 'pdf' : 'image' as any,
                                 uploadDate: f.uploadDate,
                                 fileUrl: f.fileUrl,
+                                uploadedBy: f.uploadedBy || currentUser.fullName,
+                                uploadedById: f.uploadedById || currentUser.id,
                                 storagePath: f.storagePath || `companies/docs/${f.id}`
                               }));
                               const newList = [...prev, ...converted];
@@ -6921,9 +6905,6 @@ export default function CasesPanel({
                           };
                           if (onAddTask) {
                             onAddTask(newTask);
-                            if (onAddAuditLog) {
-                              onAddAuditLog(currentUser, 'add', `إضافة مهمة جديدة لمتابعة تأسيس شركة ${coName}: ${companyTaskTitle}`);
-                            }
                             setCompanyTaskTitle('');
                             setCompanyTaskDesc('');
                             setCompanyTaskPriority('متوسطة');
@@ -7360,11 +7341,6 @@ export default function CasesPanel({
             await onUpdateCase(updatedCase);
             setDocumentsModalCase(updatedCase);
           }}
-          logAction={async (act, det) => {
-            if (onAddAuditLog) {
-              await onAddAuditLog(currentUser, act as any, det);
-            }
-          }}
         />
       )}
 
@@ -7375,19 +7351,13 @@ export default function CasesPanel({
           caseData={noteModalCase}
           currentUser={currentUser}
           onClose={() => setNoteModalCase(null)}
-          onSaveNote={async (note, updatedCase) => {
+          onSaveNote={async (_note, updatedCase) => {
             await onUpdateCase(updatedCase);
             setNoteModalCase(updatedCase);
-            if (onAddAuditLog && note) {
-              await onAddAuditLog(currentUser, 'edit' as any, `إضافة ملاحظة قانونية لملف القضية (${updatedCase.caseNumberFirstInstance}/${updatedCase.caseYearFirstInstance}): ${note.text.substring(0, 40)}...`);
-            }
           }}
-          onDeleteNote={async (noteId, updatedCase) => {
+          onDeleteNote={async (_noteId, updatedCase) => {
             await onUpdateCase(updatedCase);
             setNoteModalCase(updatedCase);
-            if (onAddAuditLog) {
-              await onAddAuditLog(currentUser, 'edit' as any, `حذف ملاحظة من ملف القضية (${updatedCase.caseNumberFirstInstance}/${updatedCase.caseYearFirstInstance})`);
-            }
           }}
         />
       )}
@@ -7397,6 +7367,16 @@ export default function CasesPanel({
         <DocumentViewerModal
           file={viewingCaseFile.file}
           caseData={viewingCaseFile.caseData}
+          currentUser={currentUser}
+          entityContext={{
+            module: 'المستندات',
+            entityType: 'case_file',
+            entityId: viewingCaseFile.caseData?.id,
+            caseId: viewingCaseFile.caseData?.id,
+            entityLabel: viewingCaseFile.caseData?.clientName
+              ? `قضية (${viewingCaseFile.caseData?.caseNumberFirstInstance || '—'}) — ${viewingCaseFile.caseData.clientName}`
+              : undefined
+          }}
           onClose={() => setViewingCaseFile(null)}
         />
       )}

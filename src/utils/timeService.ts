@@ -141,17 +141,36 @@ class TimeService {
         }
       }
 
-      // Attempt Source 3: Fetch Response Date Header from origin or reliable server
+      // Attempt Source 3: Fetch Server Time payload or Date Header from origin
       if (!networkTimeMs) {
         try {
           const t0 = performance.now();
-          const res = await fetchWithTimeout('/api/health', { method: 'HEAD' });
+          const res = await fetchWithTimeout('/api/health', {
+            method: 'GET',
+            cache: 'no-store',
+          }, 3000);
           const t1 = performance.now();
-          const dateHeader = res.headers.get('date');
-          if (dateHeader) {
-            const latency = (t1 - t0) / 2;
-            networkTimeMs = new Date(dateHeader).getTime() + latency;
-            source = 'server_header';
+          const latency = (t1 - t0) / 2;
+          if (res.ok) {
+            try {
+              const payload = await res.json();
+              if (typeof payload?.epochMs === 'number' && Number.isFinite(payload.epochMs)) {
+                networkTimeMs = payload.epochMs + latency;
+                source = 'server_api';
+              }
+            } catch {
+              // Ignore non-JSON and check Date header below
+            }
+          }
+          if (!networkTimeMs) {
+            const dateHeader = res.headers.get('date');
+            if (dateHeader) {
+              const parsed = new Date(dateHeader).getTime();
+              if (!Number.isNaN(parsed)) {
+                networkTimeMs = parsed + latency;
+                source = 'server_header';
+              }
+            }
           }
         } catch {
           // Fall through
@@ -267,6 +286,25 @@ class TimeService {
     }
   }
 
+  /**
+   * Format exact Cairo time including hours, minutes, and seconds
+   */
+  public formatCairoTimeWithSeconds(dateStrOrObj?: string | Date): string {
+    try {
+      const d = dateStrOrObj ? (typeof dateStrOrObj === 'string' ? new Date(dateStrOrObj) : dateStrOrObj) : this.getNowDate();
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('ar-EG', {
+        timeZone: 'Africa/Cairo',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return '';
+    }
+  }
+
   public getStatus(): SyncStatus {
     return {
       isSynced: this.isSyncedState,
@@ -295,3 +333,5 @@ export const getNetworkISOString = () => timeService.getISOString();
 export const getSyncedCairoDate = () => timeService.getCairoYMD();
 export const formatCairoDate = (date?: string | Date, options?: Intl.DateTimeFormatOptions) => timeService.formatCairoDate(date, options);
 export const formatCairoTime = (date?: string | Date) => timeService.formatCairoTime(date);
+export const formatCairoTimeWithSeconds = (date?: string | Date) => timeService.formatCairoTimeWithSeconds(date);
+

@@ -1,6 +1,7 @@
 import React from 'react';
 import { ShieldAlert, Printer, X, FileText, Calendar, Scale, Clock, AlertTriangle, UserCheck, CheckCircle } from 'lucide-react';
 import { Case, InvestigationProcedure } from '../types';
+import { getStoredGeneralDirector } from '../utils/directorIdentity';
 
 interface InvestigationReportModalProps {
   caseData: Case;
@@ -228,7 +229,7 @@ export default function InvestigationReportModal({ caseData, procedures, onClose
               </div>
               <div className="text-center">
                 <p className="font-bold text-slate-800">اعتماد مدير المؤسسة:</p>
-                <p className="text-[11px] text-amber-800 font-black mt-8">الأستاذ عربي رميح المحامي</p>
+                <p className="text-[11px] text-amber-800 font-black mt-8">{getStoredGeneralDirector().name}</p>
               </div>
             </div>
           </div>

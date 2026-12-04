@@ -185,6 +185,7 @@ export interface CaseFile {
   size: string;
   fileUrl: string; // simulated url
   uploadedBy?: string;
+  uploadedById?: string;
   storagePath?: string;
   downloadURL?: string;
 }
@@ -484,6 +485,8 @@ export interface CompanyDoc {
   type: 'pdf' | 'word' | 'image' | 'doc';
   uploadDate: string;
   fileUrl: string;
+  uploadedBy?: string;
+  uploadedById?: string;
   storagePath?: string;
   downloadURL?: string;
 }
@@ -564,15 +567,55 @@ export interface HearingSession {
 
 export type CaseSession = HearingSession;
 
+export type AuditActionType =
+  | 'login'
+  | 'logout'
+  | 'add'
+  | 'edit'
+  | 'delete'
+  | 'view'
+  | 'archive'
+  | 'restore'
+  | 'collection'
+  | 'payout'
+  | 'expense'
+  | 'permissions'
+  | 'settings'
+  | 'print'
+  | 'export'
+  | 'failed_login'
+  | 'unauthorized_access';
+
+export interface AuditFieldDiff {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
 export interface AuditLog {
   id: string;
+  userId?: string;
   username: string;
   fullName: string;
+  userRole?: UserRole | string;
+  userTitle?: string;
   timestamp: string;
+  cairoDate?: string;
+  cairoTime?: string;
   deviceInfo: string;
-  actionType: 'login' | 'logout' | 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'failed_login' | 'unauthorized_access';
+  actionType: AuditActionType;
+  actionLabel?: string;
+  module?: string;
+  entityType?: string;
+  entityId?: string;
+  entityLabel?: string;
+  caseId?: string;
   details: string;
+  changes?: AuditFieldDiff[];
+  dedupeKey?: string;
 }
+
 
 export type TaskType =
   | 'حضور جلسة'
@@ -745,6 +788,7 @@ export interface ReCollectionReceipt {
   paymentDate: string;
   paymentMethod: 'cash' | 'bank_transfer' | 'instapay' | 'vodafone_cash' | 'check';
   collectedBy: string;
+  collectedById?: string;
   dueId?: string;
   attachmentUrl?: string;
   notes?: string;
@@ -774,6 +818,7 @@ export interface RePayout {
   paymentMethod: string;
   bankTransactionRef?: string;
   createdBy: string;
+  createdById?: string;
   attachmentUrl?: string;
   notes?: string;
   status: 'draft' | 'payout_completed' | 'reverted' | string;
@@ -807,11 +852,14 @@ export interface RePropertyExpense {
   attachmentUrl?: string;
   attachmentName?: string;
   recordedBy?: string;
+  recordedById?: string;
   isDeducted?: boolean;
   deductedAt?: string;
   deductedBy?: string;
+  deductedById?: string;
   unDeductedAt?: string;
   unDeductedBy?: string;
+  unDeductedById?: string;
   createdAt: string;
 }
 
@@ -823,6 +871,7 @@ export interface ReAdvanceDeductionEntry {
   deductionRef?: string;
   deductionNotes?: string;
   deductedBy?: string;
+  deductedById?: string;
   createdAt: string;
 }
 
@@ -840,6 +889,7 @@ export interface ReOwnerAdvance {
   isDeducted: boolean;
   deductedAt?: string;
   deductedBy?: string;
+  deductedById?: string;
   deductedAmount?: number;
   remainingAmount?: number;
   deductionMethod?: string; // 'خصم من المستحق' | 'سداد نقدي' | 'تحويل بنكي' | 'اتصالات كاش' | 'فودافون كاش'
@@ -849,7 +899,9 @@ export interface ReOwnerAdvance {
   deductions?: ReAdvanceDeductionEntry[];
   unDeductedAt?: string;
   unDeductedBy?: string;
+  unDeductedById?: string;
   recordedBy?: string;
+  recordedById?: string;
   createdAt: string;
 }
 
@@ -859,6 +911,8 @@ export interface ReRealEstateLog {
   entityName: string;
   details: string;
   username: string;
+  userId?: string;
+  userRole?: string;
   timestamp: string;
 }
 
@@ -900,6 +954,7 @@ export interface ReRentDue {
   paymentMethod?: string;
   receiptNumber?: string;
   collectedBy?: string;
+  collectedById?: string;
   collectionNotes?: string;
   lastRevertDate?: string;
   
@@ -912,6 +967,7 @@ export interface ReRentDue {
   payoutReceiptNumber?: string;
   payoutNotes?: string;
   payoutRecordedBy?: string;
+  payoutRecordedById?: string;
 
   // Closing details
   closedBy?: string;
@@ -957,6 +1013,7 @@ export interface ReCommissionReceipt {
   referenceNumber?: string;
   notes?: string;
   collectedBy?: string;
+  collectedById?: string;
   createdAt?: string;
 }
 
@@ -980,6 +1037,7 @@ export interface ReCommissionStatus {
   notes?: string;
   updatedAt?: string;
   updatedBy?: string;
+  updatedById?: string;
   receipts?: ReCommissionReceipt[];
 }
 
@@ -1266,3 +1324,66 @@ export interface AgendaTicket {
   updatedById?: string;
   updatedByName?: string;
 }
+
+export type ServiceTicketTypeOption =
+  | 'حجز شهر عقاري'
+  | 'حجز موعد'
+  | 'حجز سجل تجاري'
+  | 'أخرى';
+
+export type ServiceTicketStatus =
+  | 'جديدة'
+  | 'قيد التنفيذ'
+  | 'تم الحجز'
+  | 'تم التنفيذ'
+  | 'مؤجلة'
+  | 'ملغاة';
+
+export interface ServiceTicketAttachment {
+  id: string;
+  ticketId: string;
+  name: string;
+  type: 'pdf' | 'word' | 'image';
+  mimeType?: string;
+  size: string;
+  sizeBytes?: number;
+  fileUrl: string;
+  downloadURL: string;
+  storagePath?: string;
+  uploadDate: string;
+  uploadedAt: string;
+  uploadedById?: string;
+  uploadedBy?: string;
+  verificationStatus?: 'verified' | 'unverified';
+  verificationWarning?: string;
+}
+
+export interface ServiceTicket {
+  id: string;
+  ticketNumber: string;
+  ticketTypeCategory: ServiceTicketTypeOption;
+  ticketType: string;
+  customTicketType?: string;
+  title: string;
+  linkedEntityType: RequestNoticeLinkedEntityType;
+  linkedEntityId: string;
+  linkedEntityName: string;
+  linkedEntitySubLabel?: string;
+  executionDate?: string;
+  executionTime?: string;
+  competentAuthority: string;
+  details: string;
+  assigneeId: string;
+  assigneeName: string;
+  assigneeTitle?: string;
+  status: ServiceTicketStatus;
+  notes?: string;
+  attachments?: ServiceTicketAttachment[];
+  createdAt: string;
+  updatedAt: string;
+  createdById?: string;
+  createdByName?: string;
+  updatedById?: string;
+  updatedByName?: string;
+}
+

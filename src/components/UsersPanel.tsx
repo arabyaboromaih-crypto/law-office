@@ -15,6 +15,7 @@ import { cleanDigits } from '../utils/arabicNumbers';
 import { validateNationalId } from '../utils/validation';
 import { useBackHandler } from '../utils/navigationManager';
 import { getDefaultPermissionsForRole, createPermissionsBackup } from '../lib/permissions';
+import UserActivityLogSection from './UserActivityLogSection';
 
 interface UsersPanelProps {
   users: User[];
@@ -35,7 +36,6 @@ export default function UsersPanel({
 
   // Search States
   const [userQuery, setUserQuery] = useState('');
-  const [logQuery, setLogQuery] = useState('');
 
   // Selected User for Permissions editing
   const [selectedUserForPerms, setSelectedUserForPerms] = useState<User | null>(null);
@@ -105,13 +105,6 @@ export default function UsersPanel({
     (u.phone || '').includes(userQuery || '') ||
     (u.title || '').includes(userQuery || '') ||
     (u.nationalId || '').includes(userQuery || '')
-  );
-
-  // Filter logs
-  const filteredLogs = auditLogs.filter(l => 
-    (l.fullName || '').includes(logQuery || '') ||
-    (l.details || '').includes(logQuery || '') ||
-    (l.actionType || '').includes(logQuery || '')
   );
 
   // Helper for profile picture upload
@@ -451,7 +444,7 @@ export default function UsersPanel({
             className={`px-5 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeTab === 'logs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
           >
             <ClipboardList className="w-4 h-4" />
-            سجل الرقابة والعمليات (Audit Log)
+            سجل نشاط المستخدمين
           </button>
         )}
       </div>
@@ -659,57 +652,13 @@ export default function UsersPanel({
         </div>
       )}
 
-      {/* VIEW: AUDIT LOGS */}
+      {/* VIEW: USER ACTIVITY LOGS */}
       {activeTab === 'logs' && currentUser.role === 'admin' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-              <ClipboardList className="w-5 h-5 text-amber-500" />
-              سجل الأمن والعمليات القضائية التلقائي (Audit Trail)
-            </h3>
-            
-            <div className="relative w-64">
-              <span className="absolute right-2 top-2.5 text-slate-400">
-                <Search className="w-3.5 h-3.5" />
-              </span>
-              <input
-                type="text"
-                placeholder="تصفية السجل بالعمليات..."
-                value={logQuery}
-                onChange={(e) => setLogQuery(e.target.value)}
-                className="w-full pl-3 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-3 max-h-[450px] overflow-y-auto">
-            {filteredLogs.length === 0 ? (
-              <p className="text-xs text-slate-400 italic text-center py-8">لا توجد عمليات مسجلة متطابقة.</p>
-            ) : (
-              filteredLogs.map((log) => (
-                <div key={log.id} className="p-3 bg-slate-50/70 rounded-lg border border-slate-200/60 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-xs">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase font-mono ${log.actionType === 'delete' ? 'bg-red-100 text-red-800' : log.actionType === 'login' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
-                        {log.actionType}
-                      </span>
-                      <strong className="text-slate-800">{log.fullName} ({log.username})</strong>
-                    </div>
-                    <p className="text-slate-600 font-medium">{log.details}</p>
-                    <p className="text-[10px] text-slate-400 flex items-center gap-1 font-mono">
-                      <Monitor className="w-3 h-3" />
-                      الجهاز المستخدم: {log.deviceInfo}
-                    </p>
-                  </div>
-
-                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                    {new Date(log.timestamp).toLocaleString('ar-EG')}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        <UserActivityLogSection
+          users={users}
+          auditLogs={auditLogs}
+          currentUser={currentUser}
+        />
       )}
 
       {/* MODAL: ADD USER */}

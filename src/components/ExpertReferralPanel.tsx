@@ -12,6 +12,7 @@ import {
 import { uploadToR2, getProxiedUrl } from '../utils/fileStorage';
 import { useBackHandler } from '../utils/navigationManager';
 import { normalizeHearingDate } from '../utils/hearingSync';
+import { recordUserActivity } from '../utils/activityLogger';
 
 interface ExpertReferralPanelProps {
   localCase: Case;
@@ -939,6 +940,24 @@ export default function ExpertReferralPanel({
                           href={getProxiedUrl(doc.fileUrl)}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => {
+                            if (currentUser) {
+                              recordUserActivity(
+                                currentUser,
+                                'view',
+                                `استعراض مستند خبير (${doc.title}) في ملف القضية (${localCase.caseNumberFirstInstance}/${localCase.caseYearFirstInstance})`,
+                                {
+                                  module: 'ملف القضية',
+                                  actionLabel: 'معاينة مستند خبير',
+                                  entityType: 'expert_document',
+                                  entityId: doc.id,
+                                  entityLabel: doc.title,
+                                  caseId: localCase.id,
+                                  dedupeKey: `view-expert-doc-${currentUser.id}-${localCase.id}-${doc.id}`
+                                }
+                              ).catch(() => {});
+                            }
+                          }}
                           className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-400 text-[11px] font-black rounded-xl flex items-center gap-1.5 transition-all active:scale-95 shadow-xs"
                           title="اطلاع على المستند"
                         >

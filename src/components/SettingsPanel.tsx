@@ -2,12 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { 
   Settings, Building2, Database, Download, Upload, RefreshCw, Check, AlertTriangle, FileText, MessageSquare, MapPin, Phone, Mail, ShieldCheck, Code, Terminal, Cpu, Users, Palette, Loader2
 } from 'lucide-react';
-import { User, Case, Client, Company, HearingSession, AuditLog, LegalTask } from '../types';
+import { User, AuditActionType, Case, Client, Company, HearingSession, AuditLog, LegalTask } from '../types';
 import { createFullSystemBackupSnapshot, restoreFullSystemBackup, FullSystemBackupPayload } from '../services/dbSync';
+import type { ActivityLogExtras } from '../utils/activityLogger';
+import { DEFAULT_GENERAL_DIRECTOR, GENERAL_DIRECTOR_IDENTITY_VERSION } from '../utils/directorIdentity';
 
 interface SettingsPanelProps {
   currentUser: User | null;
-  onAddAuditLog: (user: User | null, action: string, details: string) => void;
+  onAddAuditLog: (user: User | null, action: AuditActionType | string, details: string, extras?: ActivityLogExtras) => void;
   // Callback to force parent App state reload after import
   onDataReloadNeeded: () => void;
   users: User[];
@@ -32,11 +34,11 @@ export default function SettingsPanel({
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState('');
 
-  // General Director states
-  const [generalDirectorName, setGeneralDirectorName] = useState('الأستاذ عربي رميح');
-  const [generalDirectorTitle, setGeneralDirectorTitle] = useState('المدير العام ومدير المؤسسة');
-  const [generalDirectorPhone, setGeneralDirectorPhone] = useState('01143472682');
-  const [generalDirectorEmail, setGeneralDirectorEmail] = useState('araby@romeih-law.com');
+  // General Director states (sourced from centralized DB settings, independent of current user)
+  const [generalDirectorName, setGeneralDirectorName] = useState(DEFAULT_GENERAL_DIRECTOR.name);
+  const [generalDirectorTitle, setGeneralDirectorTitle] = useState(DEFAULT_GENERAL_DIRECTOR.title);
+  const [generalDirectorPhone, setGeneralDirectorPhone] = useState(DEFAULT_GENERAL_DIRECTOR.phone);
+  const [generalDirectorEmail, setGeneralDirectorEmail] = useState(DEFAULT_GENERAL_DIRECTOR.email);
   const [selectedDirectorId, setSelectedDirectorId] = useState<string>('');
 
   // Local states for settings fields
@@ -98,10 +100,10 @@ export default function SettingsPanel({
       if (savedTplTask) setTplTask(savedTplTask);
 
       // General Director Details
-      const savedDirectorName = localStorage.getItem('romeih_general_director_name') || 'الأستاذ عربي رميح';
-      const savedDirectorTitle = localStorage.getItem('romeih_general_director_title') || 'المدير العام ومدير المؤسسة';
-      const savedDirectorPhone = localStorage.getItem('romeih_general_director_phone') || '01012345678';
-      const savedDirectorEmail = localStorage.getItem('romeih_general_director_email') || 'araby@romeih-law.com';
+      const savedDirectorName = localStorage.getItem('romeih_general_director_name') || DEFAULT_GENERAL_DIRECTOR.name;
+      const savedDirectorTitle = localStorage.getItem('romeih_general_director_title') || DEFAULT_GENERAL_DIRECTOR.title;
+      const savedDirectorPhone = localStorage.getItem('romeih_general_director_phone') || DEFAULT_GENERAL_DIRECTOR.phone;
+      const savedDirectorEmail = localStorage.getItem('romeih_general_director_email') || DEFAULT_GENERAL_DIRECTOR.email;
 
       setGeneralDirectorName(savedDirectorName);
       setGeneralDirectorTitle(savedDirectorTitle);
@@ -120,58 +122,25 @@ export default function SettingsPanel({
     if (!userId) return;
     const updatedUsers = users.map(u => {
       if (u.id === userId) {
-        // Promote to admin/General Director
+        // Grant system admin delegation without altering the firm's General Director identity
         return {
           ...u,
           role: 'admin' as const,
-          title: 'المدير العام ومدير المؤسسة'
+          title: u.title || 'محامٍ / مفوض إدارة النظام'
         };
       } else if (u.role === 'admin') {
-        // Demote previous admin to lawyer
         return {
           ...u,
           role: 'lawyer' as const,
-          title: 'محامٍ بالمؤسسة'
+          title: u.title === 'المدير العام ومدير المؤسسة' ? 'محامٍ بالمؤسسة' : u.title
         };
       }
       return u;
     });
 
-    const newDirector = updatedUsers.find(u => u.id === userId);
-    if (newDirector) {
-      setGeneralDirectorName(newDirector.fullName);
-      setGeneralDirectorTitle(newDirector.title || 'المدير العام ومدير المؤسسة');
-      setGeneralDirectorPhone(newDirector.phone);
-      setGeneralDirectorEmail(newDirector.email);
-      
-      localStorage.setItem('romeih_general_director_name', newDirector.fullName);
-      localStorage.setItem('romeih_general_director_title', newDirector.title || 'المدير العام ومدير المؤسسة');
-      localStorage.setItem('romeih_general_director_phone', newDirector.phone);
-      localStorage.setItem('romeih_general_director_email', newDirector.email);
-      localStorage.setItem('romeih_general_director_assigned', 'true');
+    const delegatedUser = updatedUsers.find(u => u.id === userId);
 
-      if (onUpdateSettings) {
-        onUpdateSettings({
-          id: 'office_settings',
-          officeName,
-          officeSubtitle,
-          officeAddress,
-          officeWhatsapp,
-          officeEmail,
-          numberingSystem,
-          tplSession,
-          tplTask,
-          generalDirectorName: newDirector.fullName,
-          generalDirectorTitle: newDirector.title || 'المدير العام ومدير المؤسسة',
-          generalDirectorPhone: newDirector.phone,
-          generalDirectorEmail: newDirector.email,
-          isSystemUnlocked: true,
-          isDirectorAssigned: true
-        }).catch(err => console.error("Failed to update settings in Firestore:", err));
-      }
-    }
-
-    // Now update those modified users back to Firestore!
+    // Update user roles back to Firestore without changing their own personal names or the central General Director identity
     for (const u of updatedUsers) {
       const orig = users.find(o => o.id === u.id);
       if (orig && (orig.role !== u.role || orig.title !== u.title)) {
@@ -181,9 +150,16 @@ export default function SettingsPanel({
 
     setSelectedDirectorId(userId);
     
-    onAddAuditLog(currentUser, 'edit', `تعيين الأستاذ ${newDirector?.fullName || ''} مديراً عاماً ومسؤولاً أول للمؤسسة`);
+    onAddAuditLog(currentUser, 'permissions', `تفويض صلاحيات إدارة النظام إلى الحساب: ${delegatedUser?.fullName || ''}`, {
+      module: 'المستخدمين والصلاحيات',
+      actionLabel: 'تفويض صلاحيات الإدارة',
+      entityType: 'user',
+      entityId: userId,
+      entityLabel: delegatedUser?.fullName || 'مفوض الإدارة',
+      dedupeKey: `director-assign-${userId}`
+    });
     
-    alert(`تم تعيين الأستاذ ${newDirector?.fullName || ''} كمدير عام للمؤسسة وتحديث صلاحياته ومسؤولياته بنجاح.`);
+    alert(`تم تفويض صلاحيات إدارة النظام للحساب (${delegatedUser?.fullName || ''}) بنجاح، مع الإبقاء على هوية المدير العام للمؤسسة (${generalDirectorName}).`);
   };
 
   const handleSaveSettings = () => {
@@ -212,12 +188,12 @@ export default function SettingsPanel({
         generalDirectorPhone,
         generalDirectorEmail,
         isSystemUnlocked: true,
-        isDirectorAssigned: true
+        isDirectorAssigned: true,
+        directorIdentityVersion: GENERAL_DIRECTOR_IDENTITY_VERSION
       }).catch(err => console.error("Failed to update settings in Firestore:", err));
     }
 
     setIsSaved(true);
-    onAddAuditLog(currentUser, 'edit', 'تحديث إعدادات النظام وقوالب الرسائل الافتراضية');
     
     // Broadcast setting changes so other components immediately see updated values
     window.dispatchEvent(new Event('storage'));
@@ -252,7 +228,7 @@ export default function SettingsPanel({
       setImportError(null);
       setImportSuccess(false);
 
-      const snapshotPayload = await createFullSystemBackupSnapshot(currentUser?.fullName || 'المدير العام');
+      const snapshotPayload = await createFullSystemBackupSnapshot(currentUser?.fullName || currentUser?.username || 'غير محدد');
 
       const jsonStr = JSON.stringify(snapshotPayload, null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
@@ -267,7 +243,13 @@ export default function SettingsPanel({
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      onAddAuditLog(currentUser, 'add', 'تصدير نسخة احتياطية سحابية كاملة وشاملة لكافة بيانات ومستندات وقضايا المؤسسة');
+      onAddAuditLog(currentUser, 'export', 'تصدير نسخة احتياطية سحابية كاملة لكافة بيانات ومستندات وقضايا المؤسسة', {
+        module: 'الإعدادات والنسخ الاحتياطي',
+        actionLabel: 'تصدير نسخة احتياطية',
+        entityType: 'backup',
+        entityId: `backup-${todayStr}`,
+        entityLabel: `Romeih_Law_Firm_Full_Backup_${todayStr}_${timeStr}.json`
+      });
       alert('✅ تم تصدير وتحميل ملف النسخة الاحتياطية الشاملة بنجاح وتأمينه على جهازك.');
     } catch (err: any) {
       console.error('Export backup error:', err);
@@ -402,7 +384,14 @@ export default function SettingsPanel({
       onAddAuditLog(
         currentUser,
         'restore',
-        `استعادة نسخة احتياطية كاملة للمؤسسة صادرة بتاريخ: ${restoreModalData.summary.exportDate} بواسطة: ${restoreModalData.summary.exportedBy}`
+        `استعادة نسخة احتياطية كاملة للمؤسسة صادرة بتاريخ: ${restoreModalData.summary.exportDate} بواسطة: ${restoreModalData.summary.exportedBy}`,
+        {
+          module: 'الإعدادات والنسخ الاحتياطي',
+          actionLabel: 'استعادة نسخة احتياطية',
+          entityType: 'backup',
+          entityId: 'full_restore',
+          entityLabel: `${restoreModalData.summary.casesCount} قضية — ${restoreModalData.summary.clientsCount} موكل`
+        }
       );
 
       setImportSuccess(true);
@@ -430,7 +419,13 @@ export default function SettingsPanel({
       const doubleCheck = window.prompt('لتأكيد الحذف النهائي، اكتب الكلمة التالية في المربع المخصص: "حذف نهائي"');
       if (doubleCheck === 'حذف نهائي') {
         localStorage.clear();
-        onAddAuditLog(currentUser, 'delete', 'إجراء تصفير أمني كامل وإعادة ضبط النظام لإعدادات المصنع المبدئية');
+        onAddAuditLog(currentUser, 'delete', 'إجراء تصفير أمني كامل وإعادة ضبط النظام لإعدادات المصنع المبدئية', {
+          module: 'الإعدادات والنسخ الاحتياطي',
+          actionLabel: 'تصفير النظام',
+          entityType: 'settings',
+          entityId: 'hard_reset',
+          entityLabel: 'إعادة ضبط النظام'
+        });
         alert('تم تصفير النظام بالكامل بنجاح. سيتم الآن تحديث الصفحة لتحميل البيانات التأسيسية.');
         window.location.reload();
       } else {
@@ -460,7 +455,13 @@ export default function SettingsPanel({
           if (passwordInput === '199311') {
             setIsUnlocked(true);
             localStorage.setItem('romeih_settings_unlocked', 'true');
-            onAddAuditLog(currentUser, 'login', 'الولوج المصرح للوحة إعدادات التهيئة العامة بكلمة سر الإدارة العليا');
+            onAddAuditLog(currentUser, 'view', 'فتح لوحة إعدادات التهيئة العامة للإدارة العليا', {
+              module: 'الإعدادات والنسخ الاحتياطي',
+              actionLabel: 'فتح إعدادات الإدارة',
+              entityType: 'settings',
+              entityId: 'settings_unlock',
+              entityLabel: 'بوابة التهيئة الإدارية'
+            });
           } else {
             setPasswordError('كلمة السر غير صحيحة! يرجى التأكد وإعادة المحاولة.');
           }
@@ -698,26 +699,26 @@ export default function SettingsPanel({
             <div className="bg-slate-50 border-b border-slate-100 p-4 px-6 flex items-center justify-between">
               <span className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-amber-500" />
-                تعيين وتفويض المدير العام والمسؤول الأول للمؤسسة
+                هوية المدير العام للمؤسسة وتفويض إدارة النظام
               </span>
             </div>
 
             <div className="p-6 space-y-5">
               <p className="text-xs text-slate-500 leading-relaxed">
-                من خلال هذا القسم الحساس والمحمي بكلمة المرور الأمنية، يمكنك تعيين أو تفويض محامٍ مسجل في النظام ليتولى رتبة وصلاحيات <strong>المدير العام للمؤسسة</strong>، أو تعديل البيانات التعريفية المعروضة للمدير العام الحالي.
+                تعكس الحقول التالية الهوية الرسمية الثابتة لـ<strong>المدير العام للمؤسسة</strong> المحفوظة مركزياً في قاعدة البيانات وتظهر لجميع المستخدمين بغض النظر عن الحساب المسجل دخوله، دون التأثير على أسماء أو صلاحيات حسابات المستخدمين.
               </p>
 
-              {/* 1. Quick Assign From Users list if available */}
+              {/* 1. Quick Admin Role Delegation From Users list if available */}
               {users.length > 0 && (
                 <div className="bg-amber-50/50 border border-amber-200/60 p-4 rounded-xl space-y-3">
-                  <span className="text-xs font-bold text-amber-800 block">تفويض وتعيين سريع من قائمة المستخدمين النشطين:</span>
+                  <span className="text-xs font-bold text-amber-800 block">تفويض صلاحيات إدارة النظام لمستخدم (لا يغيّر هوية المدير العام للمؤسسة):</span>
                   <div className="flex flex-col sm:flex-row gap-3">
                     <select
                       value={selectedDirectorId}
                       onChange={(e) => setSelectedDirectorId(e.target.value)}
                       className="flex-1 bg-white border border-slate-200 rounded-lg py-2 px-3 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                     >
-                      <option value="">-- اختر مستخدم لتفويضه كمدير عام --</option>
+                      <option value="">-- اختر حساب مستخدم لتفويض صلاحيات الإدارة --</option>
                       {users.map(u => (
                         <option key={u.id} value={u.id}>
                           {u.fullName} ({u.title || u.role}) - {u.phone}
@@ -729,7 +730,7 @@ export default function SettingsPanel({
                       onClick={() => handleAssignDirectorFromUsers(selectedDirectorId)}
                       className="bg-slate-900 hover:bg-slate-800 text-amber-400 font-extrabold text-xs py-2 px-4 rounded-lg shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                     >
-                      تأكيد التعيين والتفويض
+                      تأكيد تفويض الإدارة
                     </button>
                   </div>
                 </div>
@@ -738,7 +739,7 @@ export default function SettingsPanel({
               {/* 2. Manual Fields for General Director Profile details */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-500 block">اسم المدير العام الافتراضي</label>
+                  <label className="text-[11px] font-bold text-slate-500 block">اسم المدير العام للمؤسسة</label>
                   <input
                     type="text"
                     value={generalDirectorName}
@@ -779,15 +780,20 @@ export default function SettingsPanel({
             <div className="bg-slate-50 p-4 border-t border-slate-100 flex items-center justify-end px-6">
               <button
                 type="button"
-                onClick={() => {
-                  localStorage.setItem('romeih_general_director_name', generalDirectorName);
-                  localStorage.setItem('romeih_general_director_title', generalDirectorTitle);
-                  localStorage.setItem('romeih_general_director_phone', generalDirectorPhone);
-                  localStorage.setItem('romeih_general_director_email', generalDirectorEmail);
+                onClick={async () => {
+                  const normalizedName = generalDirectorName.trim() || DEFAULT_GENERAL_DIRECTOR.name;
+                  const normalizedTitle = generalDirectorTitle.trim() || DEFAULT_GENERAL_DIRECTOR.title;
+                  const normalizedPhone = generalDirectorPhone.trim() || DEFAULT_GENERAL_DIRECTOR.phone;
+                  const normalizedEmail = generalDirectorEmail.trim() || DEFAULT_GENERAL_DIRECTOR.email;
+
+                  localStorage.setItem('romeih_general_director_name', normalizedName);
+                  localStorage.setItem('romeih_general_director_title', normalizedTitle);
+                  localStorage.setItem('romeih_general_director_phone', normalizedPhone);
+                  localStorage.setItem('romeih_general_director_email', normalizedEmail);
                   localStorage.setItem('romeih_general_director_assigned', 'true');
                   
                   if (onUpdateSettings) {
-                    onUpdateSettings({
+                    await onUpdateSettings({
                       id: 'office_settings',
                       officeName,
                       officeSubtitle,
@@ -797,39 +803,25 @@ export default function SettingsPanel({
                       numberingSystem,
                       tplSession,
                       tplTask,
-                      generalDirectorName,
-                      generalDirectorTitle,
-                      generalDirectorPhone,
-                      generalDirectorEmail,
+                      generalDirectorName: normalizedName,
+                      generalDirectorTitle: normalizedTitle,
+                      generalDirectorPhone: normalizedPhone,
+                      generalDirectorEmail: normalizedEmail,
                       isSystemUnlocked: true,
-                      isDirectorAssigned: true
+                      isDirectorAssigned: true,
+                      directorIdentityVersion: GENERAL_DIRECTOR_IDENTITY_VERSION
                     }).catch(err => console.error("Failed to update settings in Firestore:", err));
                   }
 
-                  // Also look for director in users to synchronize
-                  const updatedUsers = users.map(u => {
-                    if (u.role === 'admin' || u.id === selectedDirectorId) {
-                      return {
-                        ...u,
-                        fullName: generalDirectorName,
-                        title: generalDirectorTitle,
-                        phone: generalDirectorPhone,
-                        email: generalDirectorEmail
-                      };
-                    }
-                    return u;
+                  onAddAuditLog(currentUser, 'settings', 'تحديث بيانات ملف المدير العام للمؤسسة في الإعدادات المركزية', {
+                    module: 'الإعدادات والنسخ الاحتياطي',
+                    actionLabel: 'تحديث ملف المدير العام',
+                    entityType: 'settings',
+                    entityId: 'general_director',
+                    entityLabel: normalizedName,
+                    dedupeKey: `settings-director-${currentUser?.id || 'admin'}`
                   });
-                  
-                  // Now update those modified users back to Firestore!
-                  updatedUsers.forEach(u => {
-                    const orig = users.find(o => o.id === u.id);
-                    if (orig && (orig.fullName !== u.fullName || orig.title !== u.title || orig.phone !== u.phone || orig.email !== u.email)) {
-                      onUpdateUser(u).catch(err => console.error("Failed to update director user:", err));
-                    }
-                  });
-                  
-                  onAddAuditLog(currentUser, 'edit', 'تحديث بيانات ملف المدير العام للمؤسسة من لوحة التحكم');
-                  alert('تم حفظ وتحديث بيانات المدير العام للمؤسسة بنجاح!');
+                  alert('تم حفظ وتحديث بيانات المدير العام للمؤسسة مركزياً بنجاح!');
                   onDataReloadNeeded();
                 }}
                 className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs py-2 px-6 rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5"

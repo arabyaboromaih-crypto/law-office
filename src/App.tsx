@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  User, Case, Client, Company, HearingSession, AuditLog, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType 
+  User, Case, Client, Company, HearingSession, AuditLog, AuditActionType, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, ServiceTicket 
 } from './types';
 import { 
   initialUsers as seedUsers,
@@ -55,6 +55,30 @@ import {
 } from './utils/hearingSync';
 import { toEn, toAr } from './utils/arabicNumbers';
 import { navigationManager, useBackHandler } from './utils/navigationManager';
+import {
+  recordUserActivity,
+  ActivityLogExtras,
+  getCaseDisplayLabel,
+  diffCases,
+  diffSessions,
+  diffClients,
+  diffCompanies,
+  diffUsers,
+  diffTasks,
+  diffRequestNotices,
+  diffAgendaTickets,
+  diffServiceTickets,
+  diffOfficeSettings,
+  getRoleLabelAr,
+  syncRegisteredUsersDirectory,
+  setActiveActivityActor
+} from './utils/activityLogger';
+import {
+  DEFAULT_GENERAL_DIRECTOR,
+  GENERAL_DIRECTOR_IDENTITY_VERSION,
+  resolveGeneralDirector,
+  syncGeneralDirectorToLocalCache
+} from './utils/directorIdentity';
 
 // Firebase Sync Utilities
 import { 
@@ -63,11 +87,13 @@ import {
   updateFirestoreDoc, 
   deleteFirestoreDoc,
   getFirestoreDocs,
+  syncCentralOfficeSettingsDoc,
   saveRequestNoticeDoc,
   saveRequestNoticeAttachmentsDoc,
   saveAgendaTicketDoc,
   updateAgendaTicketStatusDoc,
-  deleteAgendaTicketDoc
+  deleteAgendaTicketDoc,
+  saveServiceTicketDoc
 } from './services/dbSync';
 import { reconnectFirestore } from './services/firebase';
 
@@ -93,10 +119,12 @@ export default function App() {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [requestsNotices, setRequestsNotices] = useState<RequestNoticeRecord[]>([]);
   const [agendaTickets, setAgendaTickets] = useState<AgendaTicket[]>([]);
+  const [serviceTickets, setServiceTickets] = useState<ServiceTicket[]>([]);
   const [isUsersLoaded, setIsUsersLoaded] = useState(false);
   const [isCasesLoaded, setIsCasesLoaded] = useState(false);
   const [isSessionsLoaded, setIsSessionsLoaded] = useState(false);
   const [isRequestsNoticesLoaded, setIsRequestsNoticesLoaded] = useState(false);
+  const [isServiceTicketsLoaded, setIsServiceTicketsLoaded] = useState(false);
 
   const sessionsRef = useRef(sessions);
   useEffect(() => {
@@ -111,7 +139,41 @@ export default function App() {
   const usersRef = useRef(users);
   useEffect(() => {
     usersRef.current = users;
+    syncRegisteredUsersDirectory(users);
   }, [users]);
+
+  const clientsRef = useRef(clients);
+  useEffect(() => {
+    clientsRef.current = clients;
+  }, [clients]);
+
+  const companiesRef = useRef(companies);
+  useEffect(() => {
+    companiesRef.current = companies;
+  }, [companies]);
+
+  const tasksRef = useRef(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const requestsNoticesRef = useRef(requestsNotices);
+  useEffect(() => {
+    requestsNoticesRef.current = requestsNotices;
+  }, [requestsNotices]);
+
+  const agendaTicketsRef = useRef(agendaTickets);
+  useEffect(() => {
+    agendaTicketsRef.current = agendaTickets;
+  }, [agendaTickets]);
+
+  const serviceTicketsRef = useRef(serviceTickets);
+  useEffect(() => {
+    serviceTicketsRef.current = serviceTickets;
+  }, [serviceTickets]);
+
+  const officeSettingsRef = useRef<any>(null);
+  const hasNormalizedDirectorSettingsRef = useRef(false);
 
   const defaultSettings = useMemo(() => ({
     id: 'office_settings',
@@ -123,15 +185,17 @@ export default function App() {
     numberingSystem: 'arabic',
     tplSession: 'السلام عليكم ورحمة الله وبركاته، نحيط سيادتكم علماً بأن لديكم جلسة قضائية قادمة يوم {date} في تمام الساعة {time} أمام محكمة {court} (دائرة {circuit}). نرجو الاستعداد المالي والفني اللازم. شاكرين لثقتكم بمؤسسة رميح للمحاماة.',
     tplTask: 'عزيزي الأستاذ {lawyer}، تم إسناد المهمة التالية لسيادتكم: [{taskNumber}] - "{title}". تاريخ التنفيذ المطلوب: {executionDate}. يرجى المتابعة وتسجيل الإجراء على البوابة فور الإتمام.',
-    generalDirectorName: 'الأستاذ عربي رميح',
-    generalDirectorTitle: 'المدير العام ومدير المؤسسة',
-    generalDirectorPhone: '01143472682',
-    generalDirectorEmail: 'araby@romeih-law.com',
+    generalDirectorName: DEFAULT_GENERAL_DIRECTOR.name,
+    generalDirectorTitle: DEFAULT_GENERAL_DIRECTOR.title,
+    generalDirectorPhone: DEFAULT_GENERAL_DIRECTOR.phone,
+    generalDirectorEmail: DEFAULT_GENERAL_DIRECTOR.email,
     isSystemUnlocked: true,
-    isDirectorAssigned: true
+    isDirectorAssigned: true,
+    directorIdentityVersion: GENERAL_DIRECTOR_IDENTITY_VERSION
   }), []);
 
   const [officeSettings, setOfficeSettings] = useState<any>(null);
+  const generalDirector = useMemo(() => resolveGeneralDirector(officeSettings), [officeSettings]);
 
   const [officeName, setOfficeName] = useState(() => {
     return localStorage.getItem('romeih_office_name') || 'مؤسسة رميح للمحاماة والاستشارات القانونية';
@@ -143,8 +207,12 @@ export default function App() {
 
   // Session user state to track currently logged-in user session
   const [sessionUser, setSessionUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('romeih_current_user');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem('romeih_current_user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
 
   // Helper setter to update session state
@@ -164,7 +232,43 @@ export default function App() {
   const currentUserRef = useRef<User | null>(currentUser);
   useEffect(() => {
     currentUserRef.current = currentUser;
+    setActiveActivityActor(currentUser);
   }, [currentUser]);
+
+  // Resolves the live executing user from Firestore-synced refs rather than stale React closures or localStorage caches
+  const getLiveActingUser = (candidate?: Partial<User> | null): User | null => {
+    const activeUsers = usersRef.current;
+    const candidateId = typeof candidate?.id === 'string' ? candidate.id.trim() : '';
+    if (candidateId && candidateId !== 'system') {
+      const matched = activeUsers.find(u => u.id === candidateId);
+      if (matched && matched.status !== 'suspended') {
+        return sanitizeAndMigrateUserPermissions(matched);
+      }
+      if (candidate?.fullName || candidate?.username) {
+        return candidate as User;
+      }
+    }
+
+    const refActor = currentUserRef.current;
+    if (refActor?.id && refActor.id !== 'system') {
+      const matchedRef = activeUsers.find(u => u.id === refActor.id);
+      if (matchedRef && matchedRef.status !== 'suspended') {
+        return sanitizeAndMigrateUserPermissions(matchedRef);
+      }
+      return refActor;
+    }
+
+    if (currentUser?.id) return currentUser;
+
+    if (sessionUser?.id && isUsersLoaded) {
+      const matchedSess = activeUsers.find(u => u.id === sessionUser.id);
+      if (matchedSess && matchedSess.status !== 'suspended') {
+        return sanitizeAndMigrateUserPermissions(matchedSess);
+      }
+    }
+
+    return null;
+  };
 
   // System Activation States (Always unlocked by default per user request)
   const [isSystemUnlocked, setIsSystemUnlocked] = useState(true);
@@ -507,6 +611,18 @@ export default function App() {
             const activeCasesForDedupe = casesRef.current.length > 0 ? casesRef.current : undefined;
             finalItems = deduplicateSessions(items as unknown as HearingSession[], activeCasesForDedupe) as unknown as T[];
             sessionsRef.current = finalItems as unknown as HearingSession[];
+          } else if (collectionName === 'clients') {
+            clientsRef.current = finalItems as unknown as Client[];
+          } else if (collectionName === 'companies') {
+            companiesRef.current = finalItems as unknown as Company[];
+          } else if (collectionName === 'tasks') {
+            tasksRef.current = finalItems as unknown as LegalTask[];
+          } else if (collectionName === 'requests_notices') {
+            requestsNoticesRef.current = finalItems as unknown as RequestNoticeRecord[];
+          } else if (collectionName === 'agenda_tickets') {
+            agendaTicketsRef.current = finalItems as unknown as AgendaTicket[];
+          } else if (collectionName === 'service_tickets') {
+            serviceTicketsRef.current = finalItems as unknown as ServiceTicket[];
           }
           setter(finalItems);
           if (onLoaded) onLoaded();
@@ -530,32 +646,58 @@ export default function App() {
     syncCollection('notifications', setNotifications, seedNotifications);
     syncCollection('requests_notices', setRequestsNotices, [] as RequestNoticeRecord[], () => setIsRequestsNoticesLoaded(true));
     syncCollection('agenda_tickets', setAgendaTickets, [] as AgendaTicket[]);
+    syncCollection('service_tickets', setServiceTickets, [] as ServiceTicket[], () => setIsServiceTicketsLoaded(true));
     syncCollection<any>('settings', (items) => {
       const list = Array.isArray(items) ? items : [];
-      const savedSettings = list.find(i => i.id === 'office_settings') || defaultSettings;
+      const rawSettings = list.find(i => i.id === 'office_settings');
+      const needsDirectorMigration =
+        !rawSettings ||
+        !rawSettings.directorIdentityVersion ||
+        Number(rawSettings.directorIdentityVersion) < GENERAL_DIRECTOR_IDENTITY_VERSION ||
+        !(typeof rawSettings.generalDirectorName === 'string' && rawSettings.generalDirectorName.trim());
+
+      const savedSettings = needsDirectorMigration
+        ? {
+            ...defaultSettings,
+            ...(rawSettings || {}),
+            id: 'office_settings',
+            generalDirectorName: DEFAULT_GENERAL_DIRECTOR.name,
+            generalDirectorTitle: DEFAULT_GENERAL_DIRECTOR.title,
+            generalDirectorPhone: (rawSettings?.generalDirectorPhone || '').trim() || DEFAULT_GENERAL_DIRECTOR.phone,
+            generalDirectorEmail: (rawSettings?.generalDirectorEmail || '').trim() || DEFAULT_GENERAL_DIRECTOR.email,
+            isSystemUnlocked: rawSettings?.isSystemUnlocked !== false,
+            isDirectorAssigned: true,
+            directorIdentityVersion: GENERAL_DIRECTOR_IDENTITY_VERSION
+          }
+        : rawSettings;
+
+      if (needsDirectorMigration && !hasNormalizedDirectorSettingsRef.current) {
+        hasNormalizedDirectorSettingsRef.current = true;
+        syncCentralOfficeSettingsDoc(savedSettings).catch((err) => {
+          console.error('Failed to initialize central General Director settings in Firestore:', err);
+        });
+      }
+
+      officeSettingsRef.current = savedSettings;
       setOfficeSettings(savedSettings);
       
-      setOfficeName(savedSettings.officeName);
-      setOfficeSubtitle(savedSettings.officeSubtitle);
+      setOfficeName(savedSettings.officeName || defaultSettings.officeName);
+      setOfficeSubtitle(savedSettings.officeSubtitle || defaultSettings.officeSubtitle);
       setNumberingSystem(savedSettings.numberingSystem || 'arabic');
       setIsSystemUnlocked(savedSettings.isSystemUnlocked !== false);
       setIsDirectorAssigned(savedSettings.isDirectorAssigned !== false);
       
-      // Mirror to localStorage for backwards-compatible utilities (e.g. toAr)
-      localStorage.setItem('romeih_office_name', savedSettings.officeName);
-      localStorage.setItem('romeih_office_subtitle', savedSettings.officeSubtitle);
+      // Mirror to localStorage for backwards-compatible utilities (e.g. toAr, printable reports)
+      localStorage.setItem('romeih_office_name', savedSettings.officeName || defaultSettings.officeName);
+      localStorage.setItem('romeih_office_subtitle', savedSettings.officeSubtitle || defaultSettings.officeSubtitle);
       localStorage.setItem('romeih_office_address', savedSettings.officeAddress || '');
       localStorage.setItem('romeih_office_whatsapp', savedSettings.officeWhatsapp || '');
       localStorage.setItem('romeih_office_email', savedSettings.officeEmail || '');
       localStorage.setItem('romeih_numbering_system', savedSettings.numberingSystem || 'arabic');
       localStorage.setItem('romeih_tpl_session', savedSettings.tplSession || '');
       localStorage.setItem('romeih_tpl_task', savedSettings.tplTask || '');
-      localStorage.setItem('romeih_general_director_name', savedSettings.generalDirectorName || 'الأستاذ عربي رميح');
-      localStorage.setItem('romeih_general_director_title', savedSettings.generalDirectorTitle || 'المدير العام ومدير المؤسسة');
-      localStorage.setItem('romeih_general_director_phone', savedSettings.generalDirectorPhone || '');
-      localStorage.setItem('romeih_general_director_email', savedSettings.generalDirectorEmail || '');
-      localStorage.setItem('romeih_general_director_assigned', savedSettings.isDirectorAssigned ? 'true' : 'false');
-      localStorage.setItem('romeih_settings_unlocked', savedSettings.isSystemUnlocked ? 'true' : 'false');
+      syncGeneralDirectorToLocalCache(resolveGeneralDirector(savedSettings));
+      localStorage.setItem('romeih_settings_unlocked', savedSettings.isSystemUnlocked !== false ? 'true' : 'false');
       
       window.dispatchEvent(new Event('storage'));
     }, [defaultSettings]);
@@ -917,56 +1059,100 @@ export default function App() {
   }, [cases, users, isSessionsLoaded, isCasesLoaded]);
 
   const handleSetTasks = async (value: React.SetStateAction<LegalTask[]>) => {
-    const nextTasks = typeof value === 'function' ? value(tasks) : value;
+    const prevTasksSnapshot = tasksRef.current.length > 0 ? tasksRef.current : tasks;
+    const nextTasks = typeof value === 'function' ? value(prevTasksSnapshot) : value;
+    tasksRef.current = nextTasks;
     setTasks(nextTasks);
 
     if (isSyncingRef.current) return;
 
+    const actingUser = getLiveActingUser();
+
     try {
-      const deleted = tasks.filter(t => !nextTasks.some(nt => nt.id === t.id));
+      const deleted = prevTasksSnapshot.filter(t => !nextTasks.some(nt => nt.id === t.id));
       for (const t of deleted) {
         await deleteFirestoreDoc('tasks', t.id);
+        if (actingUser) {
+          await addAuditLog(actingUser, 'delete', `حذف المهمة (${t.taskNumber || t.id}) — "${t.title}"`, {
+            module: 'المهام',
+            actionLabel: 'حذف مهمة',
+            entityType: 'task',
+            entityId: t.id,
+            entityLabel: `${t.taskNumber || t.id} — ${t.title}`,
+            ...(t.caseId ? { caseId: t.caseId } : {})
+          });
+        }
       }
 
-      const added = nextTasks.filter(nt => !tasks.some(t => t.id === nt.id));
+      const added = nextTasks.filter(nt => !prevTasksSnapshot.some(t => t.id === nt.id));
       for (const t of added) {
         await addFirestoreDoc('tasks', t, t.id);
+        if (actingUser) {
+          const info = diffTasks(undefined, t);
+          await addAuditLog(actingUser, info.actionType, info.details, {
+            module: 'المهام',
+            actionLabel: info.actionLabel,
+            entityType: 'task',
+            entityId: t.id,
+            entityLabel: `${t.taskNumber || t.id} — ${t.title}`,
+            ...(t.caseId ? { caseId: t.caseId } : {}),
+            changes: info.changes
+          });
+        }
       }
 
       const updated = nextTasks.filter(nt => {
-        const orig = tasks.find(t => t.id === nt.id);
+        const orig = prevTasksSnapshot.find(t => t.id === nt.id);
         return orig && JSON.stringify(orig) !== JSON.stringify(nt);
       });
       for (const t of updated) {
+        const orig = prevTasksSnapshot.find(o => o.id === t.id);
         await updateFirestoreDoc('tasks', t.id, t);
+        if (actingUser) {
+          const info = diffTasks(orig, t);
+          await addAuditLog(actingUser, info.actionType, info.details, {
+            module: 'المهام',
+            actionLabel: info.actionLabel,
+            entityType: 'task',
+            entityId: t.id,
+            entityLabel: `${t.taskNumber || t.id} — ${t.title}`,
+            ...(t.caseId || orig?.caseId ? { caseId: t.caseId || orig?.caseId } : {}),
+            changes: info.changes
+          });
+        }
       }
     } catch (err) {
       console.error("Failed to sync task change to Firestore:", err);
     }
   };
 
-  // Log action inside Audit Trails helper
-  const addAuditLog = async (user: User, actionType: 'login' | 'logout' | 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'failed_login' | 'unauthorized_access', details: string) => {
-    const newLog: AuditLog = {
-      id: `log-${Date.now()}`,
-      username: user.phone,
-      fullName: user.fullName,
-      actionType,
-      details,
-      timestamp: new Date().toISOString(),
-      deviceInfo: (navigator.userAgent || '').includes('Mobi') ? 'هاتف محمول (رول الميدان)' : 'كمبيوتر المكتب المكتبي (المتصفح الأمني)'
-    };
-    try {
-      await addFirestoreDoc('auditLogs', newLog, newLog.id);
-    } catch (err) {
-      console.error("Failed to add audit log:", err);
-    }
+  // Log action inside unified User Activity Log
+  const addAuditLog = async (
+    user: Partial<User> | null | undefined,
+    actionType: AuditActionType,
+    details: string,
+    extras?: ActivityLogExtras
+  ) => {
+    const resolvedActor = getLiveActingUser(user) || user;
+    await recordUserActivity(resolvedActor, actionType, details, extras);
   };
 
   // Auth Handlers
   const handleLoginSuccess = (user: User) => {
-    setCurrentUser(user);
-    addAuditLog(user, 'login', 'تسجيل دخول ناجح إلى بوابة الأنظمة القضائية للمؤسسة');
+    const liveUser = usersRef.current.find(u => u.id === user.id) || user;
+    const sanitized = sanitizeAndMigrateUserPermissions(liveUser);
+    currentUserRef.current = sanitized;
+    setActiveActivityActor(sanitized);
+    localStorage.setItem('romeih_current_user', JSON.stringify(sanitized));
+    setCurrentUser(sanitized);
+    addAuditLog(sanitized, 'login', `تسجيل دخول ناجح إلى النظام باسم ${sanitized.fullName} (${sanitized.title || getRoleLabelAr(sanitized.role)})`, {
+      module: 'المصادقة والدخول',
+      actionLabel: 'تسجيل دخول',
+      entityType: 'session',
+      entityId: sanitized.id,
+      entityLabel: sanitized.fullName,
+      dedupeKey: `login-${sanitized.id}`
+    });
   };
 
   const handleInitializationComplete = async (newDirector: User) => {
@@ -978,8 +1164,16 @@ export default function App() {
       setIsSystemUnlocked(true);
       setIsDirectorAssigned(true);
       
+      currentUserRef.current = newDirector;
+      setActiveActivityActor(newDirector);
       setCurrentUser(newDirector);
-      await addAuditLog(newDirector, 'add', `تهيئة وتفعيل النظام القضائي الموحد لأول مرة بنجاح، وتعيين المدير العام: ${newDirector.fullName}`);
+      await addAuditLog(newDirector, 'add', `تهيئة وتفعيل النظام القضائي الموحد لأول مرة بنجاح، وتعيين حساب الإدارة: ${newDirector.fullName}`, {
+        module: 'الإعدادات والنسخ الاحتياطي',
+        actionLabel: 'تهيئة النظام',
+        entityType: 'user',
+        entityId: newDirector.id,
+        entityLabel: newDirector.fullName
+      });
     } catch (err) {
       console.error("Failed to complete system initialization:", err);
       alert("حدث خطأ أثناء حفظ بيانات التهيئة. يرجى مراجعة الخادم.");
@@ -994,24 +1188,64 @@ export default function App() {
       } else {
         await addFirestoreDoc('users', newUser, newUser.id);
       }
-      await addAuditLog(newUser, 'add', `تفعيل واستكمال تدوين حساب المحامي/الموظف مأذون التسجيل مسبقاً: ${newUser.fullName}`);
+      await addAuditLog(newUser, 'add', `تفعيل واستكمال تسجيل حساب: ${newUser.fullName}`, {
+        module: 'المستخدمين والصلاحيات',
+        actionLabel: 'تفعيل حساب',
+        entityType: 'user',
+        entityId: newUser.id,
+        entityLabel: newUser.fullName
+      });
     } catch (err) {
       console.error("Failed to register user:", err);
     }
   };
 
   const handleUpdateSettings = async (updated: any) => {
+    const prevSettings = officeSettingsRef.current || officeSettings || defaultSettings;
+    const actingUser = getLiveActingUser();
+    const payloadToSave = {
+      ...prevSettings,
+      ...updated,
+      id: 'office_settings',
+      directorIdentityVersion: GENERAL_DIRECTOR_IDENTITY_VERSION
+    };
     try {
-      await updateFirestoreDoc('settings', 'office_settings', updated);
+      await syncCentralOfficeSettingsDoc(payloadToSave);
+      officeSettingsRef.current = payloadToSave;
+      setOfficeSettings(payloadToSave);
+      syncGeneralDirectorToLocalCache(resolveGeneralDirector(payloadToSave));
+      if (actingUser) {
+        const changes = diffOfficeSettings(prevSettings, payloadToSave);
+        await addAuditLog(actingUser, 'settings', 'تحديث إعدادات المؤسسة وقوالب الرسائل وتفضيلات النظام', {
+          module: 'الإعدادات والنسخ الاحتياطي',
+          actionLabel: 'تعديل إعدادات',
+          entityType: 'settings',
+          entityId: 'office_settings',
+          entityLabel: payloadToSave?.officeName || 'إعدادات النظام',
+          changes,
+          dedupeKey: `settings-office-${actingUser.id}`
+        });
+      }
     } catch (err) {
       console.error("Failed to update settings in Firestore:", err);
     }
   };
 
   const handleLogout = () => {
-    const userToLog = currentUser || sessionUser;
+    const userToLog = getLiveActingUser();
+    // Synchronously clear active actor & cached session BEFORE clearing state so no late callbacks leak the previous account
+    currentUserRef.current = null;
+    setActiveActivityActor(null);
+    localStorage.removeItem('romeih_current_user');
     if (userToLog) {
-      addAuditLog(userToLog, 'logout', 'تسجيل خروج آمن وإغلاق جلسة العمل للمحامين');
+      addAuditLog(userToLog, 'logout', `تسجيل خروج آمن وإغلاق جلسة العمل للمستخدم ${userToLog.fullName}`, {
+        module: 'المصادقة والدخول',
+        actionLabel: 'تسجيل خروج',
+        entityType: 'session',
+        entityId: userToLog.id,
+        entityLabel: userToLog.fullName,
+        dedupeKey: `logout-${userToLog.id}`
+      });
     }
     setSessionUser(null);
   };
@@ -1034,7 +1268,8 @@ export default function App() {
 
   // Case updates handlers
   const handleAddCase = async (newCase: Case) => {
-    if (!currentUser) {
+    const actingUser = getLiveActingUser();
+    if (!actingUser) {
       throw new Error('تعذر حفظ القضية: يرجى تسجيل الدخول أولاً');
     }
     
@@ -1151,7 +1386,16 @@ export default function App() {
 
       setCases(nextCasesList);
 
-      await addAuditLog(currentUser, 'add', `تقييد دعوى جديدة برقم أول درجة: ${newCase.caseNumberFirstInstance} لسنة ${newCase.caseYearFirstInstance} أمام محكمة ${newCase.court}`);
+      const addedCaseInfo = diffCases(undefined, newCase);
+      await addAuditLog(actingUser, addedCaseInfo.actionType, addedCaseInfo.details, {
+        module: addedCaseInfo.module,
+        actionLabel: addedCaseInfo.actionLabel,
+        entityType: 'case',
+        entityId: newCase.id,
+        caseId: newCase.id,
+        entityLabel: getCaseDisplayLabel(newCase),
+        changes: addedCaseInfo.changes
+      });
     } catch (err) {
       console.error("Failed to add case:", err);
       throw err;
@@ -1159,10 +1403,13 @@ export default function App() {
   };
 
   const handleUpdateCase = async (updated: Case) => {
-    const actingUser = currentUser || currentUserRef.current || sessionUser;
+    const actingUser = getLiveActingUser();
     if (!actingUser) {
       throw new Error('تعذر حفظ تعديلات القضية: يرجى تسجيل الدخول أولاً');
     }
+
+    const prevCasesList = casesRef.current.length > 0 ? casesRef.current : cases;
+    const prevCaseSnapshot = prevCasesList.find(c => c.id === updated.id);
 
     try {
       const isReferred = !!updated.isInvestigationActive && isCaseReferredToCourt(updated);
@@ -1179,7 +1426,7 @@ export default function App() {
       }
 
       await updateFirestoreDoc('cases', caseToSave.id, caseToSave);
-      const nextCasesList = (casesRef.current.length > 0 ? casesRef.current : cases).map(c => c.id === caseToSave.id ? caseToSave : c);
+      const nextCasesList = prevCasesList.map(c => c.id === caseToSave.id ? caseToSave : c);
       casesRef.current = nextCasesList;
       setCases(nextCasesList);
 
@@ -1323,7 +1570,37 @@ export default function App() {
         }
       }
 
-      await addAuditLog(actingUser, 'edit', `تحديث بيانات ومستندات القضية رقم: ${caseToSave.caseNumberFirstInstance} لصالح الموكل: ${caseToSave.clientName}`);
+      const caseDiff = diffCases(prevCaseSnapshot, caseToSave);
+      const prevTrailLen = ((prevCaseSnapshot as any)?.auditTrail || []).length;
+      const nextTrailLen = ((caseToSave as any)?.auditTrail || []).length;
+      const latestTrailEntry = nextTrailLen > prevTrailLen ? ((caseToSave as any).auditTrail || [])[nextTrailLen - 1] : null;
+      const isDuplicateTrailOnly =
+        prevCaseSnapshot &&
+        caseDiff.changes.length === 0 &&
+        !!latestTrailEntry &&
+        [
+          'إرفاق مستندات',
+          'حذف مستند',
+          'إضافة ملاحظة',
+          'حذف ملاحظة',
+          'تعديل ملف',
+          'إضافة جلسة',
+          'حذف جلسة',
+          'سند قبض',
+          'تسجيل مصروفات',
+        ].includes(latestTrailEntry.action);
+
+      if (!isDuplicateTrailOnly) {
+        await addAuditLog(actingUser, caseDiff.actionType, caseDiff.details, {
+          module: caseDiff.module,
+          actionLabel: caseDiff.actionLabel,
+          entityType: 'case',
+          entityId: caseToSave.id,
+          caseId: caseToSave.id,
+          entityLabel: getCaseDisplayLabel(caseToSave),
+          changes: caseDiff.changes
+        });
+      }
     } catch (err) {
       console.error("Failed to update case:", err);
       throw err;
@@ -1331,8 +1608,9 @@ export default function App() {
   };
 
   const handleArchiveCase = async (caseId: string, reason: string, notes: string) => {
-    if (!currentUser) return;
-    const targetCase = cases.find(c => c.id === caseId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const targetCase = (casesRef.current.length > 0 ? casesRef.current : cases).find(c => c.id === caseId);
     if (!targetCase) return;
 
     try {
@@ -1344,39 +1622,65 @@ export default function App() {
         archiveNotes: notes
       };
       await updateFirestoreDoc('cases', caseId, updatedCase);
-      await addAuditLog(currentUser, 'archive', `ترحيل القضية رقم: ${targetCase.caseNumberFirstInstance} إلى أرشيف القضايا المغلقة لسبب: ${reason}`);
+      await addAuditLog(actingUser, 'archive', `أرشفة ${getCaseDisplayLabel(targetCase)} — السبب: ${reason}`, {
+        module: 'القضايا',
+        actionLabel: 'أرشفة قضية',
+        entityType: 'case',
+        entityId: targetCase.id,
+        caseId: targetCase.id,
+        entityLabel: getCaseDisplayLabel(targetCase),
+        changes: [
+          { field: 'isArchived', label: 'حالة الأرشفة', before: 'نشطة', after: `مؤرشفة (${reason})` }
+        ]
+      });
     } catch (err) {
       console.error("Failed to archive case:", err);
       throw err;
     }
   };
 
-  const handleDeleteCase = (caseId: string, reason: string, passwordConfirm: string): boolean => {
-    if (!currentUser) return false;
-    const targetCase = cases.find(c => c.id === caseId);
+  const handleDeleteCase = (caseId: string, reason: string, _passwordConfirm: string): boolean => {
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return false;
+    const targetCase = (casesRef.current.length > 0 ? casesRef.current : cases).find(c => c.id === caseId);
     if (!targetCase) return false;
-    deleteFirestoreDoc('cases', caseId).catch(err => console.error("Failed to delete case:", err));
-    
-    // Delete all sessions for this case
-    const caseSessionsToDelete = sessions.filter(s => s.caseId === caseId);
-    for (const s of caseSessionsToDelete) {
-      deleteFirestoreDoc('sessions', s.id).catch(err => console.error("Failed to delete session of case:", err));
-    }
+
+    const latestSessionsSnap = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+    const caseSessionsToDelete = latestSessionsSnap.filter(s => s.caseId === caseId);
     setSessions(prev => prev.filter(s => s.caseId !== caseId));
 
-    addAuditLog(currentUser, 'delete', `حذف نهائي فوري للدعوى رقم: ${targetCase.caseNumberFirstInstance} لسنة ${targetCase.caseYearFirstInstance} لسبب: ${reason}`);
+    void (async () => {
+      try {
+        await deleteFirestoreDoc('cases', caseId);
+        await Promise.all(
+          caseSessionsToDelete.map(s =>
+            deleteFirestoreDoc('sessions', s.id).catch(err =>
+              console.error("Failed to delete session of case:", err)
+            )
+          )
+        );
+        await addAuditLog(actingUser, 'delete', `حذف نهائي لـ ${getCaseDisplayLabel(targetCase)} — السبب: ${reason}`, {
+          module: 'القضايا',
+          actionLabel: 'حذف قضية',
+          entityType: 'case',
+          entityId: targetCase.id,
+          caseId: targetCase.id,
+          entityLabel: getCaseDisplayLabel(targetCase)
+        });
+      } catch (err) {
+        console.error("Failed to delete case:", err);
+      }
+    })();
+
     return true;
   };
 
   // Session/Agenda updates
   const handleAddSession = async (session: HearingSession) => {
-    const effectiveUser = currentUser || currentUserRef.current || sessionUser || (() => {
-      try {
-        const saved = localStorage.getItem('romeih_current_user');
-        return saved ? JSON.parse(saved) : null;
-      } catch { return null; }
-    })();
-    if (!effectiveUser) return;
+    const effectiveUser = getLiveActingUser();
+    if (!effectiveUser) {
+      throw new Error('تعذر إضافة الجلسة: يرجى تسجيل الدخول أولاً');
+    }
 
     try {
       const latestCases = casesRef.current.length > 0 ? casesRef.current : cases;
@@ -1510,7 +1814,17 @@ export default function App() {
         }
       }
 
-      await addAuditLog(effectiveUser, 'add', `تسجيل جلسة دفاع جديدة بتاريخ ${normDate} لصالح القضية رقم ${session.caseNumber}`);
+      const sessInfo = diffSessions(undefined, { ...session, date: normDate });
+      const resolvedSessCaseId = session.caseId || parentCase?.id;
+      await addAuditLog(effectiveUser, sessInfo.actionType, sessInfo.details, {
+        module: sessInfo.module,
+        actionLabel: sessInfo.actionLabel,
+        entityType: 'session',
+        entityId: session.id,
+        ...(resolvedSessCaseId ? { caseId: resolvedSessCaseId } : {}),
+        entityLabel: `جلسة ${normDate} — قضية (${session.caseNumber || parentCase?.caseNumberFirstInstance || '—'})`,
+        changes: sessInfo.changes
+      });
     } catch (err) {
       console.error("Failed to add session:", err);
       throw err;
@@ -1518,7 +1832,7 @@ export default function App() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    const actingUser = currentUser || currentUserRef.current || sessionUser;
+    const actingUser = getLiveActingUser();
     if (!actingUser) return;
     const latestSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
     const latestCases = casesRef.current.length > 0 ? casesRef.current : cases;
@@ -1577,19 +1891,29 @@ export default function App() {
         await updateFirestoreDoc('cases', parentCase.id, updatedCase);
       }
 
-      await addAuditLog(actingUser, 'delete', `حذف جلسة محاكمة بتاريخ ${targetSess.date} للقضية رقم ${targetSess.caseNumber || parentCase?.caseNumberFirstInstance || targetSess.caseId}`);
+      const caseNumLabel = targetSess.caseNumber || parentCase?.caseNumberFirstInstance || targetSess.caseId || '—';
+      const resolvedDeletedSessCaseId = targetSess.caseId || parentCase?.id;
+      await addAuditLog(actingUser, 'delete', `حذف جلسة بتاريخ ${targetSess.date} للقضية رقم (${caseNumLabel})`, {
+        module: 'الجلسات والأجندة',
+        actionLabel: 'حذف جلسة',
+        entityType: 'session',
+        entityId: targetSess.id,
+        ...(resolvedDeletedSessCaseId ? { caseId: resolvedDeletedSessCaseId } : {}),
+        entityLabel: `جلسة ${targetSess.date} — قضية (${caseNumLabel})`
+      });
     } catch (err) {
       console.error("Failed to delete session:", err);
     }
   };
 
   const handleUpdateSession = async (updated: HearingSession) => {
-    const effectiveUser = currentUser || sessionUser || (() => {
-      try {
-        const saved = localStorage.getItem('romeih_current_user');
-        return saved ? JSON.parse(saved) : null;
-      } catch { return null; }
-    })() || { fullName: 'المستخدم الحالي', role: 'admin' };
+    const effectiveUser = getLiveActingUser();
+    if (!effectiveUser) {
+      throw new Error('تعذر تحديث الجلسة: يرجى تسجيل الدخول أولاً');
+    }
+
+    const baseSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
+    const prevSessionSnapshot = baseSessions.find(s => s.id === updated.id);
 
     try {
       const normUpdatedDate = normalizeHearingDate(updated.date);
@@ -1614,7 +1938,6 @@ export default function App() {
       };
 
       // 1. Immediately update local state for the updated session
-      const baseSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
       let nextSessions = baseSessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
       if (!baseSessions.some(s => s.id === cleanUpdated.id)) {
         nextSessions.push(cleanUpdated);
@@ -1672,6 +1995,7 @@ export default function App() {
             uploadDate: new Date().toISOString().split('T')[0],
             size: '1.5 MB',
             fileUrl: cleanUpdated.rollPhotoUrl,
+            uploadedById: effectiveUser.id,
             uploadedBy: effectiveUser.fullName
           });
         }
@@ -2095,7 +2419,17 @@ export default function App() {
         }
       }
 
-      await addAuditLog(currentUser, 'edit', cleanUpdated.decision ? `رصد قرار مخرجات الجلسة المنعقدة بتاريخ ${cleanUpdated.date} للقضية رقم ${cleanUpdated.caseNumber}` : `تعديل بيانات الجلسة المنعقدة بتاريخ ${cleanUpdated.date} للقضية رقم ${cleanUpdated.caseNumber}`);
+      const sessInfo = diffSessions(prevSessionSnapshot, cleanUpdated);
+      const resolvedUpdatedSessCaseId = cleanUpdated.caseId || parentCase?.id;
+      await addAuditLog(effectiveUser, sessInfo.actionType, sessInfo.details, {
+        module: sessInfo.module,
+        actionLabel: sessInfo.actionLabel,
+        entityType: 'session',
+        entityId: cleanUpdated.id,
+        ...(resolvedUpdatedSessCaseId ? { caseId: resolvedUpdatedSessCaseId } : {}),
+        entityLabel: `جلسة ${cleanUpdated.date} — قضية (${cleanUpdated.caseNumber || parentCase?.caseNumberFirstInstance || '—'})`,
+        changes: sessInfo.changes
+      });
     } catch (err) {
       console.error("Failed to update session:", err);
       throw err;
@@ -2104,18 +2438,26 @@ export default function App() {
 
   // Clients updates
   const handleAddClient = async (client: Client) => {
-    if (!currentUser) {
+    const actingUser = getLiveActingUser();
+    if (!actingUser) {
       throw new Error('تعذر حفظ الموكل: يرجى تسجيل الدخول أولاً');
     }
     try {
       setClients(prev => {
-        if (prev.some(c => c.id === client.id)) {
-          return prev.map(c => c.id === client.id ? client : c);
-        }
-        return [...prev, client];
+        const next = prev.some(c => c.id === client.id)
+          ? prev.map(c => c.id === client.id ? client : c)
+          : [...prev, client];
+        clientsRef.current = next;
+        return next;
       });
       await addFirestoreDoc('clients', client, client.id);
-      await addAuditLog(currentUser, 'add', `تسجيل موكل فرد جديد بالملفات: ${client?.name || 'غير مسمى'} - رقم قومي: ${client?.nationalId || 'غير مسجل'}`);
+      await addAuditLog(actingUser, 'add', `تسجيل موكل جديد: ${client?.name || 'غير مسمى'}${client?.nationalId ? ` (رقم قومي: ${client.nationalId})` : ''}`, {
+        module: 'الموكلين',
+        actionLabel: 'إضافة موكل',
+        entityType: 'client',
+        entityId: client.id,
+        entityLabel: client?.name || 'موكل'
+      });
     } catch (err) {
       console.error("Failed to add client:", err);
       throw err;
@@ -2123,13 +2465,27 @@ export default function App() {
   };
 
   const handleUpdateClient = async (client: Client) => {
-    if (!currentUser) {
+    const actingUser = getLiveActingUser();
+    if (!actingUser) {
       throw new Error('تعذر تحديث الموكل: يرجى تسجيل الدخول أولاً');
     }
+    const prevClient = (clientsRef.current.length > 0 ? clientsRef.current : clients).find(c => c.id === client.id);
     try {
-      setClients(prev => prev.map(c => c.id === client.id ? client : c));
+      setClients(prev => {
+        const next = prev.map(c => c.id === client.id ? client : c);
+        clientsRef.current = next;
+        return next;
+      });
       await updateFirestoreDoc('clients', client.id, client);
-      await addAuditLog(currentUser, 'edit', `تعديل بروفايل وبيانات الموكل الفردي: ${client?.name || 'غير مسمى'}`);
+      const changes = diffClients(prevClient, client);
+      await addAuditLog(actingUser, 'edit', `تعديل بيانات الموكل: ${client?.name || 'غير مسمى'}${changes.length > 0 ? ` (${changes.slice(0, 3).map(d => d.label).join('، ')})` : ''}`, {
+        module: 'الموكلين',
+        actionLabel: 'تعديل موكل',
+        entityType: 'client',
+        entityId: client.id,
+        entityLabel: client?.name || 'موكل',
+        changes
+      });
     } catch (err) {
       console.error("Failed to update client:", err);
       throw err;
@@ -2137,12 +2493,19 @@ export default function App() {
   };
 
   const handleDeleteClient = async (clientId: string) => {
-    if (!currentUser) return;
-    const client = clients.find(c => c.id === clientId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const client = (clientsRef.current.length > 0 ? clientsRef.current : clients).find(c => c.id === clientId);
     if (!client) return;
     try {
       await deleteFirestoreDoc('clients', clientId);
-      await addAuditLog(currentUser, 'delete', `حذف نهائي للموكل الفردي: ${client?.name || 'غير مسمى'}`);
+      await addAuditLog(actingUser, 'delete', `حذف نهائي للموكل: ${client?.name || 'غير مسمى'}`, {
+        module: 'الموكلين',
+        actionLabel: 'حذف موكل',
+        entityType: 'client',
+        entityId: clientId,
+        entityLabel: client?.name || 'موكل'
+      });
     } catch (err) {
       console.error("Failed to delete client:", err);
       throw err;
@@ -2151,10 +2514,17 @@ export default function App() {
 
   // Companies updates
   const handleAddCompany = async (company: Company) => {
-    if (!currentUser) return;
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
     try {
       await addFirestoreDoc('companies', company, company.id);
-      await addAuditLog(currentUser, 'add', `تأسيس وتقييد شركة تجارية جديدة بالدفاتر: ${company?.name || 'غير مسمى'} | سجل رقم ${company?.commercialRegister || 'غير مسجل'}`);
+      await addAuditLog(actingUser, 'add', `تسجيل شركة جديدة: ${company?.name || 'غير مسمى'}${company?.commercialRegister ? ` | سجل تجاري: ${company.commercialRegister}` : ''}`, {
+        module: 'الشركات',
+        actionLabel: 'إضافة شركة',
+        entityType: 'company',
+        entityId: company.id,
+        entityLabel: company?.name || 'شركة'
+      });
     } catch (err) {
       console.error("Failed to add company:", err);
       throw err;
@@ -2162,10 +2532,21 @@ export default function App() {
   };
 
   const handleUpdateCompany = async (company: Company) => {
-    if (!currentUser) return;
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const prevCompany = (companiesRef.current.length > 0 ? companiesRef.current : companies).find(c => c.id === company.id);
     try {
       await updateFirestoreDoc('companies', company.id, company);
-      await addAuditLog(currentUser, 'edit', `تعديل سجل الشركاء وعقود تأسيس شركة: ${company?.name || 'غير مسمى'}`);
+      companiesRef.current = (companiesRef.current.length > 0 ? companiesRef.current : companies).map(c => c.id === company.id ? company : c);
+      const changes = diffCompanies(prevCompany, company);
+      await addAuditLog(actingUser, 'edit', `تعديل بيانات الشركة: ${company?.name || 'غير مسمى'}${changes.length > 0 ? ` (${changes.slice(0, 3).map(d => d.label).join('، ')})` : ''}`, {
+        module: 'الشركات',
+        actionLabel: 'تعديل شركة',
+        entityType: 'company',
+        entityId: company.id,
+        entityLabel: company?.name || 'شركة',
+        changes
+      });
     } catch (err) {
       console.error("Failed to update company:", err);
       throw err;
@@ -2173,12 +2554,19 @@ export default function App() {
   };
 
   const handleDeleteCompany = async (companyId: string) => {
-    if (!currentUser) return;
-    const company = companies.find(c => c.id === companyId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const company = (companiesRef.current.length > 0 ? companiesRef.current : companies).find(c => c.id === companyId);
     if (!company) return;
     try {
       await deleteFirestoreDoc('companies', companyId);
-      await addAuditLog(currentUser, 'delete', `حذف نهائي للشركة وسجلاتها: ${company?.name || 'غير مسمى'}`);
+      await addAuditLog(actingUser, 'delete', `حذف نهائي للشركة وسجلاتها: ${company?.name || 'غير مسمى'}`, {
+        module: 'الشركات',
+        actionLabel: 'حذف شركة',
+        entityType: 'company',
+        entityId: companyId,
+        entityLabel: company?.name || 'شركة'
+      });
     } catch (err) {
       console.error("Failed to delete company:", err);
       throw err;
@@ -2186,8 +2574,9 @@ export default function App() {
   };
 
   const handleArchiveCompany = async (companyId: string, reason: string, notes: string) => {
-    if (!currentUser) return;
-    const company = companies.find(c => c.id === companyId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const company = (companiesRef.current.length > 0 ? companiesRef.current : companies).find(c => c.id === companyId);
     if (!company) return;
     try {
       const updatedCo = {
@@ -2198,7 +2587,16 @@ export default function App() {
         archiveNotes: notes
       };
       await updateFirestoreDoc('companies', companyId, updatedCo);
-      await addAuditLog(currentUser, 'archive', `ترحيل شركة ${company?.name || 'غير مسمى'} إلى أرشيف التصفية وحل النزاعات لسبب: ${reason}`);
+      await addAuditLog(actingUser, 'archive', `أرشفة شركة (${company?.name || 'غير مسمى'}) — السبب: ${reason}`, {
+        module: 'الشركات',
+        actionLabel: 'أرشفة شركة',
+        entityType: 'company',
+        entityId: companyId,
+        entityLabel: company?.name || 'شركة',
+        changes: [
+          { field: 'isArchived', label: 'حالة الأرشفة', before: 'نشطة', after: `مؤرشفة (${reason})` }
+        ]
+      });
     } catch (err) {
       console.error("Failed to archive company:", err);
       throw err;
@@ -2207,8 +2605,9 @@ export default function App() {
 
   // Restore Handlers from Archive
   const handleRestoreCase = async (caseId: string) => {
-    if (!currentUser) return;
-    const targetCase = cases.find(c => c.id === caseId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const targetCase = (casesRef.current.length > 0 ? casesRef.current : cases).find(c => c.id === caseId);
     if (!targetCase) return;
     try {
       const restored = {
@@ -2219,7 +2618,15 @@ export default function App() {
         archiveNotes: null
       };
       await updateFirestoreDoc('cases', caseId, restored);
-      await addAuditLog(currentUser, 'restore', `إلغاء أرشفة واستعادة القضية رقم: ${targetCase.caseNumberFirstInstance} إلى جدول الرول والقضايا النشطة`);
+      await addAuditLog(actingUser, 'restore', `استعادة ${getCaseDisplayLabel(targetCase)} من الأرشيف العام إلى القضايا النشطة`, {
+        module: 'الأرشيف العام',
+        actionLabel: 'استعادة قضية',
+        entityType: 'case',
+        entityId: caseId,
+        caseId: caseId,
+        entityLabel: getCaseDisplayLabel(targetCase),
+        changes: [{ field: 'isArchived', label: 'حالة الأرشفة', before: 'مؤرشفة', after: 'نشطة' }]
+      });
     } catch (err) {
       console.error("Failed to restore case:", err);
       throw err;
@@ -2227,8 +2634,9 @@ export default function App() {
   };
 
   const handleRestoreCompany = async (coId: string) => {
-    if (!currentUser) return;
-    const company = companies.find(c => c.id === coId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const company = (companiesRef.current.length > 0 ? companiesRef.current : companies).find(c => c.id === coId);
     if (!company) return;
     try {
       const restored = {
@@ -2239,7 +2647,14 @@ export default function App() {
         archiveNotes: null
       };
       await updateFirestoreDoc('companies', coId, restored);
-      await addAuditLog(currentUser, 'restore', `إلغاء ترحيل واستعادة شركة: ${company?.name || 'غير مسمى'} لدفاتر الشركاء النشطة`);
+      await addAuditLog(actingUser, 'restore', `استعادة شركة (${company?.name || 'غير مسمى'}) من الأرشيف العام إلى الشركات النشطة`, {
+        module: 'الأرشيف العام',
+        actionLabel: 'استعادة شركة',
+        entityType: 'company',
+        entityId: coId,
+        entityLabel: company?.name || 'شركة',
+        changes: [{ field: 'isArchived', label: 'حالة الأرشفة', before: 'مؤرشفة', after: 'نشطة' }]
+      });
     } catch (err) {
       console.error("Failed to restore company:", err);
       throw err;
@@ -2248,10 +2663,19 @@ export default function App() {
 
   // User Administration Handlers
   const handleAddUser = async (newUser: User) => {
-    if (!currentUser) return;
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
     try {
       await addFirestoreDoc('users', newUser, newUser.id);
-      await addAuditLog(currentUser, 'add', `تعيين وإضافة زميل جديد للمكتب: ${newUser.fullName} - بصفة: ${newUser.title}`);
+      const info = diffUsers(undefined, newUser);
+      await addAuditLog(actingUser, info.actionType, info.details, {
+        module: 'المستخدمين والصلاحيات',
+        actionLabel: info.actionLabel,
+        entityType: 'user',
+        entityId: newUser.id,
+        entityLabel: newUser.fullName,
+        changes: info.changes
+      });
     } catch (err) {
       console.error("Failed to add user:", err);
       throw err;
@@ -2259,13 +2683,25 @@ export default function App() {
   };
 
   const handleUpdateUser = async (updatedUser: User) => {
-    if (!currentUser) return;
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const prevUserList = usersRef.current.length > 0 ? usersRef.current : users;
+    const prevUser = prevUserList.find(u => u.id === updatedUser.id);
     try {
       await updateFirestoreDoc('users', updatedUser.id, updatedUser);
-      if (currentUser.id === updatedUser.id) {
+      usersRef.current = prevUserList.map(u => u.id === updatedUser.id ? updatedUser : u);
+      if (actingUser.id === updatedUser.id) {
         setCurrentUser(updatedUser);
       }
-      await addAuditLog(currentUser, 'edit', `تعديل صلاحيات ومسؤوليات حساب الزميل: ${updatedUser.fullName}`);
+      const info = diffUsers(prevUser, updatedUser);
+      await addAuditLog(actingUser, info.actionType, info.details, {
+        module: 'المستخدمين والصلاحيات',
+        actionLabel: info.actionLabel,
+        entityType: 'user',
+        entityId: updatedUser.id,
+        entityLabel: updatedUser.fullName,
+        changes: info.changes
+      });
     } catch (err) {
       console.error("Failed to update user:", err);
       throw err;
@@ -2273,8 +2709,9 @@ export default function App() {
   };
 
   const handleResetPassword = async (userId: string) => {
-    if (!currentUser) return;
-    const targetUser = users.find(u => u.id === userId);
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return;
+    const targetUser = (usersRef.current.length > 0 ? usersRef.current : users).find(u => u.id === userId);
     if (!targetUser) return;
     try {
       const updated = {
@@ -2283,7 +2720,17 @@ export default function App() {
         forcePasswordChange: true
       };
       await updateFirestoreDoc('users', userId, updated);
-      await addAuditLog(currentUser, 'edit', `إعادة تعيين كلمة مرور الزميل: ${targetUser.fullName} افتراضياً لرقم هاتفه للتأمين`);
+      await addAuditLog(actingUser, 'edit', `إعادة تعيين كلمة مرور حساب الزميل (${targetUser.fullName}) إلى الوضع الافتراضي مع إلزام التغيير عند الدخول`, {
+        module: 'المستخدمين والصلاحيات',
+        actionLabel: 'إعادة تعيين كلمة المرور',
+        entityType: 'user',
+        entityId: targetUser.id,
+        entityLabel: targetUser.fullName,
+        changes: [
+          { field: 'password', label: 'كلمة المرور', before: '••••••', after: '•••••• (إعادة تعيين افتراضي)' },
+          { field: 'forcePasswordChange', label: 'إلزام تغيير كلمة المرور عند الدخول', before: targetUser.forcePasswordChange ? 'نعم' : 'لا', after: 'نعم' }
+        ]
+      });
     } catch (err) {
       console.error("Failed to reset password:", err);
       throw err;
@@ -2291,19 +2738,26 @@ export default function App() {
   };
 
   const handleDeleteUser = (userId: string, passwordConfirm: string): boolean => {
-    if (!currentUser) return false;
-    const userPassword = currentUser.password || currentUser.phone;
+    const actingUser = getLiveActingUser();
+    if (!actingUser) return false;
+    const userPassword = actingUser.password || actingUser.phone;
     if (passwordConfirm !== userPassword) {
       return false;
     }
-    const targetUser = users.find(u => u.id === userId);
+    const targetUser = (usersRef.current.length > 0 ? usersRef.current : users).find(u => u.id === userId);
     if (!targetUser) return false;
-    if (targetUser.id === currentUser.id) {
+    if (targetUser.id === actingUser.id) {
       alert('عفواً، لا يمكنك حذف حسابك الشخصي الذي تستخدمه حالياً لتسجيل الدخول.');
       return false;
     }
     deleteFirestoreDoc('users', userId).catch(err => console.error("Failed to delete user:", err));
-    addAuditLog(currentUser, 'delete', `حذف نهائي فوري لحساب المحامي/الموظف: ${targetUser.fullName}`);
+    addAuditLog(actingUser, 'delete', `حذف نهائي لحساب المستخدم: ${targetUser.fullName} (${targetUser.title || targetUser.role})`, {
+      module: 'المستخدمين والصلاحيات',
+      actionLabel: 'حذف مستخدم',
+      entityType: 'user',
+      entityId: targetUser.id,
+      entityLabel: targetUser.fullName
+    });
     return true;
   };
 
@@ -2552,6 +3006,7 @@ export default function App() {
       <>
         <LoginScreen 
           users={users} 
+          generalDirectorName={generalDirector.name}
           onLoginSuccess={handleLoginSuccess} 
           isInstalledApp={isInstalledApp}
           onInstallClick={() => {
@@ -2845,16 +3300,23 @@ export default function App() {
           </div>
         </div>
 
-        {/* Left Section: Lawyer Profile and Dedicated Upper-Left Logout Button */}
-        <div className="flex items-center gap-2.5 md:gap-3.5 shrink-0">
-          {/* Lawyer Profile Monitor widget */}
-          <div className="flex items-center gap-2 md:gap-3 bg-slate-900/90 p-1.5 md:p-2.5 px-2.5 md:px-4 rounded-xl border border-slate-800/80 shadow-inner">
-            <div className="text-right hidden sm:block">
-              <span className="text-[8px] md:text-[9px] text-amber-500 font-extrabold block tracking-wider">{currentUser?.title || ''}</span>
-              <span className="text-[10px] md:text-xs text-slate-100 font-bold block mt-0.5 hover:text-amber-400 transition-colors truncate max-w-28 md:max-w-44">{currentUser?.fullName || ''}</span>
+        {/* Left Section: Current User Profile and Dedicated Upper-Left Logout Button */}
+        <div className="flex items-center gap-2 md:gap-3 shrink-0">
+          {/* Current Logged-in User Profile Monitor widget */}
+          <div
+            className="flex items-center gap-2 md:gap-2.5 bg-slate-900/90 p-1.5 md:p-2 px-2.5 md:px-3.5 rounded-xl border border-slate-800/80 shadow-inner"
+            title={`المستخدم الحالي: ${currentUser?.fullName || ''} (${currentUser?.title || getRoleLabelAr(currentUser?.role)})`}
+          >
+            <div className="text-right min-w-0">
+              <span className="text-[8px] md:text-[9px] text-emerald-400 font-extrabold block tracking-wider truncate max-w-[105px] sm:max-w-44">
+                المستخدم الحالي • {currentUser?.title || getRoleLabelAr(currentUser?.role)}
+              </span>
+              <span className="text-[10px] md:text-xs text-slate-100 font-bold block mt-0.5 hover:text-amber-400 transition-colors truncate max-w-[105px] sm:max-w-36 md:max-w-44">
+                {currentUser?.fullName || ''}
+              </span>
             </div>
             {/* Minimal Avatar circle for visual pairing */}
-            <div className="w-5 h-5 md:w-6 md:h-6 rounded-full bg-slate-950 border border-slate-800 flex items-center justify-center text-[10px] font-black text-amber-500 font-mono">
+            <div className="w-6 h-6 md:w-7 md:h-7 rounded-full bg-slate-950 border border-emerald-500/40 flex items-center justify-center text-[10px] font-black text-emerald-400 font-mono shrink-0">
               {(currentUser?.fullName || 'م').charAt(0)}
             </div>
           </div>
@@ -2982,35 +3444,53 @@ export default function App() {
             })}
           </div>
 
-          {/* Luxury Director Card at Bottom */}
-          <div className="mt-auto p-2 rounded-xl bg-gradient-to-br from-[#0f1e35]/90 via-[#0c182a]/95 to-[#07101c]/95 border border-amber-500/40 shadow-lg relative overflow-hidden backdrop-blur-md">
-            {/* Scales Watermark */}
-            <div className="absolute -left-2 -bottom-2 opacity-[0.08] pointer-events-none select-none">
-              <Scale className="w-14 h-14 text-amber-400" />
-            </div>
-
-            <div className="flex items-center gap-2 relative z-10">
-              <div className="w-8 h-8 rounded-full border border-amber-400/80 bg-gradient-to-br from-amber-500/30 via-amber-600/20 to-amber-950/60 flex items-center justify-center shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.25)]">
-                <UserIcon className="w-3.5 h-3.5 text-amber-300" />
+          {/* Current Logged-in User Strip + Fixed Central General Director Card */}
+          <div className="mt-auto space-y-2 relative z-10">
+            {/* Logged-in User */}
+            <div className="px-2.5 py-2 rounded-xl bg-[#0d1829]/85 border border-emerald-500/25 flex items-center gap-2">
+              <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-400/50 text-emerald-300 flex items-center justify-center text-[10px] font-black shrink-0">
+                {(currentUser?.fullName || 'م').charAt(0)}
               </div>
               <div className="text-right flex-1 min-w-0">
-                <span className="text-[8.5px] text-amber-400 font-extrabold tracking-wide block">المدير العام ومدير المؤسسة</span>
-                <span className="text-[11.5px] font-black text-white truncate block mt-0.5">{currentUser?.fullName || 'الأستاذ عربي رميح'}</span>
+                <span className="text-[8px] text-emerald-400 font-extrabold block">
+                  المستخدم الحالي • {currentUser?.title || getRoleLabelAr(currentUser?.role)}
+                </span>
+                <span className="text-[11px] font-bold text-slate-100 truncate block">
+                  {currentUser?.fullName || ''}
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center justify-center gap-2.5 border-t border-slate-800/80 pt-1 mt-1.5 text-slate-400 text-xs relative z-10">
-              <button className="hover:text-amber-400 transition-colors cursor-pointer" title="الملف الشخصي">
-                <UserIcon className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-slate-700">|</span>
-              <button className="hover:text-amber-400 transition-colors cursor-pointer" title="الهاتف">
-                <Phone className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-slate-700">|</span>
-              <button className="hover:text-amber-400 transition-colors cursor-pointer" title="البريد الإلكتروني">
-                <Mail className="w-3.5 h-3.5" />
-              </button>
+            {/* Luxury General Director Card (Always الأستاذ عربي رميح from central DB setting) */}
+            <div className="p-2 rounded-xl bg-gradient-to-br from-[#0f1e35]/90 via-[#0c182a]/95 to-[#07101c]/95 border border-amber-500/40 shadow-lg relative overflow-hidden backdrop-blur-md">
+              {/* Scales Watermark */}
+              <div className="absolute -left-2 -bottom-2 opacity-[0.08] pointer-events-none select-none">
+                <Scale className="w-14 h-14 text-amber-400" />
+              </div>
+
+              <div className="flex items-center gap-2 relative z-10">
+                <div className="w-8 h-8 rounded-full border border-amber-400/80 bg-gradient-to-br from-amber-500/30 via-amber-600/20 to-amber-950/60 flex items-center justify-center shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.25)]">
+                  <UserIcon className="w-3.5 h-3.5 text-amber-300" />
+                </div>
+                <div className="text-right flex-1 min-w-0">
+                  <span className="text-[8.5px] text-amber-400 font-extrabold tracking-wide block">{generalDirector.title}</span>
+                  <span className="text-[11.5px] font-black text-white truncate block mt-0.5">{generalDirector.name}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-center gap-2.5 border-t border-slate-800/80 pt-1 mt-1.5 text-slate-400 text-xs relative z-10">
+                <span className="text-amber-300/90 flex items-center gap-1 text-[10px] font-bold" title={`${generalDirector.title}: ${generalDirector.name}`}>
+                  <UserIcon className="w-3 h-3" />
+                </span>
+                <span className="text-slate-700">|</span>
+                <a href={`tel:${generalDirector.phone}`} className="hover:text-amber-400 transition-colors flex items-center gap-1" title={`هاتف المدير العام: ${generalDirector.phone}`}>
+                  <Phone className="w-3.5 h-3.5" />
+                </a>
+                <span className="text-slate-700">|</span>
+                <a href={`mailto:${generalDirector.email}`} className="hover:text-amber-400 transition-colors flex items-center gap-1" title={`البريد الإلكتروني: ${generalDirector.email}`}>
+                  <Mail className="w-3.5 h-3.5" />
+                </a>
+              </div>
             </div>
           </div>
         </aside>
@@ -3118,18 +3598,28 @@ export default function App() {
             })}
           </div>
 
-          {/* Director Card at Bottom (if desktop expanded) */}
-          {!isSidebarCollapsed && (
-            <div className="p-2 rounded-xl bg-gradient-to-br from-[#0f1e35]/90 via-[#0c182a]/95 to-[#07101c]/95 border border-amber-500/40 shadow-lg relative overflow-hidden backdrop-blur-md mt-auto">
+          {/* General Director Card at Bottom (Always central DB Director, never currentUser) */}
+          {!isSidebarCollapsed ? (
+            <div
+              className="p-2 rounded-xl bg-gradient-to-br from-[#0f1e35]/90 via-[#0c182a]/95 to-[#07101c]/95 border border-amber-500/40 shadow-lg relative overflow-hidden backdrop-blur-md mt-auto"
+              title={`${generalDirector.title}: ${generalDirector.name} — ${generalDirector.phone}`}
+            >
               <div className="flex items-center gap-2 relative z-10">
                 <div className="w-7.5 h-7.5 rounded-full border border-amber-400/80 bg-gradient-to-br from-amber-500/30 via-amber-600/20 to-amber-950/60 flex items-center justify-center shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.25)]">
                   <UserIcon className="w-3.5 h-3.5 text-amber-300" />
                 </div>
                 <div className="text-right flex-1 min-w-0">
-                  <span className="text-[8px] text-amber-400 font-extrabold tracking-wide block">المدير العام ومدير المؤسسة</span>
-                  <span className="text-[11.5px] font-black text-white truncate block mt-0.5">{currentUser?.fullName || 'الأستاذ عربي رميح'}</span>
+                  <span className="text-[8px] text-amber-400 font-extrabold tracking-wide block">{generalDirector.title}</span>
+                  <span className="text-[11.5px] font-black text-white truncate block mt-0.5">{generalDirector.name}</span>
                 </div>
               </div>
+            </div>
+          ) : (
+            <div
+              className="mt-auto mx-auto w-9 h-9 rounded-full border border-amber-400/70 bg-gradient-to-br from-amber-500/25 to-amber-950/60 flex items-center justify-center shadow-[0_0_8px_rgba(245,158,11,0.2)]"
+              title={`${generalDirector.title}: ${generalDirector.name}`}
+            >
+              <UserIcon className="w-4 h-4 text-amber-300" />
             </div>
           )}
 
@@ -3191,7 +3681,7 @@ export default function App() {
                 onDeleteCompany={handleDeleteCompany}
                 onAddClient={handleAddClient}
                 onUpdateClient={handleUpdateClient}
-                onAddAuditLog={(u, action, details) => addAuditLog(u, action as any, details)}
+                onAddAuditLog={(u, action, details, extras) => addAuditLog(u, action as AuditActionType, details, extras)}
                 onAddTask={(task) => handleSetTasks(prev => [task, ...prev])}
                 sessions={sessions}
                 onAddSession={handleAddSession}
@@ -3208,6 +3698,7 @@ export default function App() {
                 onSetSelectedClientIdForReturn={setSelectedClientIdForReturn}
                 requestsNotices={requestsNotices}
                 agendaTickets={agendaTickets}
+                auditLogs={auditLogs}
                 onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
               />
             </div>
@@ -3230,25 +3721,43 @@ export default function App() {
                 agendaTickets={agendaTickets}
                 requestsNotices={requestsNotices}
                 onSaveAgendaTicket={async (ticket, isEdit) => {
+                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticket.id);
                   const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
                   setAgendaTickets((prev) => {
                     const exists = prev.some((t) => t.id === savedTicket.id);
-                    return exists
+                    const next = exists
                       ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
                       : [savedTicket, ...prev];
+                    agendaTicketsRef.current = next;
+                    return next;
                   });
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
                   if (actingUser) {
+                    const changes = isEdit ? diffAgendaTickets(prevTicket, savedTicket) : [];
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === savedTicket.recordId);
+                    const linkedCaseId =
+                      (savedTicket.linkedEntityType === 'case' ? savedTicket.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
+                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: isEdit ? 'تعديل تذكرة' : 'إنشاء تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: savedTicket.id,
+                        entityLabel: `تذكرة: ${savedTicket.title} — ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+                        changes
+                      }
                     ).catch(() => {});
                   }
                   return savedTicket;
                 }}
                 onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
+                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
                   const updated = await updateAgendaTicketStatusDoc({
                     ticketId,
                     recordId,
@@ -3256,28 +3765,61 @@ export default function App() {
                     updatedById: actingUser?.id,
                     updatedByName: actingUser?.fullName
                   });
-                  setAgendaTickets((prev) =>
-                    prev.map((t) => (t.id === updated.id ? updated : t))
-                  );
+                  setAgendaTickets((prev) => {
+                    const next = prev.map((t) => (t.id === updated.id ? updated : t));
+                    agendaTicketsRef.current = next;
+                    return next;
+                  });
                   if (actingUser) {
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === updated.recordId);
+                    const linkedCaseId =
+                      (updated.linkedEntityType === 'case' ? updated.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       'edit',
-                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`
+                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: 'تحديث حالة تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: updated.id,
+                        entityLabel: `تذكرة: ${updated.title} — ${updated.procedureType} رقم (${updated.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+                        changes: prevTicket && prevTicket.status !== updated.status
+                          ? [{ field: 'status', label: 'حالة التذكرة', before: prevTicket.status, after: updated.status }]
+                          : []
+                      }
                     ).catch(() => {});
                   }
                   return updated;
                 }}
                 onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
-                  const targetTicket = agendaTickets.find((t) => t.id === ticketId);
+                  const targetTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
                   await deleteAgendaTicketDoc({ ticketId, recordId });
-                  setAgendaTickets((prev) => prev.filter((t) => t.id !== ticketId));
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  setAgendaTickets((prev) => {
+                    const next = prev.filter((t) => t.id !== ticketId);
+                    agendaTicketsRef.current = next;
+                    return next;
+                  });
+                  const actingUser = getLiveActingUser();
                   if (actingUser && targetTicket) {
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === targetTicket.recordId);
+                    const linkedCaseId =
+                      (targetTicket.linkedEntityType === 'case' ? targetTicket.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       'delete',
-                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`
+                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: 'حذف تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: targetTicket.id,
+                        entityLabel: `تذكرة: ${targetTicket.title} — ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {})
+                      }
                     ).catch(() => {});
                   }
                 }}
@@ -3295,6 +3837,7 @@ export default function App() {
                     clients={clients}
                     requestsNotices={requestsNotices}
                     agendaTickets={agendaTickets}
+                    auditLogs={auditLogs}
                     onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
                     onUpdateCase={handleUpdateCase}
                     onAddSession={handleAddSession}
@@ -3312,24 +3855,60 @@ export default function App() {
               <RequestsNoticesPanel
                 records={requestsNotices}
                 agendaTickets={agendaTickets}
+                serviceTickets={serviceTickets}
                 cases={cases}
                 clients={clients}
                 companies={companies}
+                users={users}
                 currentUser={currentUser}
                 isRecordsLoaded={isRequestsNoticesLoaded}
+                isServiceTicketsLoaded={isServiceTicketsLoaded}
                 initialRecordToOpen={pendingRequestNoticeToOpen}
                 onClearInitialRecordToOpen={() => setPendingRequestNoticeToOpen(null)}
+                onSaveServiceTicket={async (ticket, isEdit) => {
+                  const prevTicket = (serviceTicketsRef.current.length > 0 ? serviceTicketsRef.current : serviceTickets).find((t) => t.id === ticket.id);
+                  const saved = await saveServiceTicketDoc(ticket, { isEdit });
+                  setServiceTickets((prev) => {
+                    const exists = prev.some((t) => t.id === saved.id);
+                    const next = exists
+                      ? prev.map((t) => (t.id === saved.id ? saved : t))
+                      : [saved, ...prev];
+                    serviceTicketsRef.current = next;
+                    return next;
+                  });
+                  const actingUser = getLiveActingUser();
+                  if (actingUser) {
+                    const changes = isEdit ? diffServiceTickets(prevTicket, saved) : [];
+                    await addAuditLog(
+                      actingUser,
+                      isEdit ? 'edit' : 'add',
+                      `${isEdit ? 'تعديل' : 'إضافة'} تذكرة (${saved.ticketNumber}) — ${saved.title} (${saved.ticketType})`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: isEdit ? 'تعديل تذكرة' : 'إضافة تذكرة',
+                        entityType: 'service_ticket',
+                        entityId: saved.id,
+                        entityLabel: `تذكرة (${saved.ticketNumber}) — ${saved.title}`,
+                        changes
+                      }
+                    ).catch(() => {});
+                  }
+                  return saved;
+                }}
                 onSaveRecord={async (record, isEdit) => {
+                  const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === record.id);
                   const saved = await saveRequestNoticeDoc(record, { isEdit });
                   setRequestsNotices((prev) => {
                     const exists = prev.some((r) => r.id === saved.id);
-                    return exists
+                    const next = exists
                       ? prev.map((r) => (r.id === saved.id ? saved : r))
                       : [saved, ...prev];
+                    requestsNoticesRef.current = next;
+                    return next;
                   });
                   if (isEdit) {
-                    setAgendaTickets((prev) =>
-                      prev.map((t) =>
+                    setAgendaTickets((prev) => {
+                      const next = prev.map((t) =>
                         t.recordId === saved.id
                           ? {
                               ...t,
@@ -3340,39 +3919,92 @@ export default function App() {
                               linkedEntitySubLabel: saved.linkedEntitySubLabel
                             }
                           : t
-                      )
-                    );
+                      );
+                      agendaTicketsRef.current = next;
+                      return next;
+                    });
                   }
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
                   if (actingUser) {
+                    const changes = isEdit ? diffRequestNotices(prevRecord, saved) : [];
+                    const currentLinkedCaseId =
+                      saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
+                    const prevLinkedCaseId =
+                      isEdit && prevRecord?.linkedEntityType === 'case' && prevRecord?.linkedEntityId
+                        ? prevRecord.linkedEntityId
+                        : undefined;
+                    const primaryCaseId = currentLinkedCaseId || prevLinkedCaseId;
                     await addAuditLog(
                       actingUser,
                       isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) - ${saved.subject}`
+                      `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: isEdit ? `تعديل ${saved.procedureType}` : `إضافة ${saved.procedureType}`,
+                        entityType: 'request_notice',
+                        entityId: saved.id,
+                        entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+                        ...(primaryCaseId ? { caseId: primaryCaseId } : {}),
+                        changes
+                      }
                     ).catch(() => {});
+                    if (prevLinkedCaseId && currentLinkedCaseId && prevLinkedCaseId !== currentLinkedCaseId) {
+                      await addAuditLog(
+                        actingUser,
+                        'edit',
+                        `نقل ارتباط ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject} من هذه القضية إلى قضية أخرى`,
+                        {
+                          module: 'الطلبات والإعلانات والإنذارات',
+                          actionLabel: `تعديل ارتباط ${saved.procedureType}`,
+                          entityType: 'request_notice',
+                          entityId: saved.id,
+                          entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+                          caseId: prevLinkedCaseId,
+                          changes
+                        }
+                      ).catch(() => {});
+                    }
                   }
                   return saved;
                 }}
                 onSaveAgendaTicket={async (ticket, isEdit) => {
+                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticket.id);
                   const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
                   setAgendaTickets((prev) => {
                     const exists = prev.some((t) => t.id === savedTicket.id);
-                    return exists
+                    const next = exists
                       ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
                       : [savedTicket, ...prev];
+                    agendaTicketsRef.current = next;
+                    return next;
                   });
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
                   if (actingUser) {
+                    const changes = isEdit ? diffAgendaTickets(prevTicket, savedTicket) : [];
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === savedTicket.recordId);
+                    const linkedCaseId =
+                      (savedTicket.linkedEntityType === 'case' ? savedTicket.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`
+                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: isEdit ? 'تعديل تذكرة' : 'إنشاء تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: savedTicket.id,
+                        entityLabel: `تذكرة: ${savedTicket.title} — ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+                        changes
+                      }
                     ).catch(() => {});
                   }
                   return savedTicket;
                 }}
                 onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
+                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
                   const updated = await updateAgendaTicketStatusDoc({
                     ticketId,
                     recordId,
@@ -3380,33 +4012,68 @@ export default function App() {
                     updatedById: actingUser?.id,
                     updatedByName: actingUser?.fullName
                   });
-                  setAgendaTickets((prev) =>
-                    prev.map((t) => (t.id === updated.id ? updated : t))
-                  );
+                  setAgendaTickets((prev) => {
+                    const next = prev.map((t) => (t.id === updated.id ? updated : t));
+                    agendaTicketsRef.current = next;
+                    return next;
+                  });
                   if (actingUser) {
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === updated.recordId);
+                    const linkedCaseId =
+                      (updated.linkedEntityType === 'case' ? updated.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       'edit',
-                      `تحديث حالة تذكرة المتابعة (${updated.title}) إلى: ${updated.status}`
+                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: 'تحديث حالة تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: updated.id,
+                        entityLabel: `تذكرة: ${updated.title} — ${updated.procedureType} رقم (${updated.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+                        changes: prevTicket && prevTicket.status !== updated.status
+                          ? [{ field: 'status', label: 'حالة التذكرة', before: prevTicket.status, after: updated.status }]
+                          : []
+                      }
                     ).catch(() => {});
                   }
                   return updated;
                 }}
                 onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
-                  const targetTicket = agendaTickets.find((t) => t.id === ticketId);
+                  const targetTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
                   await deleteAgendaTicketDoc({ ticketId, recordId });
-                  setAgendaTickets((prev) => prev.filter((t) => t.id !== ticketId));
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  setAgendaTickets((prev) => {
+                    const next = prev.filter((t) => t.id !== ticketId);
+                    agendaTicketsRef.current = next;
+                    return next;
+                  });
+                  const actingUser = getLiveActingUser();
                   if (actingUser && targetTicket) {
+                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === targetTicket.recordId);
+                    const linkedCaseId =
+                      (targetTicket.linkedEntityType === 'case' ? targetTicket.linkedEntityId : undefined) ||
+                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
                     await addAuditLog(
                       actingUser,
                       'delete',
-                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`
+                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                      {
+                        module: 'الطلبات والإعلانات والإنذارات',
+                        actionLabel: 'حذف تذكرة',
+                        entityType: 'agenda_ticket',
+                        entityId: targetTicket.id,
+                        entityLabel: `تذكرة: ${targetTicket.title} — ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {})
+                      }
                     ).catch(() => {});
                   }
                 }}
                 onUpdateAttachments={async (recordId, procedureType, attachments) => {
-                  const actingUser = currentUser || currentUserRef.current || sessionUser;
+                  const actingUser = getLiveActingUser();
+                  const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === recordId);
+                  const prevAtts = prevRecord?.attachments || [];
                   const saved = await saveRequestNoticeAttachmentsDoc({
                     recordId,
                     procedureType,
@@ -3414,15 +4081,47 @@ export default function App() {
                     updatedById: actingUser?.id,
                     updatedByName: actingUser?.fullName
                   });
-                  setRequestsNotices((prev) =>
-                    prev.map((r) => (r.id === saved.id ? saved : r))
-                  );
+                  setRequestsNotices((prev) => {
+                    const next = prev.map((r) => (r.id === saved.id ? saved : r));
+                    requestsNoticesRef.current = next;
+                    return next;
+                  });
                   if (actingUser) {
-                    await addAuditLog(
-                      actingUser,
-                      'edit',
-                      `تحديث مستندات ${procedureType} رقم (${saved.referenceNumber}) - عدد المرفقات: ${(saved.attachments || []).length}`
-                    ).catch(() => {});
+                    const nextAtts = saved.attachments || [];
+                    const prevIds = new Set(prevAtts.map((a) => a.id));
+                    const nextIds = new Set(nextAtts.map((a) => a.id));
+                    const addedAtts = nextAtts.filter((a) => !prevIds.has(a.id));
+                    const removedAtts = prevAtts.filter((a) => !nextIds.has(a.id));
+
+                    const isDeleteOnly = removedAtts.length > 0 && addedAtts.length === 0;
+                    const isAddOnly = addedAtts.length > 0 && removedAtts.length === 0;
+                    const actionType: AuditActionType = isDeleteOnly ? 'delete' : isAddOnly ? 'add' : 'edit';
+                    const actionLabel = isDeleteOnly ? 'حذف مستند' : isAddOnly ? 'رفع مستند' : 'تحديث مستندات';
+                    const details = isDeleteOnly
+                      ? `حذف (${removedAtts.length}) مستند من ${procedureType} رقم (${saved.referenceNumber}): ${removedAtts.map((a) => a.name).join('، ')}`
+                      : isAddOnly
+                      ? `رفع وإرفاق (${addedAtts.length}) مستند لـ ${procedureType} رقم (${saved.referenceNumber}): ${addedAtts.map((a) => a.name).join('، ')}`
+                      : `تحديث مستندات ${procedureType} رقم (${saved.referenceNumber}) — عدد المرفقات: ${nextAtts.length}`;
+
+                    const linkedCaseId =
+                      saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
+
+                    await addAuditLog(actingUser, actionType, details, {
+                      module: 'المستندات',
+                      actionLabel,
+                      entityType: 'request_notice',
+                      entityId: saved.id,
+                      entityLabel: `${procedureType} رقم (${saved.referenceNumber})`,
+                      ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+                      changes: [
+                        {
+                          field: 'attachments',
+                          label: 'المستندات المرفقة',
+                          before: `${prevAtts.length} مستند${removedAtts.length > 0 ? ` (${removedAtts.map((a) => a.name).join('، ')})` : ''}`,
+                          after: `${nextAtts.length} مستند${addedAtts.length > 0 ? ` (+ ${addedAtts.map((a) => a.name).join('، ')})` : ''}`
+                        }
+                      ]
+                    }).catch(() => {});
                   }
                   return saved;
                 }}
@@ -3460,6 +4159,7 @@ export default function App() {
                 onSetSelectedClientIdForReturn={setSelectedClientIdForReturn}
                 requestsNotices={requestsNotices}
                 agendaTickets={agendaTickets}
+                auditLogs={auditLogs}
                 onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
               />
             </div>
@@ -3523,7 +4223,7 @@ export default function App() {
                 companies={companies}
                 cases={cases}
                 currentUser={currentUser}
-                onAddAuditLog={(u, action, details) => addAuditLog(u, action as any, details)}
+                onAddAuditLog={(u, action, details, extras) => addAuditLog(u, action as AuditActionType, details, extras)}
               />
             </div>
           )}
@@ -3541,7 +4241,7 @@ export default function App() {
               <div key={`settings-${numberingSystem}`}>
                 <SettingsPanel 
                   currentUser={currentUser}
-                  onAddAuditLog={(u, action, details) => addAuditLog(u, action as any, details)}
+                  onAddAuditLog={(u, action, details, extras) => addAuditLog(u, action as AuditActionType, details, extras)}
                   onDataReloadNeeded={handleDataReloadNeeded}
                   users={users}
                   onUpdateUser={handleUpdateUser}
@@ -3570,7 +4270,7 @@ export default function App() {
             <div className="space-y-3">
               <h3 className="text-base font-black text-white">تنبيه صلاحيات النظام الموحد</h3>
               <p className="text-xs text-slate-300 leading-relaxed font-semibold">
-                ليس لديك صلاحية للوصول إلى هذا القسم. يرجى التواصل مع المدير العام إذا كنت بحاجة إلى هذه الصلاحية.
+                ليس لديك صلاحية للوصول إلى هذا القسم. يرجى التواصل مع المدير العام ({generalDirector.name}) إذا كنت بحاجة إلى هذه الصلاحية.
               </p>
             </div>
             
