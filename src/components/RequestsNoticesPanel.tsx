@@ -90,6 +90,7 @@ interface RequestsNoticesPanelProps {
   currentUser: User | null;
   onSaveRecord: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
   onSaveServiceTicket?: (ticket: ServiceTicket, isEdit: boolean) => Promise<ServiceTicket>;
+  onDeleteServiceTicket?: (ticketId: string) => Promise<void>;
   onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
   onUpdateAgendaTicketStatus?: (params: {
     ticketId: string;
@@ -112,6 +113,8 @@ interface RequestsNoticesPanelProps {
     procedureType?: RequestNoticeProcedureType;
   } | null;
   onClearInitialRecordToOpen?: () => void;
+  initialServiceTicketToOpen?: string | null;
+  onClearInitialServiceTicketToOpen?: () => void;
 }
 
 interface TabFilterState {
@@ -527,6 +530,7 @@ export default function RequestsNoticesPanel({
   currentUser,
   onSaveRecord,
   onSaveServiceTicket,
+  onDeleteServiceTicket,
   onSaveAgendaTicket,
   onUpdateAgendaTicketStatus,
   onDeleteAgendaTicket,
@@ -534,7 +538,9 @@ export default function RequestsNoticesPanel({
   isRecordsLoaded = true,
   isServiceTicketsLoaded = true,
   initialRecordToOpen = null,
-  onClearInitialRecordToOpen
+  onClearInitialRecordToOpen,
+  initialServiceTicketToOpen = null,
+  onClearInitialServiceTicketToOpen
 }: RequestsNoticesPanelProps) {
   const [activeTab, setActiveTab] = useState<RequestsSectionTab>('requests');
   const [ticketAddTrigger, setTicketAddTrigger] = useState(0);
@@ -778,6 +784,21 @@ export default function RequestsNoticesPanel({
       cancelled = true;
     };
   }, [initialRecordToOpen, records, isRecordsLoaded, onClearInitialRecordToOpen]);
+
+  // Switch automatically to Tab 4 («التذاكر») when deep-linking to an original ServiceTicket from Agenda
+  useEffect(() => {
+    if (!initialServiceTicketToOpen) return;
+    setActiveFormModal(null);
+    setEditingRecord(null);
+    setFormRecordId('');
+    setDocsModalRecordId(null);
+    setTicketModalRecordId(null);
+    setEditingStandaloneTicket(null);
+    setTicketPendingDelete(null);
+    setDetailsRecordId(null);
+    setPreviewAttachment(null);
+    setActiveTab('tickets');
+  }, [initialServiceTicketToOpen]);
 
   useEffect(() => {
     if (!activeFormModal || !editingRecord) return;
@@ -3567,8 +3588,11 @@ export default function RequestsNoticesPanel({
               }
               return onSaveServiceTicket(ticket, isEdit);
             }}
+            onDeleteTicket={onDeleteServiceTicket}
             isTicketsLoaded={isServiceTicketsLoaded}
             addTicketTrigger={ticketAddTrigger}
+            initialTicketToOpen={initialServiceTicketToOpen}
+            onClearInitialTicketToOpen={onClearInitialServiceTicketToOpen}
           />
         ) : (
         <div className="rn-scroll-board rounded-2xl overflow-hidden">

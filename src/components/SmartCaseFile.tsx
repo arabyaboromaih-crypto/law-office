@@ -11,8 +11,9 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
+import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog } from '../types';
 import CaseNoteModal from './CaseNoteModal';
+import CaseLinkedRequestNoticeModal from './CaseLinkedRequestNoticeModal';
 import { getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
 import MultiUploadManager from './MultiUploadManager';
 import { CourtSelect } from '../utils/courts';
@@ -61,6 +62,22 @@ interface SmartCaseFileProps {
   agendaTickets?: AgendaTicket[];
   auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
+  onSaveRequestNotice?: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onUpdateRequestNoticeAttachments?: (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => Promise<RequestNoticeRecord>;
+  onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
+  onDeleteAgendaTicket?: (params: {
+    ticketId: string;
+    recordId: string;
+  }) => Promise<void>;
 }
 
 export default function SmartCaseFile({
@@ -77,7 +94,12 @@ export default function SmartCaseFile({
   requestsNotices = [],
   agendaTickets = [],
   auditLogs = [],
-  onOpenLinkedRequestNotice
+  onOpenLinkedRequestNotice: _onOpenLinkedRequestNotice,
+  onSaveRequestNotice,
+  onUpdateRequestNoticeAttachments,
+  onSaveAgendaTicket,
+  onUpdateAgendaTicketStatus,
+  onDeleteAgendaTicket
 }: SmartCaseFileProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'experts' | 'documents' | 'financials' | 'links' | 'ai' | 'timeline'>('overview');
   const [localCase, setLocalCase] = useState<Case>(caseData);
@@ -86,10 +108,16 @@ export default function SmartCaseFile({
   const [showDetentionModal, setShowDetentionModal] = useState(false);
   const [showDocsModal, setShowDocsModal] = useState(false);
   const [showNoteModal, setShowNoteModal] = useState(false);
+  const [selectedLinkedRecord, setSelectedLinkedRecord] = useState<{
+    id: string;
+    procedureType: RequestNoticeProcedureType;
+  } | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
+  const savedLinksScrollTopRef = useRef<number>(0);
   const [copySuccessToast, setCopySuccessToast] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
 
-  useBackHandler(true, onClose);
+  useBackHandler(!selectedLinkedRecord, onClose);
   useBackHandler(showReportPreview, () => setShowReportPreview(false));
   useBackHandler(showDetentionModal, () => setShowDetentionModal(false));
   useBackHandler(showDocsModal, () => setShowDocsModal(false));
@@ -381,7 +409,7 @@ export default function SmartCaseFile({
         </div>
 
         {/* Dynamic Printable Area (for standard PDF print layout) */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-100/55">
+        <div ref={contentScrollRef} className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-100/55">
           <PrintableReport caseData={localCase} sessions={caseSessions} />
           
           <div className="no-print h-full">
@@ -459,10 +487,11 @@ export default function SmartCaseFile({
                   linkedRecords={linkedCaseRecords}
                   agendaTickets={agendaTickets}
                   onOpenRecord={(record) => {
-                    onClose();
-                    if (onOpenLinkedRequestNotice) {
-                      onOpenLinkedRequestNotice(record.id, record.procedureType);
-                    }
+                    savedLinksScrollTopRef.current = contentScrollRef.current?.scrollTop ?? 0;
+                    setSelectedLinkedRecord({
+                      id: record.id,
+                      procedureType: record.procedureType
+                    });
                   }}
                 />
               )}
@@ -542,6 +571,31 @@ export default function SmartCaseFile({
           }}
         />
       )}
+
+      {/* Internal Overlay Modal for Linked Request / Announcement / Warning */}
+      <CaseLinkedRequestNoticeModal
+        isOpen={Boolean(selectedLinkedRecord)}
+        recordId={selectedLinkedRecord?.id || null}
+        procedureTypeHint={selectedLinkedRecord?.procedureType}
+        caseId={localCase.id}
+        records={requestsNotices}
+        agendaTickets={agendaTickets}
+        currentUser={currentUser}
+        onClose={() => {
+          const targetScroll = savedLinksScrollTopRef.current;
+          setSelectedLinkedRecord(null);
+          requestAnimationFrame(() => {
+            if (contentScrollRef.current) {
+              contentScrollRef.current.scrollTop = targetScroll;
+            }
+          });
+        }}
+        onSaveRecord={onSaveRequestNotice}
+        onUpdateAttachments={onUpdateRequestNoticeAttachments}
+        onSaveAgendaTicket={onSaveAgendaTicket}
+        onUpdateAgendaTicketStatus={onUpdateAgendaTicketStatus}
+        onDeleteAgendaTicket={onDeleteAgendaTicket}
+      />
 
       {/* رسالة إشعار صغيرة بنجاح نسخ بيانات القضية */}
       {copySuccessToast && (
@@ -3010,15 +3064,72 @@ function SessionsTab({
 
   const handleSaveDecision = async () => {
     if (!editingSession) return;
-    const cleanDec = decision ? decision.trim() : undefined;
-    const cleanNextDate = nextHearingDate ? nextHearingDate.trim() : undefined;
-    const effectiveStatus: 'completed' | 'postponed' = (sessionStatus === 'postponed' || !!cleanNextDate) ? 'postponed' : 'completed';
 
     const finalDate = (isEditingFullSession && editSessDate)
       ? (normalizeHearingDate(editSessDate) || editSessDate)
       : (normalizeHearingDate(editingSession.date) || editingSession.date);
     const finalTime = (isEditingFullSession && editSessTime) ? editSessTime.trim() : (editingSession.time || '09:00');
     const finalSubject = (isEditingFullSession && editSessSubject) ? editSessSubject.trim() : editingSession.subject;
+
+    // Pure metadata edit on a preventive detention session: update session fields ONLY without recording or altering any decision
+    if (isEditingFullSession && isDetentionSession(editingSession, localCase)) {
+      const updatedSess: HearingSession = {
+        ...editingSession,
+        date: finalDate,
+        time: finalTime,
+        subject: finalSubject,
+        court: outcomeCourt || editingSession.court,
+        circuit: outcomeCircuit || editingSession.circuit,
+        decision: editingSession.decision || undefined,
+        nextHearingDate: editingSession.nextHearingDate || undefined,
+        status: editingSession.decision
+          ? (editingSession.status || 'completed')
+          : editingSession.status === 'postponed'
+          ? 'postponed'
+          : 'pending',
+        whatHappened: whatHappened ? whatHappened.trim() : editingSession.whatHappened,
+        requirements: requirements ? requirements.trim() : editingSession.requirements,
+        rollPhotoUrl: editingSession.rollPhotoUrl
+      };
+
+      await onUpdateSession(updatedSess);
+
+      let updatedRenewals = localCase.detentionRenewals ? [...localCase.detentionRenewals] : [];
+      if (localCase.isInvestigationActive) {
+        const renId = editingSession.detentionRenewalId;
+        const oldNormDate = normalizeHearingDate(editingSession.date);
+        const matchIdx = updatedRenewals.findIndex(r =>
+          (renId && r.id === renId && (!r.decision || normalizeHearingDate(r.date || r.renewalDate) === oldNormDate || normalizeHearingDate(r.date || r.renewalDate) === finalDate)) ||
+          normalizeHearingDate(r.date || r.renewalDate) === oldNormDate
+        );
+        if (matchIdx !== -1) {
+          const existingRen = updatedRenewals[matchIdx];
+          updatedRenewals[matchIdx] = {
+            ...existingRen,
+            court: outcomeCourt || existingRen.court,
+            circuit: outcomeCircuit || existingRen.circuit,
+            date: !existingRen.decision ? finalDate : (existingRen.date || existingRen.renewalDate),
+            renewalDate: !existingRen.decision ? finalDate : (existingRen.renewalDate || existingRen.date),
+            notes: finalSubject || existingRen.notes
+          };
+        }
+      }
+
+      const freshCase: Case = {
+        ...localCase,
+        court: outcomeCourt || localCase.court,
+        circuit: outcomeCircuit || localCase.circuit,
+        detentionRenewals: updatedRenewals.length > 0 ? updatedRenewals : localCase.detentionRenewals
+      };
+      setLocalCase?.(freshCase);
+      setEditingSession(null);
+      setIsEditingFullSession(false);
+      return;
+    }
+
+    const cleanDec = decision ? decision.trim() : undefined;
+    const cleanNextDate = nextHearingDate ? nextHearingDate.trim() : undefined;
+    const effectiveStatus: 'completed' | 'postponed' = (sessionStatus === 'postponed' || !!cleanNextDate) ? 'postponed' : 'completed';
 
     const updatedSess: HearingSession = {
       ...editingSession,
@@ -3304,58 +3415,62 @@ function SessionsTab({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {isDetentionSession(editingSession, localCase)
-                    ? 'قرار جلسة التجديد (إخلاء سبيل / تجديد الحبس)'
-                    : isExpertSession(editingSession)
-                    ? 'القرار أو الإجراء المتخذ بجلسة الخبير'
-                    : 'منطوق قرار المحكمة (رول الجلسة)'}
-                </label>
-                <textarea
-                  placeholder={
-                    isDetentionSession(editingSession, localCase)
-                      ? 'مثال: قررت المحكمة تجديد حبس المتهم 15 يوماً على ذمة التحقيقات...'
-                      : isExpertSession(editingSession)
-                      ? 'مثال: تم إيداع المستندات وتأجيل المباشرة للانتقال والمعاينة الميدانية...'
-                      : 'مثال: التأجيل لجلسة 2 يوليو لتقديم المستندات والطب الشرعي أو الحكم التمهيدي...'
-                  }
-                  value={decision}
-                  onChange={(e) => setDecision(e.target.value)}
-                  required
-                  rows={2.5}
-                  disabled={isModalReadOnly}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-100 disabled:text-slate-600"
-                />
-              </div>
+              {!(isEditingFullSession && isDetentionSession(editingSession, localCase)) && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {isDetentionSession(editingSession, localCase)
+                        ? 'قرار جلسة التجديد (إخلاء سبيل / تجديد الحبس)'
+                        : isExpertSession(editingSession)
+                        ? 'القرار أو الإجراء المتخذ بجلسة الخبير'
+                        : 'منطوق قرار المحكمة (رول الجلسة)'}
+                    </label>
+                    <textarea
+                      placeholder={
+                        isDetentionSession(editingSession, localCase)
+                          ? 'مثال: قررت المحكمة تجديد حبس المتهم 15 يوماً على ذمة التحقيقات...'
+                          : isExpertSession(editingSession)
+                          ? 'مثال: تم إيداع المستندات وتأجيل المباشرة للانتقال والمعاينة الميدانية...'
+                          : 'مثال: التأجيل لجلسة 2 يوليو لتقديم المستندات والطب الشرعي أو الحكم التمهيدي...'
+                      }
+                      value={decision}
+                      onChange={(e) => setDecision(e.target.value)}
+                      required
+                      rows={2.5}
+                      disabled={isModalReadOnly}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-100 disabled:text-slate-600"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {isExpertSession(editingSession) ? 'موعد جلسة الخبير القادمة (إن وجد)' : 'تاريخ الجلسة القادمة (إن وجد)'}
-                  </label>
-                  <input
-                    type="date"
-                    value={nextHearingDate}
-                    onChange={(e) => setNextHearingDate(e.target.value)}
-                    disabled={isModalReadOnly}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono text-right disabled:bg-slate-100 disabled:text-slate-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">حالة الجلسة الحالية</label>
-                  <select
-                    value={sessionStatus}
-                    onChange={e => setSessionStatus(e.target.value as any)}
-                    disabled={isModalReadOnly}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-right disabled:bg-slate-100 disabled:text-slate-600"
-                  >
-                    <option value="pending">لم تبدأ بعد</option>
-                    <option value="completed">{isExpertSession(editingSession) ? 'تمت المباشرة وسجل الإجراء' : 'تمت بنجاح وحكم بها'}</option>
-                    <option value="postponed">{isExpertSession(editingSession) ? 'تحددت جلسة خبرة لاحقة' : 'تأجلت لجلسة قادمة'}</option>
-                  </select>
-                </div>
-              </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {isExpertSession(editingSession) ? 'موعد جلسة الخبير القادمة (إن وجد)' : 'تاريخ الجلسة القادمة (إن وجد)'}
+                      </label>
+                      <input
+                        type="date"
+                        value={nextHearingDate}
+                        onChange={(e) => setNextHearingDate(e.target.value)}
+                        disabled={isModalReadOnly}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono text-right disabled:bg-slate-100 disabled:text-slate-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">حالة الجلسة الحالية</label>
+                      <select
+                        value={sessionStatus}
+                        onChange={e => setSessionStatus(e.target.value as any)}
+                        disabled={isModalReadOnly}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-right disabled:bg-slate-100 disabled:text-slate-600"
+                      >
+                        <option value="pending">لم تبدأ بعد</option>
+                        <option value="completed">{isExpertSession(editingSession) ? 'تمت المباشرة وسجل الإجراء' : 'تمت بنجاح وحكم بها'}</option>
+                        <option value="postponed">{isExpertSession(editingSession) ? 'تحددت جلسة خبرة لاحقة' : 'تأجلت لجلسة قادمة'}</option>
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -3370,7 +3485,7 @@ function SessionsTab({
                   value={whatHappened}
                   onChange={(e) => setWhatHappened(e.target.value)}
                   rows={2}
-                  disabled={isModalReadOnly}
+                  disabled={isModalReadOnly && !(isEditingFullSession && isDetentionSession(editingSession, localCase))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
@@ -3390,57 +3505,59 @@ function SessionsTab({
                   value={requirements}
                   onChange={(e) => setRequirements(e.target.value)}
                   rows={2}
-                  disabled={isModalReadOnly}
+                  disabled={isModalReadOnly && !(isEditingFullSession && isDetentionSession(editingSession, localCase))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-100 disabled:text-slate-600"
                 />
               </div>
 
               {/* Upload roll photo simulation */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-dashed border-slate-300 text-center">
-                <Camera className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs font-bold text-slate-700">
-                  {isExpertSession(editingSession) ? 'إرفاق صورة محضر جلسة الخبير أو قرار المعاينة' : 'إرفاق صورة رول الجلسة أو منطوق الحكم'}
-                </p>
-                {!isModalReadOnly && (
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    {isExpertSession(editingSession) ? 'اضغط لمحاكاة التقاط صورة محضر الخبير أو الرفع' : 'اضغط لمحاكاة التقاط الصورة بالهاتف المحمول أو الرفع'}
+              {!(isEditingFullSession && isDetentionSession(editingSession, localCase)) && (
+                <div className="bg-slate-50 p-4 rounded-xl border border-dashed border-slate-300 text-center">
+                  <Camera className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-xs font-bold text-slate-700">
+                    {isExpertSession(editingSession) ? 'إرفاق صورة محضر جلسة الخبير أو قرار المعاينة' : 'إرفاق صورة رول الجلسة أو منطوق الحكم'}
                   </p>
-                )}
-                
-                <div className="mt-3 flex items-center justify-center gap-2">
-                  <input
-                    type="text"
-                    placeholder={isExpertSession(editingSession) ? 'مثال: expert_session_report.jpg' : 'مثال: roll_session_26_6.jpg'}
-                    value={rollPhotoName}
-                    onChange={(e) => setRollPhotoName(e.target.value)}
-                    disabled={isModalReadOnly}
-                    className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono w-56 text-right disabled:bg-slate-100 disabled:text-slate-500"
-                  />
                   {!isModalReadOnly && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!rollPhotoName) {
-                          alert('يرجى تحديد اسم للصورة المراد إرفاقها');
-                          return;
-                        }
-                        setIsRollUploaded(true);
-                        alert('تمت محاكاة رفع صورة رول الجلسة وإرفاقها بالمنطوق.');
-                      }}
-                      className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs py-1.5 px-3 rounded-lg cursor-pointer"
-                    >
-                      إرفاق الصورة
-                    </button>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      {isExpertSession(editingSession) ? 'اضغط لمحاكاة التقاط صورة محضر الخبير أو الرفع' : 'اضغط لمحاكاة التقاط الصورة بالهاتف المحمول أو الرفع'}
+                    </p>
+                  )}
+                  
+                  <div className="mt-3 flex items-center justify-center gap-2">
+                    <input
+                      type="text"
+                      placeholder={isExpertSession(editingSession) ? 'مثال: expert_session_report.jpg' : 'مثال: roll_session_26_6.jpg'}
+                      value={rollPhotoName}
+                      onChange={(e) => setRollPhotoName(e.target.value)}
+                      disabled={isModalReadOnly}
+                      className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono w-56 text-right disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                    {!isModalReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!rollPhotoName) {
+                            alert('يرجى تحديد اسم للصورة المراد إرفاقها');
+                            return;
+                          }
+                          setIsRollUploaded(true);
+                          alert('تمت محاكاة رفع صورة رول الجلسة وإرفاقها بالمنطوق.');
+                        }}
+                        className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs py-1.5 px-3 rounded-lg cursor-pointer"
+                      >
+                        إرفاق الصورة
+                      </button>
+                    )}
+                  </div>
+
+                  {(isRollUploaded || (isModalReadOnly && rollPhotoName)) && (
+                    <p className="text-[10px] text-emerald-600 font-bold mt-2">✓ تم إرفاق رول الجلسة وصورة القرار بنجاح.</p>
                   )}
                 </div>
-
-                {(isRollUploaded || (isModalReadOnly && rollPhotoName)) && (
-                  <p className="text-[10px] text-emerald-600 font-bold mt-2">✓ تم إرفاق رول الجلسة وصورة القرار بنجاح.</p>
-                )}
-              </div>
+              )}
 
               <div className="flex justify-between items-center pt-3 border-t border-slate-100">
-                {isModalReadOnly ? (
+                {isModalReadOnly && !(isEditingFullSession && isDetentionSession(editingSession, localCase)) ? (
                   <span className="text-xs text-amber-600 font-bold bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1">
                     <span>🔒 المنطوق معتمد في السجل القضائي</span>
                   </span>
@@ -3456,14 +3573,16 @@ function SessionsTab({
                     }}
                     className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-4 py-2 rounded-lg font-semibold cursor-pointer"
                   >
-                    {isModalReadOnly ? 'إغلاق' : 'إلغاء'}
+                    {isModalReadOnly && !(isEditingFullSession && isDetentionSession(editingSession, localCase)) ? 'إغلاق' : 'إلغاء'}
                   </button>
-                  {!isModalReadOnly && (
+                  {(!isModalReadOnly || (isEditingFullSession && isDetentionSession(editingSession, localCase))) && (
                     <button
                       type="submit"
                       className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs px-4 py-2 rounded-lg shadow-md cursor-pointer"
                     >
-                      حفظ وتحديث ملف القضية التلقائي
+                      {(isEditingFullSession && isDetentionSession(editingSession, localCase))
+                        ? 'حفظ تعديلات جلسة التجديد'
+                        : 'حفظ وتحديث ملف القضية التلقائي'}
                     </button>
                   )}
                 </div>

@@ -53,10 +53,12 @@ import { BaseModal, FormCard, FormField, FormGrid, PrimaryButton, SecondaryButto
 import DocumentViewerModal from './DocumentViewerModal';
 import { useBackHandler } from '../utils/navigationManager';
 import {
+  fetchServiceTicketById,
   generateNextServiceTicketNumber,
   normalizeRequestNoticeComparable,
   sanitizeServiceTicketAttachments
 } from '../services/dbSync';
+import { normalizeServiceTicketDate } from '../utils/agendaServiceTicketsSync';
 import {
   REQUEST_NOTICE_ALLOWED_EXTENSIONS,
   downloadFile,
@@ -75,8 +77,11 @@ interface ServiceTicketsTabProps {
   users: User[];
   currentUser: User | null;
   onSaveTicket: (ticket: ServiceTicket, isEdit: boolean) => Promise<ServiceTicket>;
+  onDeleteTicket?: (ticketId: string) => Promise<void>;
   isTicketsLoaded?: boolean;
   addTicketTrigger?: number;
+  initialTicketToOpen?: string | null;
+  onClearInitialTicketToOpen?: () => void;
 }
 
 const SERVICE_TICKET_TYPE_OPTIONS: ServiceTicketTypeOption[] = [
@@ -243,8 +248,11 @@ export default function ServiceTicketsTab({
   users,
   currentUser,
   onSaveTicket,
+  onDeleteTicket,
   isTicketsLoaded = true,
-  addTicketTrigger = 0
+  addTicketTrigger = 0,
+  initialTicketToOpen = null,
+  onClearInitialTicketToOpen
 }: ServiceTicketsTabProps) {
   // Filters state (strictly scoped to Tickets tab)
   const [searchQuery, setSearchQuery] = useState('');
@@ -269,8 +277,15 @@ export default function ServiceTicketsTab({
   const [isSaving, setIsSaving] = useState(false);
   const isSubmittingRef = useRef(false);
 
-  // View / Details modal state
+  // View / Details modal & deep-link state
   const [viewingTicketId, setViewingTicketId] = useState<string | null>(null);
+  const [deepLinkedFallbackTicket, setDeepLinkedFallbackTicket] = useState<ServiceTicket | null>(null);
+  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
+
+  // Isolated Delete confirmation state
+  const [ticketPendingDelete, setTicketPendingDelete] = useState<ServiceTicket | null>(null);
+  const [isDeletingTicket, setIsDeletingTicket] = useState(false);
+  const [ticketDeleteError, setTicketDeleteError] = useState<string | null>(null);
 
   // Attachment preview & R2 verification state
   const [previewAttachment, setPreviewAttachment] = useState<ServiceTicketAttachment | null>(null);
@@ -295,8 +310,57 @@ export default function ServiceTicketsTab({
 
   const viewingTicket = useMemo(() => {
     if (!viewingTicketId) return null;
-    return sortedTickets.find((t) => t.id === viewingTicketId) || null;
-  }, [sortedTickets, viewingTicketId]);
+    return (
+      sortedTickets.find((t) => t.id === viewingTicketId) ||
+      (deepLinkedFallbackTicket?.id === viewingTicketId ? deepLinkedFallbackTicket : null)
+    );
+  }, [sortedTickets, viewingTicketId, deepLinkedFallbackTicket]);
+
+  // Support direct opening of original ticket when navigated from AgendaPanel
+  useEffect(() => {
+    if (!initialTicketToOpen) return;
+    if (isTicketsLoaded === false) return;
+
+    let cancelled = false;
+    const targetId = initialTicketToOpen;
+    const matched = (tickets || []).find((t) => t.id === targetId);
+
+    setIsFormModalOpen(false);
+    setEditingTicket(null);
+    setFormTicketId('');
+    setPreviewAttachment(null);
+    setTicketPendingDelete(null);
+
+    if (matched) {
+      setDeepLinkedFallbackTicket(null);
+      setDeepLinkError(null);
+      setViewingTicketId(matched.id);
+      onClearInitialTicketToOpen?.();
+      return;
+    }
+
+    void (async () => {
+      const serverTicket = await fetchServiceTicketById(targetId);
+      if (cancelled) return;
+
+      if (serverTicket) {
+        setDeepLinkedFallbackTicket(serverTicket);
+        setDeepLinkError(null);
+        setViewingTicketId(serverTicket.id);
+      } else {
+        setViewingTicketId(null);
+        setDeepLinkError(
+          `تعذر العثور على التذكرة الأصلية في قاعدة البيانات (المعرّف: ${targetId}). ربما تم حذفها مسبقاً.`
+        );
+      }
+
+      onClearInitialTicketToOpen?.();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialTicketToOpen, tickets, isTicketsLoaded, onClearInitialTicketToOpen]);
 
   const activeUsersForSelect = useMemo(() => {
     return [...(users || [])].sort((a, b) => {
@@ -559,9 +623,15 @@ export default function ServiceTicketsTab({
     setViewingTicketId(null);
   };
 
-  useBackHandler(Boolean(previewAttachment), () => setPreviewAttachment(null));
-  useBackHandler(isFormModalOpen && !previewAttachment, handleCloseFormModal);
-  useBackHandler(Boolean(viewingTicket) && !isFormModalOpen && !previewAttachment, handleCloseViewModal);
+  useBackHandler(Boolean(ticketPendingDelete), () => {
+    if (!isDeletingTicket) setTicketPendingDelete(null);
+  });
+  useBackHandler(Boolean(previewAttachment) && !ticketPendingDelete, () => setPreviewAttachment(null));
+  useBackHandler(isFormModalOpen && !previewAttachment && !ticketPendingDelete, handleCloseFormModal);
+  useBackHandler(
+    Boolean(viewingTicket) && !isFormModalOpen && !previewAttachment && !ticketPendingDelete,
+    handleCloseViewModal
+  );
 
   const logTicketAttachmentAccess = (
     ticketRef: { id: string; ticketNumber?: string; title?: string } | null | undefined,
@@ -779,7 +849,7 @@ export default function ServiceTicketsTab({
       linkedEntityId: formState.linkedEntityType ? formState.linkedEntityId : '',
       linkedEntityName: formState.linkedEntityType ? formState.linkedEntityName : '',
       linkedEntitySubLabel: formState.linkedEntityType ? formState.linkedEntitySubLabel : '',
-      executionDate: formState.executionDate.trim(),
+      executionDate: normalizeServiceTicketDate(formState.executionDate),
       executionTime: formState.executionTime.trim(),
       competentAuthority: formState.competentAuthority.trim(),
       details: formState.details.trim(),
@@ -826,6 +896,32 @@ export default function ServiceTicketsTab({
     el.scrollBy({ left: distance, behavior: 'smooth' });
   };
 
+  const handleConfirmDeleteTicket = async () => {
+    if (!ticketPendingDelete || !onDeleteTicket || isDeletingTicket) return;
+    setTicketDeleteError(null);
+    setIsDeletingTicket(true);
+    try {
+      const deletedNum = ticketPendingDelete.ticketNumber;
+      const deletedTitle = ticketPendingDelete.title;
+      const deletedId = ticketPendingDelete.id;
+      await onDeleteTicket(deletedId);
+      setTicketPendingDelete(null);
+      if (viewingTicketId === deletedId) {
+        setViewingTicketId(null);
+      }
+      if (deepLinkedFallbackTicket?.id === deletedId) {
+        setDeepLinkedFallbackTicket(null);
+      }
+      setConfirmedSuccessMessage(
+        `تم حذف التذكرة (${deletedNum} — ${deletedTitle}) نهائياً من قاعدة البيانات وإزالتها من الأجندة.`
+      );
+    } catch (err: any) {
+      setTicketDeleteError(err?.message || 'تعذر حذف التذكرة من قاعدة البيانات.');
+    } finally {
+      setIsDeletingTicket(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <input
@@ -850,6 +946,26 @@ export default function ServiceTicketsTab({
             onClick={() => setConfirmedSuccessMessage(null)}
             aria-label="إغلاق رسالة النجاح"
             className="p-1.5 text-emerald-700 hover:bg-emerald-100 rounded-lg cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {deepLinkError && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs sm:text-sm text-rose-900 shadow-xs"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="font-bold">{deepLinkError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeepLinkError(null)}
+            aria-label="إغلاق التنبيه"
+            className="p-1.5 text-rose-700 hover:bg-rose-100 rounded-lg cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1209,6 +1325,19 @@ export default function ServiceTicketsTab({
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>تعديل</span>
                           </button>
+                          {onDeleteTicket && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTicketDeleteError(null);
+                                setTicketPendingDelete(ticket);
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1855,7 +1984,20 @@ export default function ServiceTicketsTab({
               <div className="text-[11px] font-mono text-slate-500">
                 ID: {viewingTicket.id}
               </div>
-              <div className="flex items-center gap-2 mr-auto">
+              <div className="flex items-center gap-2 mr-auto flex-wrap">
+                {onDeleteTicket && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTicketDeleteError(null);
+                      setTicketPendingDelete(viewingTicket);
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف التذكرة</span>
+                  </button>
+                )}
                 <SecondaryButton type="button" onClick={handleCloseViewModal}>
                   إغلاق
                 </SecondaryButton>
@@ -2152,6 +2294,81 @@ export default function ServiceTicketsTab({
           />
         );
       })()}
+
+      {/* Isolated Confirmation Modal for Deleting a Service Ticket */}
+      {ticketPendingDelete && (
+        <div
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[120] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeletingTicket) setTicketPendingDelete(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-rose-200 p-5 space-y-4 text-right"
+            onClick={(e) => e.stopPropagation()}
+            dir="rtl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-black text-slate-900">تأكيد حذف التذكرة</h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  هل أنت متأكد من حذف التذكرة ({ticketPendingDelete.ticketNumber}) — «{ticketPendingDelete.title}»
+                  {ticketPendingDelete.executionDate
+                    ? ` المجدولة بتاريخ (${ticketPendingDelete.executionDate})`
+                    : ''}
+                  ؟
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3 text-[11px] text-rose-900 font-semibold leading-relaxed">
+              سيتم حذف التذكرة نهائياً من قاعدة البيانات وإزالتها فوراً من الأجندة دون المساس بأي قضية أو موكل أو شركة أو جلسات قائمة.
+            </div>
+
+            {ticketDeleteError && (
+              <div
+                role="alert"
+                className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl p-2.5 text-xs font-bold flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{ticketDeleteError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingTicket}
+                onClick={() => setTicketPendingDelete(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingTicket}
+                onClick={() => void handleConfirmDeleteTicket()}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {isDeletingTicket ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري الحذف...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>تأكيد حذف التذكرة</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

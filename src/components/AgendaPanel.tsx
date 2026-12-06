@@ -13,15 +13,26 @@ import {
   AgendaTicketAnnouncementResult,
   AgendaTicketReceiptStatus,
   AgendaTicketStatus,
-  RequestNoticeRecord
+  RequestNoticeRecord,
+  ServiceTicket,
+  ServiceTicketStatus
 } from '../types';
 import { 
   Calendar as CalendarIcon, Clock, Gavel, Search, Printer, 
   ChevronRight, ChevronLeft, CheckCircle2, AlertCircle, RefreshCw, X, FileText, Camera, Plus, Edit, FolderOpen, Trash2,
   Sparkles, Filter, ShieldAlert, CheckCircle, TrendingUp, Layers, MapPin, UserCheck, Scale, Building, Lock,
   ScrollText, BookmarkCheck, Link2, Eye, ExternalLink, Briefcase, Building2, User as UserIcon,
-  CalendarPlus, Save, Loader2
+  CalendarPlus, Save, Loader2, Ticket, Paperclip
 } from 'lucide-react';
+import {
+  AgendaFilterCategory,
+  deduplicateServiceTickets,
+  filterServiceTicketsForAgenda,
+  formatServiceTicketTimeAr,
+  getServiceTicketAgendaStatusMeta,
+  getServiceTicketsForDate,
+  normalizeServiceTicketDate
+} from '../utils/agendaServiceTicketsSync';
 import { 
   extractHearingDate, 
   deduplicateSessions, 
@@ -67,6 +78,8 @@ interface AgendaPanelProps {
     ticketId: string;
     recordId: string;
   }) => Promise<void>;
+  serviceTickets?: ServiceTicket[];
+  onOpenOriginalServiceTicket?: (ticketId: string) => void;
 }
 
 export default function AgendaPanel({ 
@@ -86,7 +99,9 @@ export default function AgendaPanel({
   requestsNotices = [],
   onSaveAgendaTicket,
   onUpdateAgendaTicketStatus,
-  onDeleteAgendaTicket
+  onDeleteAgendaTicket,
+  serviceTickets = [],
+  onOpenOriginalServiceTicket
 }: AgendaPanelProps) {
   // Unified Single Source of Truth: rawSessions strictly mirrors the live Firestore sessions collection
   const sessions = useMemo(() => {
@@ -118,11 +133,11 @@ export default function AgendaPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCourt, setFilterCourt] = useState('الكل');
   const [filterLawyer, setFilterLawyer] = useState('الكل');
-  const [filterCategory, setFilterCategory] = useState<
-    'all' | 'detention' | 'expert' | 'regular' | 'requests_followup'
-  >('all');
+  const [filterCategory, setFilterCategory] = useState<AgendaFilterCategory>('all');
   const [ticketStatusFilter, setTicketStatusFilter] = useState<'all' | AgendaTicketStatus>('all');
+  const [serviceTicketStatusFilter, setServiceTicketStatusFilter] = useState<'all' | ServiceTicketStatus>('all');
   const [selectedAgendaTicketId, setSelectedAgendaTicketId] = useState<string | null>(null);
+  const [selectedServiceTicketId, setSelectedServiceTicketId] = useState<string | null>(null);
   const [isUpdatingTicketStatus, setIsUpdatingTicketStatus] = useState(false);
   const [ticketDetailFeedback, setTicketDetailFeedback] = useState<string | null>(null);
   const [ticketDetailError, setTicketDetailError] = useState<string | null>(null);
@@ -241,6 +256,7 @@ export default function AgendaPanel({
   useBackHandler(!!confirmDeleteAgendaTicket, () => {
     if (!isDeletingAgendaTicket) setConfirmDeleteAgendaTicket(null);
   });
+  useBackHandler(!!selectedServiceTicketId, () => setSelectedServiceTicketId(null));
 
   // renderSessionCategoryBadge
 
@@ -467,7 +483,7 @@ export default function AgendaPanel({
     // Category filter check
     const isDet = isDetentionSession(s, parentCase, cases);
     let matchesCategory = true;
-    if (filterCategory === 'requests_followup') {
+    if (filterCategory === 'requests_followup' || filterCategory === 'service_tickets') {
       matchesCategory = false;
     } else if (filterCategory === 'detention') {
       matchesCategory = isDet;
@@ -479,6 +495,41 @@ export default function AgendaPanel({
 
     return matchesSearch && matchesCourt && matchesLawyer && matchesCategory;
   });
+
+  // Independent Service & Booking Tickets (synced in real time from Tab 4 «التذاكر»)
+  const uniqueServiceTickets = useMemo(
+    () => deduplicateServiceTickets(serviceTickets),
+    [serviceTickets]
+  );
+
+  const totalServiceTicketsCount = uniqueServiceTickets.length;
+
+  const activeServiceTicketsCount = useMemo(
+    () =>
+      uniqueServiceTickets.filter(
+        (t) => t.status !== 'تم التنفيذ' && t.status !== 'ملغاة'
+      ).length,
+    [uniqueServiceTickets]
+  );
+
+  const filteredServiceTickets = useMemo(
+    () =>
+      filterServiceTicketsForAgenda(uniqueServiceTickets, {
+        filterCategory,
+        searchQuery,
+        filterLawyer,
+        statusFilter: serviceTicketStatusFilter
+      }),
+    [uniqueServiceTickets, filterCategory, searchQuery, filterLawyer, serviceTicketStatusFilter]
+  );
+
+  const selectedServiceTicket = useMemo(
+    () =>
+      selectedServiceTicketId
+        ? uniqueServiceTickets.find((t) => t.id === selectedServiceTicketId) || null
+        : null,
+    [uniqueServiceTickets, selectedServiceTicketId]
+  );
 
   // Agenda Follow-up Tickets for Requests, Announcements & Warnings (independent from sessions)
   const requestsNoticesById = useMemo(() => {
@@ -500,7 +551,8 @@ export default function AgendaPanel({
     if (
       filterCategory === 'detention' ||
       filterCategory === 'expert' ||
-      filterCategory === 'regular'
+      filterCategory === 'regular' ||
+      filterCategory === 'service_tickets'
     ) {
       return [];
     }
@@ -935,6 +987,7 @@ export default function AgendaPanel({
   const dateFormattedStr = getLocalYYYYMMDD(currentDateState);
   const dailySessionsList = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dateFormattedStr);
   const dailyTicketsList = filteredAgendaTickets.filter(t => t.followUpDate === dateFormattedStr);
+  const dailyServiceTicketsList = getServiceTicketsForDate(filteredServiceTickets, dateFormattedStr);
 
   // Weekly View Dates Setup
   const getWeekDays = (start: Date) => {
@@ -1132,8 +1185,8 @@ export default function AgendaPanel({
     const isExp = !isDet && resolvedType.kind === 'expert';
     const isRegular = !isDet && !isExp;
 
-    // If session decision was already recorded, edit decision using the Decision Modal directly
-    if (s.decision || s.status === 'completed') {
+    // For non-detention sessions only: if session decision was already recorded, edit decision using the Decision Modal directly
+    if (!isDet && (s.decision || s.status === 'completed')) {
       setIsEditingOutcome(true);
       setOutcomeSession(s);
       setDecision(s.decision || '');
@@ -1186,13 +1239,19 @@ export default function AgendaPanel({
     const isDet = resolvedType.kind === 'detention' || isDetentionSession(editingSession, parentCase);
     const isExp = !isDet && resolvedType.kind === 'expert';
 
-    const trimmedDecision = editSessionDecision ? editSessionDecision.trim() : '';
-    const hasDecision = trimmedDecision !== '';
-    const nextDate = editSessionNextHearingDate ? editSessionNextHearingDate.trim() : undefined;
+    const trimmedDecision = isDet ? '' : (editSessionDecision ? editSessionDecision.trim() : '');
+    const hasDecision = !isDet && trimmedDecision !== '';
+    const nextDate = isDet ? undefined : (editSessionNextHearingDate ? editSessionNextHearingDate.trim() : undefined);
     const durDays = Number(editDetentionDurationDays) || 15;
 
-    const finalStatus: HearingSession['status'] = hasDecision 
-      ? 'completed' 
+    const finalStatus: HearingSession['status'] = isDet
+      ? (editingSession.decision && editingSession.decision.trim() !== ''
+          ? (editingSession.status || 'completed')
+          : editingSession.status === 'postponed'
+          ? 'postponed'
+          : 'pending')
+      : hasDecision
+      ? 'completed'
       : (nextDate ? 'postponed' : (editSessionStatus || editingSession.status || 'pending'));
 
     const updated: HearingSession = {
@@ -1205,8 +1264,8 @@ export default function AgendaPanel({
       assignedLawyerId: editSessionLawyer || undefined,
       assignedLawyerName: assignedUser ? assignedUser.fullName : editingSession.assignedLawyerName,
       status: finalStatus,
-      decision: hasDecision ? trimmedDecision : (editingSession.decision || undefined),
-      nextHearingDate: nextDate || (hasDecision ? editingSession.nextHearingDate : undefined),
+      decision: isDet ? (editingSession.decision || undefined) : (hasDecision ? trimmedDecision : (editingSession.decision || undefined)),
+      nextHearingDate: isDet ? (editingSession.nextHearingDate || undefined) : (nextDate || (hasDecision ? editingSession.nextHearingDate : undefined)),
       nextHearingCircuit: (!isDet && !isExp && nextDate)
         ? (editSessionNextHearingCircuit.trim() || undefined)
         : (!isDet && !isExp ? (editSessionNextHearingCircuit.trim() || editingSession.nextHearingCircuit || undefined) : undefined),
@@ -2420,6 +2479,209 @@ export default function AgendaPanel({
     );
   };
 
+  // Helper renderer for Independent Category: «التذاكر» (Service & Booking Tickets synced in real time)
+  const handleJumpToOriginalServiceTicket = (ticketId: string) => {
+    if (!ticketId) return;
+    setSelectedServiceTicketId(null);
+    if (onOpenOriginalServiceTicket) {
+      onOpenOriginalServiceTicket(ticketId);
+    } else {
+      onNavigateToTab?.('requests');
+    }
+  };
+
+  const renderServiceTicketsSection = (
+    ticketsList: ServiceTicket[],
+    sectionHeading: string,
+    emptyMessage: string
+  ) => {
+    return (
+      <div className="bg-sky-50/40 border border-sky-200 rounded-2xl p-4 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-sky-200/80 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-sky-700 text-white flex items-center justify-center shrink-0">
+              <Ticket className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-xs sm:text-sm font-black text-sky-950">
+                  التذاكر
+                </h4>
+                <span className="text-[11px] font-mono tabular-nums font-black text-sky-900 bg-sky-100 border border-sky-200 px-2 py-0.5 rounded-md">
+                  {toAr(ticketsList.length)}
+                </span>
+              </div>
+              <p className="text-[11px] font-semibold text-sky-900/80 mt-0.5">{sectionHeading}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                { id: 'all', label: 'الكل' },
+                { id: 'جديدة', label: 'جديدة' },
+                { id: 'قيد التنفيذ', label: 'قيد التنفيذ' },
+                { id: 'تم الحجز', label: 'تم الحجز' },
+                { id: 'تم التنفيذ', label: 'تم التنفيذ' },
+                { id: 'مؤجلة', label: 'مؤجلة' },
+                { id: 'ملغاة', label: 'ملغاة' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setServiceTicketStatusFilter(opt.id)}
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-black transition-colors cursor-pointer ${
+                  serviceTicketStatusFilter === opt.id
+                    ? 'bg-sky-700 text-white border-sky-700'
+                    : 'bg-white text-sky-950 border-sky-200 hover:bg-sky-100/70'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {ticketsList.length === 0 ? (
+          <div className="text-center py-8 px-4 bg-white border border-dashed border-sky-200 rounded-xl text-xs text-sky-900/80 font-bold">
+            {emptyMessage}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {ticketsList.map((ticket) => {
+              const statusMeta = getServiceTicketAgendaStatusMeta(ticket.status);
+              const formattedTime = formatServiceTicketTimeAr(ticket.executionTime);
+              const normDate = normalizeServiceTicketDate(ticket.executionDate);
+              const attachmentsCount = Array.isArray(ticket.attachments) ? ticket.attachments.length : 0;
+              const linkLabel =
+                ticket.linkedEntityType === 'case'
+                  ? 'قضية'
+                  : ticket.linkedEntityType === 'client'
+                  ? 'موكل'
+                  : ticket.linkedEntityType === 'company'
+                  ? 'شركة'
+                  : '';
+
+              return (
+                <div
+                  key={ticket.id}
+                  onClick={() => setSelectedServiceTicketId(ticket.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedServiceTicketId(ticket.id);
+                    }
+                  }}
+                  className={`rounded-2xl border p-3.5 transition-all cursor-pointer hover:shadow-sm flex flex-col justify-between gap-2.5 ${statusMeta.cardAccent}`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-mono tabular-nums font-black px-2 py-0.5 rounded-md bg-slate-900 text-amber-300">
+                          {ticket.ticketNumber}
+                        </span>
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-md border bg-sky-50 text-sky-900 border-sky-200">
+                          {ticket.ticketType || ticket.ticketTypeCategory}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-black px-2.5 py-0.5 rounded-md border shrink-0 ${statusMeta.badgeClass}`}
+                      >
+                        {ticket.status}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <h5 className="text-xs sm:text-sm font-black text-slate-900 leading-snug">
+                        {ticket.title}
+                      </h5>
+                      {ticket.details && (
+                        <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
+                          {ticket.details}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
+                      {ticket.competentAuthority && (
+                        <span className="inline-flex items-center gap-1 bg-white/90 border border-slate-200 px-2 py-0.5 rounded-md font-bold">
+                          <MapPin className="w-3 h-3 text-sky-700 shrink-0" />
+                          <span>{ticket.competentAuthority}</span>
+                        </span>
+                      )}
+                      {ticket.assigneeName && (
+                        <span className="inline-flex items-center gap-1 bg-white/90 border border-slate-200 px-2 py-0.5 rounded-md font-bold">
+                          <UserCheck className="w-3 h-3 text-sky-700 shrink-0" />
+                          <span>{ticket.assigneeName}</span>
+                        </span>
+                      )}
+                      {attachmentsCount > 0 && (
+                        <span className="inline-flex items-center gap-1 bg-white/90 border border-slate-200 px-2 py-0.5 rounded-md font-bold">
+                          <Paperclip className="w-3 h-3 text-amber-600 shrink-0" />
+                          <span>{toAr(attachmentsCount)} مرفق</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {ticket.notes && (
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] text-slate-700">
+                        <span className="font-black text-slate-800">ملاحظات: </span>
+                        <span className="line-clamp-1">{ticket.notes}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      {normDate && (
+                        <span className="font-mono tabular-nums font-black text-sky-900 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                          <CalendarIcon className="w-3 h-3 shrink-0" />
+                          <span>{normDate}</span>
+                          {formattedTime ? <span>• {formattedTime}</span> : null}
+                        </span>
+                      )}
+                      {ticket.linkedEntityType && ticket.linkedEntityId ? (
+                        <span className="text-slate-700 font-bold truncate max-w-[230px]">
+                          {linkLabel ? `${linkLabel}: ` : ''}
+                          {ticket.linkedEntityName}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 font-semibold">بدون ارتباط</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleJumpToOriginalServiceTicket(ticket.id);
+                        }}
+                        className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[10px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors shadow-3xs"
+                      >
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <span>فتح التذكرة الأصلية</span>
+                      </button>
+
+                      <span className="text-[10px] font-black text-sky-800 inline-flex items-center gap-1 shrink-0">
+                        <Eye className="w-3 h-3" />
+                        <span>التفاصيل</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4 animate-fadeIn" dir="rtl">
       
@@ -2477,7 +2739,7 @@ export default function AgendaPanel({
         </div>
 
         {/* KPI Metric Badges */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2.5 relative z-10">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 relative z-10">
           
           <div 
             onClick={() => setFilterCategory('all')}
@@ -2558,6 +2820,35 @@ export default function AgendaPanel({
             </div>
             <div className="w-8 h-8 bg-teal-500/20 rounded-full flex items-center justify-center text-teal-300 shrink-0">
               <BookmarkCheck className="w-4 h-4" />
+            </div>
+          </div>
+
+          <div
+            onClick={() =>
+              setFilterCategory((prev) =>
+                prev === 'service_tickets' ? 'all' : 'service_tickets'
+              )
+            }
+            className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+              filterCategory === 'service_tickets'
+                ? 'bg-sky-500/30 border-sky-400 text-sky-100 ring-2 ring-sky-400/50'
+                : 'bg-slate-800/60 border-sky-800/60 hover:bg-sky-950/40'
+            }`}
+            title="التذاكر"
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] text-sky-300 font-bold block leading-tight">
+                التذاكر
+              </span>
+              <strong className="text-base sm:text-lg font-black font-mono tabular-nums text-sky-300 block mt-0.5">
+                {toAr(activeServiceTicketsCount)}
+                <span className="text-[10px] font-semibold text-sky-200/80 mr-1">
+                  / {toAr(totalServiceTicketsCount)}
+                </span>
+              </strong>
+            </div>
+            <div className="w-8 h-8 bg-sky-500/20 rounded-full flex items-center justify-center text-sky-300 shrink-0">
+              <Ticket className="w-4 h-4" />
             </div>
           </div>
 
@@ -2822,6 +3113,12 @@ export default function AgendaPanel({
                 label: `تذاكر المتابعة (${toAr(totalFollowUpTicketsCount)})`,
                 activeClass: 'bg-teal-600 text-white border-teal-600 shadow-xs',
                 idleClass: 'bg-teal-50 text-teal-900 border-teal-200 hover:bg-teal-100'
+              },
+              {
+                key: 'service_tickets',
+                label: `التذاكر (${toAr(totalServiceTicketsCount)})`,
+                activeClass: 'bg-sky-700 text-white border-sky-700 shadow-xs',
+                idleClass: 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
               }
             ] as const
           ).map((tab) => (
@@ -3024,7 +3321,8 @@ export default function AgendaPanel({
                 </div>
                 <span>
                   نتائج البحث العام في الأجندة ({filteredSessions.length} جلسة •{' '}
-                  {filteredAgendaTickets.length} تذكرة متابعة)
+                  {filteredAgendaTickets.length} تذكرة متابعة •{' '}
+                  {filteredServiceTickets.length} تذكرة)
                 </span>
               </h3>
               <button 
@@ -3035,10 +3333,12 @@ export default function AgendaPanel({
               </button>
             </div>
             
-            {filteredSessions.length === 0 && filteredAgendaTickets.length === 0 ? (
+            {filteredSessions.length === 0 &&
+            filteredAgendaTickets.length === 0 &&
+            filteredServiceTickets.length === 0 ? (
               <div className="text-center py-16 text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl space-y-3">
                 <AlertCircle className="w-10 h-10 text-slate-300 mx-auto" />
-                <p className="font-bold">لا توجد أي جلسات أو تذاكر متابعة تطابق كلمة البحث "{searchQuery}" في الأجندة.</p>
+                <p className="font-bold">لا توجد أي جلسات أو تذاكر تطابق كلمة البحث "{searchQuery}" في الأجندة.</p>
               </div>
             ) : (
               <>
@@ -3077,6 +3377,14 @@ export default function AgendaPanel({
                     'تذاكر متابعة الطلبات والإعلانات والإنذارات المطابقة للبحث (اضغط على التذكرة لفتح تفاصيل الإجراء)',
                     'لا توجد تذاكر متابعة تطابق كلمة البحث الحالية.'
                   )}
+
+                {(filterCategory === 'all' || filterCategory === 'service_tickets') &&
+                  (filteredServiceTickets.length > 0 || filterCategory === 'service_tickets') &&
+                  renderServiceTicketsSection(
+                    filteredServiceTickets,
+                    'تذاكر الحجوزات والمواعيد المطابقة للبحث (اضغط على التذكرة لعرضها أو فتح التذكرة الأصلية)',
+                    'لا توجد تذاكر تطابق كلمة البحث الحالية.'
+                  )}
               </>
             )}
           </div>
@@ -3085,12 +3393,14 @@ export default function AgendaPanel({
             {/* VIEW: DAILY */}
             {viewMode === 'daily' && (
               <div className="space-y-5">
-                {filterCategory !== 'requests_followup' && (
+                {filterCategory !== 'requests_followup' && filterCategory !== 'service_tickets' && (
                   <>
-                    {dailySessionsList.length === 0 && dailyTicketsList.length === 0 ? (
+                    {dailySessionsList.length === 0 &&
+                    dailyTicketsList.length === 0 &&
+                    dailyServiceTicketsList.length === 0 ? (
                       <div className="text-center py-16 text-slate-400 text-xs border border-dashed border-slate-200 rounded-2xl space-y-3">
                         <CalendarIcon className="w-10 h-10 text-slate-300 mx-auto" />
-                        <p className="font-bold">لا توجد جلسات أو تذاكر متابعة مجدولة ليوم {dateFormattedStr} في الأجندة.</p>
+                        <p className="font-bold">لا توجد جلسات أو تذاكر مجدولة ليوم {dateFormattedStr} في الأجندة.</p>
                       </div>
                     ) : dailySessionsList.length === 0 ? (
                       <div className="text-center py-4 px-4 text-slate-500 text-xs bg-slate-50 border border-dashed border-slate-200 rounded-xl font-bold">
@@ -3138,6 +3448,20 @@ export default function AgendaPanel({
                       ''
                     )
                   : null}
+
+                {filterCategory === 'service_tickets'
+                  ? renderServiceTicketsSection(
+                      dailyServiceTicketsList,
+                      `التذاكر المجدولة ليوم ${dateFormattedStr} (تصنيف مستقل عن الجلسات ويمكن فتح التذكرة الأصلية مباشرة)`,
+                      `لا توجد تذاكر مجدولة ليوم ${dateFormattedStr}.`
+                    )
+                  : filterCategory === 'all' && dailyServiceTicketsList.length > 0
+                  ? renderServiceTicketsSection(
+                      dailyServiceTicketsList,
+                      `التذاكر المجدولة ليوم ${dateFormattedStr} (مستقلة عن جلسات المحاكم والخبراء وتُحدَّث فوريًا من قسم التذاكر)`,
+                      ''
+                    )
+                  : null}
               </div>
             )}
 
@@ -3149,6 +3473,7 @@ export default function AgendaPanel({
                     const dayStr = getLocalYYYYMMDD(day);
                     const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dayStr);
                     const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dayStr);
+                    const dayServiceTickets = getServiceTicketsForDate(filteredServiceTickets, dayStr);
                     const isToday = dayStr === todayStr;
 
                     return (
@@ -3225,9 +3550,35 @@ export default function AgendaPanel({
                               </div>
                             ))}
 
-                            {daySessions.length === 0 && dayTickets.length === 0 && (
+                            {dayServiceTickets.map((st) => {
+                              const stMeta = getServiceTicketAgendaStatusMeta(st.status);
+                              const stTime = formatServiceTicketTimeAr(st.executionTime);
+                              return (
+                                <div
+                                  key={st.id}
+                                  onClick={() => setSelectedServiceTicketId(st.id)}
+                                  className={`p-2 rounded-xl border text-[10px] transition-all cursor-pointer shadow-3xs ${stMeta.cardAccent}`}
+                                >
+                                  <span className="font-mono font-black text-sky-900 block truncate">
+                                    🎫 {st.ticketNumber} • {st.ticketType || st.ticketTypeCategory}
+                                  </span>
+                                  <span className="font-bold text-slate-900 block truncate">{st.title}</span>
+                                  <span className="text-[9px] font-black text-sky-800 block truncate">
+                                    {st.status}{stTime ? ` • ${stTime}` : ''}
+                                  </span>
+                                </div>
+                              );
+                            })}
+
+                            {daySessions.length === 0 &&
+                            dayTickets.length === 0 &&
+                            dayServiceTickets.length === 0 && (
                               <span className="text-[10px] text-slate-400 block text-center py-6 font-medium">
-                                {filterCategory === 'requests_followup' ? 'لا توجد متابعات' : 'لا توجد جلسات'}
+                                {filterCategory === 'requests_followup'
+                                  ? 'لا توجد متابعات'
+                                  : filterCategory === 'service_tickets'
+                                  ? 'لا توجد تذاكر'
+                                  : 'لا توجد جلسات'}
                               </span>
                             )}
                           </div>
@@ -3261,6 +3612,7 @@ export default function AgendaPanel({
                     const dStr = getLocalYYYYMMDD(day);
                     const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dStr);
                     const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dStr);
+                    const dayServiceTickets = getServiceTicketsForDate(filteredServiceTickets, dStr);
                     const isToday = dStr === todayStr;
 
                     return (
@@ -3320,6 +3672,24 @@ export default function AgendaPanel({
                               +{dayTickets.length - 2} تذكرة متابعة
                             </span>
                           )}
+                          {dayServiceTickets.slice(0, 2).map((st) => (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedServiceTicketId(st.id);
+                              }}
+                              className={`w-full text-right block text-[9px] font-black px-1.5 py-0.5 rounded-lg truncate shadow-3xs border cursor-pointer ${getServiceTicketAgendaStatusMeta(st.status).chipClass}`}
+                            >
+                              🎫 {st.ticketNumber} | {st.title}
+                            </button>
+                          ))}
+                          {dayServiceTickets.length > 2 && (
+                            <span className="text-[8px] text-sky-900 bg-sky-50 font-black block text-center rounded py-0.5">
+                              +{dayServiceTickets.length - 2} تذكرة أخرى
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -3343,11 +3713,15 @@ export default function AgendaPanel({
                     const y = Number(String(t.followUpDate || '').slice(0, 4));
                     return y === selectedYear;
                   });
+                  const yearServiceTickets = filteredServiceTickets.filter(t => {
+                    const y = Number(normalizeServiceTicketDate(t.executionDate).slice(0, 4));
+                    return y === selectedYear;
+                  });
                   const completedYearSessions = yearSessions.filter(s => s.status === 'completed' || !!s.decision);
                   const pendingYearSessions = yearSessions.filter(s => s.status !== 'completed' && !s.decision);
 
                   return (
-                    <div className="bg-slate-900 text-white border border-slate-800 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-center shadow-lg">
+                    <div className="bg-slate-900 text-white border border-slate-800 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 text-center shadow-lg">
                       <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700/80">
                         <span className="text-xs text-slate-400 block mb-1 font-medium">إجمالي الجلسات في {selectedYear}</span>
                         <strong className="text-xl text-white block font-black">{toAr(yearSessions.length)} جلسة</strong>
@@ -3363,6 +3737,10 @@ export default function AgendaPanel({
                       <div className="bg-teal-950/40 border border-teal-500/40 p-3 rounded-xl">
                         <span className="text-xs text-teal-300 block mb-1 font-medium">تذاكر المتابعة</span>
                         <strong className="text-xl text-teal-300 block font-black font-mono tabular-nums">{toAr(yearTickets.length)} تذكرة</strong>
+                      </div>
+                      <div className="bg-sky-950/40 border border-sky-500/40 p-3 rounded-xl">
+                        <span className="text-xs text-sky-300 block mb-1 font-medium">التذاكر</span>
+                        <strong className="text-xl text-sky-300 block font-black font-mono tabular-nums">{toAr(yearServiceTickets.length)} تذكرة</strong>
                       </div>
                     </div>
                   );
@@ -3381,6 +3759,9 @@ export default function AgendaPanel({
                     const monthPrefix = `${year}-${String(mIdx + 1).padStart(2, '0')}`;
                     const monthTickets = filteredAgendaTickets.filter(t =>
                       String(t.followUpDate || '').startsWith(monthPrefix)
+                    );
+                    const monthServiceTickets = filteredServiceTickets.filter(t =>
+                      normalizeServiceTicketDate(t.executionDate).startsWith(monthPrefix)
                     );
 
                     const arabicMonthNames = [
@@ -3410,6 +3791,11 @@ export default function AgendaPanel({
                                   {toAr(monthTickets.length)} متابعة
                                 </span>
                               )}
+                              {monthServiceTickets.length > 0 && (
+                                <span className="text-[10px] font-black text-sky-900 bg-sky-100 border border-sky-200 px-2 py-0.5 rounded-full shadow-3xs">
+                                  {toAr(monthServiceTickets.length)} تذكرة
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -3432,8 +3818,10 @@ export default function AgendaPanel({
                               const dStr = getLocalYYYYMMDD(day);
                               const daySessions = filteredSessions.filter(s => (normalizeHearingDate(s.date) || s.date) === dStr);
                               const dayTickets = filteredAgendaTickets.filter(t => t.followUpDate === dStr);
+                              const dayServiceTickets = getServiceTicketsForDate(filteredServiceTickets, dStr);
                               const hasSessions = daySessions.length > 0;
                               const hasTickets = dayTickets.length > 0;
+                              const hasServiceTickets = dayServiceTickets.length > 0;
                               const isToday = dStr === todayStr;
 
                               return (
@@ -3444,12 +3832,14 @@ export default function AgendaPanel({
                                     setCurrentDateState(day);
                                     setViewMode('daily');
                                   }}
-                                  title={`${getDynamicDateString(day, { day: 'numeric', month: 'numeric', year: 'numeric' })} - ${toAr(daySessions.length)} جلسة • ${toAr(dayTickets.length)} متابعة`}
+                                  title={`${getDynamicDateString(day, { day: 'numeric', month: 'numeric', year: 'numeric' })} - ${toAr(daySessions.length)} جلسة • ${toAr(dayTickets.length)} متابعة • ${toAr(dayServiceTickets.length)} تذكرة`}
                                   className={`aspect-square rounded-lg text-[9px] font-mono flex items-center justify-center transition-all cursor-pointer ${
                                     isToday 
                                       ? 'bg-amber-500 text-slate-950 font-black scale-105 shadow-3xs ring-1 ring-amber-400' 
                                       : hasSessions 
                                         ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold border border-amber-300' 
+                                        : hasServiceTickets
+                                        ? 'bg-sky-100 hover:bg-sky-200 text-sky-950 font-bold border border-sky-300'
                                         : hasTickets
                                         ? 'bg-teal-100 hover:bg-teal-200 text-teal-950 font-bold border border-teal-300'
                                         : 'text-slate-700 hover:bg-slate-100'
@@ -3462,8 +3852,8 @@ export default function AgendaPanel({
                           </div>
                         </div>
 
-                        {/* Month Sessions & Follow-up Tickets quick peek if any */}
-                        {(monthSessions.length > 0 || monthTickets.length > 0) && (
+                        {/* Month Sessions, Follow-up Tickets & Service Tickets quick peek if any */}
+                        {(monthSessions.length > 0 || monthTickets.length > 0 || monthServiceTickets.length > 0) && (
                           <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1 max-h-[95px] overflow-y-auto">
                             {monthSessions.slice(0, 2).map(s => (
                               <div 
@@ -3488,7 +3878,17 @@ export default function AgendaPanel({
                                 <span className="text-teal-700 text-[7px] font-mono whitespace-nowrap">{t.followUpDate.substring(5)}</span>
                               </div>
                             ))}
-                            {(monthSessions.length > 2 || monthTickets.length > 2) && (
+                            {monthServiceTickets.slice(0, 2).map(st => (
+                              <div
+                                key={st.id}
+                                onClick={() => setSelectedServiceTicketId(st.id)}
+                                className="text-[8px] bg-sky-50 hover:bg-sky-100 text-sky-950 rounded-lg p-1 flex justify-between gap-1 items-center cursor-pointer border border-sky-200 transition-colors"
+                              >
+                                <span className="font-black truncate max-w-[95px]">🎫 {st.ticketNumber} • {st.title}</span>
+                                <span className="text-sky-700 text-[7px] font-mono whitespace-nowrap">{normalizeServiceTicketDate(st.executionDate).substring(5)}</span>
+                              </div>
+                            ))}
+                            {(monthSessions.length > 2 || monthTickets.length > 2 || monthServiceTickets.length > 2) && (
                               <button
                                 onClick={() => {
                                   setCurrentDateState(new Date(year, mIdx, 1));
@@ -3496,7 +3896,7 @@ export default function AgendaPanel({
                                 }}
                                 className="text-[8px] text-amber-700 hover:text-amber-900 font-bold block text-center w-full mt-1"
                               >
-                                عرض تفاصيل الشهر ({toAr(monthSessions.length)} جلسة / {toAr(monthTickets.length)} متابعة)
+                                عرض تفاصيل الشهر ({toAr(monthSessions.length)} جلسة / {toAr(monthTickets.length)} متابعة / {toAr(monthServiceTickets.length)} تذكرة)
                               </button>
                             )}
                           </div>
@@ -4387,75 +4787,79 @@ export default function AgendaPanel({
                       </select>
                     </div>
 
-                    {/* Decision, Next Hearing Date & Outcome Details */}
+                    {/* Decision, Next Hearing Date & Outcome Details (for court/expert sessions only; detention decisions are recorded solely via «تسجيل القرار») */}
                     <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-3">
                       <div className="flex items-center gap-1.5 font-black text-xs text-slate-900 border-b border-slate-200/80 pb-2">
                         <FileText className="w-3.5 h-3.5 text-amber-600" />
-                        <span>القرار والمنطوق وتفاصيل المتابعة (اختياري)</span>
+                        <span>{isDet ? 'تفاصيل إضافية وملاحظات جلسة التجديد (اختياري)' : 'القرار والمنطوق وتفاصيل المتابعة (اختياري)'}</span>
                       </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-slate-800 mb-1 text-right">
-                          {isDet ? 'قرار جلسة التجديد (المنطوق)' : 'قرار الجلسة / ما انتهت إليه'}
-                        </label>
-                        <textarea
-                          value={editSessionDecision}
-                          onChange={(e) => setEditSessionDecision(e.target.value)}
-                          rows={2}
-                          placeholder={isDet ? 'مثال: تجديد حبس المتهم 15 يوماً على ذمة التحقيقات' : 'مثال: حجز الدعوى للحكم، أو التأجيل للمستندات...'}
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-right font-medium resize-none"
-                        />
-                      </div>
-
-                      {!isExp && !isDet ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {!isDet && (
+                        <>
                           <div>
-                            <label className="block text-xs font-bold text-slate-800 mb-1 text-right">تحديد الجلسة القادمة (إن وجدت)</label>
-                            <input
-                              type="date"
-                              value={editSessionNextHearingDate}
-                              onChange={(e) => setEditSessionNextHearingDate(e.target.value)}
-                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-right"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-bold text-slate-800 mb-1 text-right flex items-center justify-between">
-                              <span>الدائرة</span>
-                              <span className="text-[10px] font-normal text-slate-500">مقترحة من الجلسة السابقة ويمكن تعديلها</span>
+                            <label className="block text-xs font-bold text-slate-800 mb-1 text-right">
+                              قرار الجلسة / ما انتهت إليه
                             </label>
-                            <input
-                              type="text"
-                              value={editSessionNextHearingCircuit}
-                              onChange={(e) => setEditSessionNextHearingCircuit(e.target.value)}
-                              placeholder="أدخل أو عدّل الدائرة..."
-                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-right text-slate-900"
+                            <textarea
+                              value={editSessionDecision}
+                              onChange={(e) => setEditSessionDecision(e.target.value)}
+                              rows={2}
+                              placeholder="مثال: حجز الدعوى للحكم، أو التأجيل للمستندات..."
+                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-right font-medium resize-none"
                             />
                           </div>
-                        </div>
-                      ) : (
-                        <div>
-                          <label className="block text-xs font-bold text-slate-800 mb-1 text-right">تاريخ الجلسة القادمة (إن وجدت)</label>
-                          <input
-                            type="date"
-                            value={editSessionNextHearingDate}
-                            onChange={(e) => setEditSessionNextHearingDate(e.target.value)}
-                            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-right"
-                          />
-                        </div>
-                      )}
 
-                      <div>
-                        <label className="block text-xs font-bold text-slate-800 mb-1 text-right">حالة الجلسة</label>
-                        <select
-                          value={editSessionDecision ? 'completed' : (editSessionNextHearingDate ? 'postponed' : editSessionStatus)}
-                          onChange={(e) => setEditSessionStatus(e.target.value as HearingSession['status'])}
-                          className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-right"
-                        >
-                          <option value="pending">قادمة / قيد الانتظار</option>
-                          <option value="completed">منتهية (تم إثبات القرار)</option>
-                          <option value="postponed">مؤجلة لجلسة قادمة</option>
-                        </select>
-                      </div>
+                          {!isExp ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-xs font-bold text-slate-800 mb-1 text-right">تحديد الجلسة القادمة (إن وجدت)</label>
+                                <input
+                                  type="date"
+                                  value={editSessionNextHearingDate}
+                                  onChange={(e) => setEditSessionNextHearingDate(e.target.value)}
+                                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-right"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-slate-800 mb-1 text-right flex items-center justify-between">
+                                  <span>الدائرة</span>
+                                  <span className="text-[10px] font-normal text-slate-500">مقترحة من الجلسة السابقة ويمكن تعديلها</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editSessionNextHearingCircuit}
+                                  onChange={(e) => setEditSessionNextHearingCircuit(e.target.value)}
+                                  placeholder="أدخل أو عدّل الدائرة..."
+                                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-right text-slate-900"
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <label className="block text-xs font-bold text-slate-800 mb-1 text-right">تاريخ الجلسة القادمة (إن وجدت)</label>
+                              <input
+                                type="date"
+                                value={editSessionNextHearingDate}
+                                onChange={(e) => setEditSessionNextHearingDate(e.target.value)}
+                                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-right"
+                              />
+                            </div>
+                          )}
+
+                          <div>
+                            <label className="block text-xs font-bold text-slate-800 mb-1 text-right">حالة الجلسة</label>
+                            <select
+                              value={editSessionDecision ? 'completed' : (editSessionNextHearingDate ? 'postponed' : editSessionStatus)}
+                              onChange={(e) => setEditSessionStatus(e.target.value as HearingSession['status'])}
+                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-right"
+                            >
+                              <option value="pending">قادمة / قيد الانتظار</option>
+                              <option value="completed">منتهية (تم إثبات القرار)</option>
+                              <option value="postponed">مؤجلة لجلسة قادمة</option>
+                            </select>
+                          </div>
+                        </>
+                      )}
 
                       <div>
                         <label className="block text-xs font-bold text-slate-800 mb-1 text-right">ما تم بالجلسة والإجراءات</label>
@@ -5280,6 +5684,178 @@ export default function AgendaPanel({
           </div>
         </div>
       )}
+
+      {/* Independent Service Ticket Preview Modal opened from Agenda «التذاكر» */}
+      {selectedServiceTicket && (() => {
+        const statusMeta = getServiceTicketAgendaStatusMeta(selectedServiceTicket.status);
+        const formattedTime = formatServiceTicketTimeAr(selectedServiceTicket.executionTime);
+        const normDate = normalizeServiceTicketDate(selectedServiceTicket.executionDate);
+        const attachmentsCount = Array.isArray(selectedServiceTicket.attachments)
+          ? selectedServiceTicket.attachments.length
+          : 0;
+        const linkLabel =
+          selectedServiceTicket.linkedEntityType === 'case'
+            ? 'قضية'
+            : selectedServiceTicket.linkedEntityType === 'client'
+            ? 'موكل'
+            : selectedServiceTicket.linkedEntityType === 'company'
+            ? 'شركة'
+            : 'بدون ارتباط';
+
+        return (
+          <div
+            className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs z-[110] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setSelectedServiceTicketId(null)}
+          >
+            <div
+              className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-sky-200 overflow-hidden my-auto animate-scaleUp max-h-[90vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+            >
+              {/* Modal Header */}
+              <div className="bg-gradient-to-l from-sky-900 via-sky-800 to-slate-900 text-white p-4 sm:p-5 flex items-start justify-between gap-3 shrink-0">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-sky-500/25 border border-sky-400/50 flex items-center justify-center text-sky-200 shrink-0">
+                    <Ticket className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-sky-400 text-slate-950">
+                        التذاكر
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums font-black px-2 py-0.5 rounded-md bg-slate-950/60 text-amber-300 border border-white/15">
+                        {selectedServiceTicket.ticketNumber}
+                      </span>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-white/15 text-sky-100 border border-white/20">
+                        {selectedServiceTicket.ticketType || selectedServiceTicket.ticketTypeCategory}
+                      </span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+                      {selectedServiceTicket.title}
+                    </h3>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedServiceTicketId(null)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
+                <div className="bg-sky-50/50 border border-sky-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap border-b border-sky-200/80 pb-2.5">
+                    <div className="flex items-center gap-2 font-black text-sky-950">
+                      <Ticket className="w-4 h-4 text-sky-700" />
+                      <span>بيانات التذكرة المزامنة من قسم التذاكر</span>
+                    </div>
+                    <span className={`px-2.5 py-0.5 rounded-md border text-[11px] font-black ${statusMeta.badgeClass}`}>
+                      {selectedServiceTicket.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="bg-white rounded-xl border border-sky-100 p-2.5">
+                      <span className="text-[10px] text-slate-500 block">موعد التنفيذ أو الحجز</span>
+                      <strong className="font-mono tabular-nums font-black text-sky-950">
+                        {normDate || 'غير محدد'}
+                        {formattedTime ? ` • ${formattedTime}` : ''}
+                      </strong>
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-sky-100 p-2.5">
+                      <span className="text-[10px] text-slate-500 block">الجهة المختصة</span>
+                      <strong className="font-bold text-slate-900">
+                        {selectedServiceTicket.competentAuthority || 'غير محددة'}
+                      </strong>
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-sky-100 p-2.5">
+                      <span className="text-[10px] text-slate-500 block">المسؤول عن التنفيذ</span>
+                      <strong className="font-bold text-slate-900">
+                        {selectedServiceTicket.assigneeName || 'غير معيّن'}
+                        {selectedServiceTicket.assigneeTitle ? ` (${selectedServiceTicket.assigneeTitle})` : ''}
+                      </strong>
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-sky-100 p-2.5">
+                      <span className="text-[10px] text-slate-500 block">الارتباط ({linkLabel})</span>
+                      <strong className="font-bold text-slate-900 block truncate">
+                        {selectedServiceTicket.linkedEntityType && selectedServiceTicket.linkedEntityId
+                          ? selectedServiceTicket.linkedEntityName
+                          : 'بدون ارتباط'}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {selectedServiceTicket.details && (
+                    <div className="bg-white rounded-xl border border-sky-100 p-3">
+                      <span className="text-[10px] font-bold text-slate-500 block mb-1">التفاصيل</span>
+                      <p className="text-slate-800 font-semibold leading-relaxed whitespace-pre-wrap">
+                        {selectedServiceTicket.details}
+                      </p>
+                    </div>
+                  )}
+
+                  {selectedServiceTicket.notes && (
+                    <div className="bg-amber-50/50 rounded-xl border border-amber-200/80 p-3">
+                      <span className="text-[10px] font-bold text-amber-800 block mb-1">الملاحظات</span>
+                      <p className="text-slate-800 font-medium leading-relaxed whitespace-pre-wrap">
+                        {selectedServiceTicket.notes}
+                      </p>
+                    </div>
+                  )}
+
+                  {attachmentsCount > 0 && (
+                    <div className="bg-white rounded-xl border border-sky-100 px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 inline-flex items-center gap-1.5">
+                        <Paperclip className="w-3.5 h-3.5 text-amber-600" />
+                        <span>المرفقات المحفوظة بالتذكرة: {toAr(attachmentsCount)} مستند</span>
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        ID: {selectedServiceTicket.id}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Jump directly to original ticket */}
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs font-bold text-slate-700">
+                    فتح التذكرة الأصلية داخل تبويب «التذاكر» بقسم الطلبات والإعلانات والإنذارات (للتعديل أو الحذف أو معاينة المرفقات)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToOriginalServiceTicket(selectedServiceTicket.id)}
+                    className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors shrink-0"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                    <span>فتح التذكرة الأصلية</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] font-mono text-slate-500">
+                  ID: {selectedServiceTicket.id}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedServiceTicketId(null)}
+                  className="px-4 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

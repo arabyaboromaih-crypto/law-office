@@ -1230,12 +1230,36 @@ export function diffSessions(
     { key: 'requirements', label: 'المطلوب للجلسة القادمة' },
     { key: 'assignedLawyerName', label: 'المحامي المسؤول' },
     { key: 'notes', label: 'ملاحظات' },
+    { key: 'detentionAuthority', label: 'جهة / سلطة التجديد' },
+    { key: 'detentionDurationDays', label: 'مدة التجديد (بالأيام)' },
+    { key: 'detentionNextAuthority', label: 'جهة التجديد القادمة' },
+    { key: 'detentionStartDate', label: 'تاريخ بداية الحبس' },
+    { key: 'detentionRenewalNumber', label: 'رقم جلسة التجديد' },
+    { key: 'detentionDecisionNumber', label: 'رقم قرار التجديد' },
   ]);
 
-  const recordedDecision = !prev.decision && !!next.decision;
-  const actionLabel = recordedDecision ? 'رصد قرار جلسة' : 'تعديل جلسة';
+  const isDetSession =
+    next.sessionType === 'جلسة تجديد حبس' ||
+    prev.sessionType === 'جلسة تجديد حبس' ||
+    !!next.isDetentionRenewal ||
+    !!prev.isDetentionRenewal;
+
+  const prevDec = typeof prev.decision === 'string' ? prev.decision.trim() : '';
+  const nextDec = typeof next.decision === 'string' ? next.decision.trim() : '';
+  const recordedDecision = !prevDec && !!nextDec;
+
+  const actionLabel = recordedDecision
+    ? 'رصد قرار جلسة'
+    : isDetSession
+    ? 'تعديل جلسة حبس احتياطي'
+    : 'تعديل جلسة';
+
   const details = recordedDecision
     ? `رصد قرار الجلسة المنعقدة بتاريخ ${next.date} للقضية رقم (${next.caseNumber || '—'}): ${next.decision}`
+    : isDetSession
+    ? diffs.length > 0
+      ? `تعديل جلسة حبس احتياطي (${next.date || '—'}) للقضية رقم (${next.caseNumber || next.caseId || '—'}) (${diffs.slice(0, 4).map((d) => d.label).join('، ')})`
+      : `تعديل جلسة حبس احتياطي (${next.date || '—'}) للقضية رقم (${next.caseNumber || next.caseId || '—'})`
     : diffs.length > 0
     ? `تعديل ${label} (${diffs.slice(0, 4).map((d) => d.label).join('، ')})`
     : `تحديث بيانات ${label}`;

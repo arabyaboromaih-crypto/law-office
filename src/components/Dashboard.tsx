@@ -146,7 +146,9 @@ export default function Dashboard({
   const [editSessionLawyer, setEditSessionLawyer] = useState('');
 
   const handleOpenEditSession = (s: HearingSession) => {
-    if (s.decision || s.status === 'completed') {
+    const parentCase = cases.find(c => c.id === s.caseId);
+    const isDet = isDetentionSession(s, parentCase);
+    if (!isDet && (s.decision || s.status === 'completed')) {
       handleOpenOutcome(s, true);
       return;
     }
@@ -994,7 +996,11 @@ export default function Dashboard({
                 <div className="w-8 h-8 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center shrink-0">
                   <Edit className="w-4 h-4 text-amber-800" />
                 </div>
-                <span>تعديل بيانات الجلسة يدوياً (قضية رقم {editingSession.caseNumber})</span>
+                <span>
+                  {isDetentionSession(editingSession, cases.find(c => c.id === editingSession.caseId))
+                    ? `تعديل بيانات جلسة تجديد الحبس الاحتياطي (قضية رقم ${editingSession.caseNumber})`
+                    : `تعديل بيانات الجلسة يدوياً (قضية رقم ${editingSession.caseNumber})`}
+                </span>
               </h3>
               <button
                 onClick={() => setEditingSession(null)}

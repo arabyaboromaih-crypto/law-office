@@ -28,6 +28,7 @@ import type {
   ServiceTicketStatus,
   ServiceTicketTypeOption
 } from "../types";
+import { normalizeServiceTicketDate } from "../utils/agendaServiceTicketsSync";
 
 export enum OperationType {
   CREATE = "create",
@@ -1651,7 +1652,7 @@ export async function saveServiceTicketDoc(
     linkedEntityId: normalizedLinkedType ? String(ticket.linkedEntityId || '').trim() : '',
     linkedEntityName: normalizedLinkedType ? String(ticket.linkedEntityName || '').trim() : '',
     linkedEntitySubLabel: normalizedLinkedType ? String(ticket.linkedEntitySubLabel || '').trim() : '',
-    executionDate: String(ticket.executionDate || '').trim(),
+    executionDate: normalizeServiceTicketDate(ticket.executionDate),
     executionTime: String(ticket.executionTime || '').trim(),
     competentAuthority: String(ticket.competentAuthority || '').trim(),
     details: String(ticket.details || '').trim(),
@@ -1678,4 +1679,62 @@ export async function saveServiceTicketDoc(
   }
 }
 
+export async function fetchServiceTicketById(ticketId: string): Promise<ServiceTicket | null> {
+  if (!ticketId) return null;
+  const docRef = doc(db, 'service_tickets', ticketId);
+  try {
+    const serverSnap = await getDocFromServer(docRef);
+    if (serverSnap.exists()) {
+      return { id: serverSnap.id, ...(serverSnap.data() as any) } as ServiceTicket;
+    }
+  } catch {
+    // Fallback to local cache below if offline or transient server fetch issue
+  }
+  try {
+    const cacheSnap = await getDoc(docRef);
+    if (cacheSnap.exists()) {
+      return { id: cacheSnap.id, ...(cacheSnap.data() as any) } as ServiceTicket;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function deleteServiceTicketDoc(ticketId: string): Promise<string> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حذف التذكرة: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+  if (!ticketId || !String(ticketId).trim()) {
+    throw new Error('معرّف التذكرة غير مكتمل أو غير صالح.');
+  }
+
+  const docRef = doc(db, 'service_tickets', ticketId);
+  let serverSnap;
+  try {
+    serverSnap = await getDocFromServer(docRef);
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get')) {
+      throw new Error('تعذر التحقق من التذكرة في قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت.');
+    }
+    throw readErr;
+  }
+
+  if (!serverSnap.exists()) {
+    throw new Error('التذكرة غير موجودة أو تم حذفها مسبقاً.');
+  }
+
+  try {
+    await deleteDoc(docRef);
+    const verifySnap = await getDocFromServer(docRef);
+    if (verifySnap.exists()) {
+      throw new Error('لم يتم تأكيد حذف التذكرة من قاعدة البيانات.');
+    }
+    return ticketId;
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.DELETE, `service_tickets/${ticketId}`);
+    throw error;
+  }
+}
 

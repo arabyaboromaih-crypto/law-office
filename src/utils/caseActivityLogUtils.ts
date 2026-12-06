@@ -182,7 +182,7 @@ export function classifyCaseActivityCategory(
     /(detentionRenewal|investigationProcedure|expert|isReferredToExperts|isInvestigationActive|isReferredToCourt|investigationDefendantStatus)/.test(
       changeFields
     ) ||
-    /(خبير|الخبراء|تجديد حبس|الحبس الاحتياطي|إجراء تحقيق|محضر التحقيق|غرفة المشورة)/.test(textBlob)
+    /(خبير|الخبراء|تجديد حبس|حبس احتياطي|الحبس الاحتياطي|إجراء تحقيق|محضر التحقيق|غرفة المشورة)/.test(textBlob)
   ) {
     return 'experts_detention';
   }

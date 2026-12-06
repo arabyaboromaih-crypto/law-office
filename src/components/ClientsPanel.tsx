@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
+import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog } from '../types';
 import { 
   Users, Building2, Plus, Search, Phone, Mail, MapPin, Briefcase, FileText, 
   MessageSquare, Trash2, Edit3, X, Eye, Printer, UserPlus, FileUp, CheckCircle, Archive,
@@ -53,13 +53,30 @@ interface ClientsPanelProps {
   agendaTickets?: AgendaTicket[];
   auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
+  onSaveRequestNotice?: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onUpdateRequestNoticeAttachments?: (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => Promise<RequestNoticeRecord>;
+  onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
+  onDeleteAgendaTicket?: (params: {
+    ticketId: string;
+    recordId: string;
+  }) => Promise<void>;
 }
 
 export default function ClientsPanel({ 
   clients, companies, cases, currentUser, sessions = [], users = [], onAddClient, onUpdateClient, onDeleteClient, onAddCompany, onUpdateCompany, onArchiveCompany, onDeleteCompany,
   onNavigateToTab, onSetCasesSearchQuery, onUpdateCase, onAddSession, onUpdateSession, onDeleteSession, onOpenCaseFile,
   returnToClient, onSetReturnToClient, selectedClientId, onClearSelectedClientId, onSetSelectedClientIdForReturn,
-  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice
+  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice,
+  onSaveRequestNotice, onUpdateRequestNoticeAttachments, onSaveAgendaTicket, onUpdateAgendaTicketStatus, onDeleteAgendaTicket
 }: ClientsPanelProps) {
   
   // Tabs: Clients vs Companies
@@ -3343,6 +3360,11 @@ export default function ClientsPanel({
             agendaTickets={agendaTickets}
             auditLogs={auditLogs}
             onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
+            onSaveRequestNotice={onSaveRequestNotice}
+            onUpdateRequestNoticeAttachments={onUpdateRequestNoticeAttachments}
+            onSaveAgendaTicket={onSaveAgendaTicket}
+            onUpdateAgendaTicketStatus={onUpdateAgendaTicketStatus}
+            onDeleteAgendaTicket={onDeleteAgendaTicket}
             onUpdateCase={async (updated) => {
               if (onUpdateCase) await onUpdateCase(updated);
             }}

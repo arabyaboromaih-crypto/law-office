@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  User, Case, Client, Company, HearingSession, AuditLog, AuditActionType, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, ServiceTicket 
+  User, Case, Client, Company, HearingSession, AuditLog, AuditActionType, UserRole, UserPermissions, LegalTask, sanitizeAndMigrateUserPermissions, DetentionRenewalRecord, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, ServiceTicket 
 } from './types';
 import { 
   initialUsers as seedUsers,
@@ -93,8 +93,10 @@ import {
   saveAgendaTicketDoc,
   updateAgendaTicketStatusDoc,
   deleteAgendaTicketDoc,
-  saveServiceTicketDoc
+  saveServiceTicketDoc,
+  deleteServiceTicketDoc
 } from './services/dbSync';
+import { deduplicateServiceTickets } from './utils/agendaServiceTicketsSync';
 import { reconnectFirestore } from './services/firebase';
 
 import { 
@@ -503,6 +505,7 @@ export default function App() {
     recordId: string;
     procedureType?: 'طلب' | 'إعلان' | 'إنذار';
   } | null>(null);
+  const [pendingServiceTicketToOpen, setPendingServiceTicketToOpen] = useState<string | null>(null);
   const mainWorkspaceRef = useRef<HTMLElement>(null);
   const agendaScrollPosRef = useRef<{ mainTop: number; windowY: number }>({ mainTop: 0, windowY: 0 });
   const [returnToClient, setReturnToClient] = useState<{ id: string; name: string } | null>(null);
@@ -545,7 +548,21 @@ export default function App() {
     setAgendaPreviewCaseId(null);
     setSelectedCaseIdForDocViewer(null);
     setCasesSearchQuery('');
+    setPendingServiceTicketToOpen(null);
     setPendingRequestNoticeToOpen({ recordId, procedureType });
+    setActiveTab('requests');
+    try {
+      window.location.hash = 'requests';
+    } catch (e) {}
+  };
+
+  const handleOpenOriginalServiceTicket = (ticketId: string) => {
+    if (!ticketId) return;
+    setAgendaPreviewCaseId(null);
+    setSelectedCaseIdForDocViewer(null);
+    setCasesSearchQuery('');
+    setPendingRequestNoticeToOpen(null);
+    setPendingServiceTicketToOpen(ticketId);
     setActiveTab('requests');
     try {
       window.location.hash = 'requests';
@@ -622,6 +639,7 @@ export default function App() {
           } else if (collectionName === 'agenda_tickets') {
             agendaTicketsRef.current = finalItems as unknown as AgendaTicket[];
           } else if (collectionName === 'service_tickets') {
+            finalItems = deduplicateServiceTickets(items as unknown as ServiceTicket[]) as unknown as T[];
             serviceTicketsRef.current = finalItems as unknown as ServiceTicket[];
           }
           setter(finalItems);
@@ -1135,6 +1153,259 @@ export default function App() {
   ) => {
     const resolvedActor = getLiveActingUser(user) || user;
     await recordUserActivity(resolvedActor, actionType, details, extras);
+  };
+
+  const handleSaveRequestNotice = async (record: RequestNoticeRecord, isEdit: boolean) => {
+    const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === record.id);
+    const saved = await saveRequestNoticeDoc(record, { isEdit });
+    setRequestsNotices((prev) => {
+      const exists = prev.some((r) => r.id === saved.id);
+      const next = exists
+        ? prev.map((r) => (r.id === saved.id ? saved : r))
+        : [saved, ...prev];
+      requestsNoticesRef.current = next;
+      return next;
+    });
+    if (isEdit) {
+      setAgendaTickets((prev) => {
+        const next = prev.map((t) =>
+          t.recordId === saved.id
+            ? {
+                ...t,
+                referenceNumber: saved.referenceNumber,
+                linkedEntityType: saved.linkedEntityType,
+                linkedEntityId: saved.linkedEntityId,
+                linkedEntityName: saved.linkedEntityName,
+                linkedEntitySubLabel: saved.linkedEntitySubLabel
+              }
+            : t
+        );
+        agendaTicketsRef.current = next;
+        return next;
+      });
+    }
+    const actingUser = getLiveActingUser();
+    if (actingUser) {
+      const changes = isEdit ? diffRequestNotices(prevRecord, saved) : [];
+      const currentLinkedCaseId =
+        saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
+      const prevLinkedCaseId =
+        isEdit && prevRecord?.linkedEntityType === 'case' && prevRecord?.linkedEntityId
+          ? prevRecord.linkedEntityId
+          : undefined;
+      const primaryCaseId = currentLinkedCaseId || prevLinkedCaseId;
+      await addAuditLog(
+        actingUser,
+        isEdit ? 'edit' : 'add',
+        `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+        {
+          module: 'الطلبات والإعلانات والإنذارات',
+          actionLabel: isEdit ? `تعديل ${saved.procedureType}` : `إضافة ${saved.procedureType}`,
+          entityType: 'request_notice',
+          entityId: saved.id,
+          entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+          ...(primaryCaseId ? { caseId: primaryCaseId } : {}),
+          changes
+        }
+      ).catch(() => {});
+      if (prevLinkedCaseId && currentLinkedCaseId && prevLinkedCaseId !== currentLinkedCaseId) {
+        await addAuditLog(
+          actingUser,
+          'edit',
+          `نقل ارتباط ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject} من هذه القضية إلى قضية أخرى`,
+          {
+            module: 'الطلبات والإعلانات والإنذارات',
+            actionLabel: `تعديل ارتباط ${saved.procedureType}`,
+            entityType: 'request_notice',
+            entityId: saved.id,
+            entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
+            caseId: prevLinkedCaseId,
+            changes
+          }
+        ).catch(() => {});
+      }
+    }
+    return saved;
+  };
+
+  const handleUpdateRequestNoticeAttachments = async (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => {
+    const actingUser = getLiveActingUser();
+    const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === recordId);
+    const prevAtts = prevRecord?.attachments || [];
+    const saved = await saveRequestNoticeAttachmentsDoc({
+      recordId,
+      procedureType,
+      attachments,
+      updatedById: actingUser?.id,
+      updatedByName: actingUser?.fullName
+    });
+    setRequestsNotices((prev) => {
+      const next = prev.map((r) => (r.id === saved.id ? saved : r));
+      requestsNoticesRef.current = next;
+      return next;
+    });
+    if (actingUser) {
+      const nextAtts = saved.attachments || [];
+      const prevIds = new Set(prevAtts.map((a) => a.id));
+      const nextIds = new Set(nextAtts.map((a) => a.id));
+      const addedAtts = nextAtts.filter((a) => !prevIds.has(a.id));
+      const removedAtts = prevAtts.filter((a) => !nextIds.has(a.id));
+
+      const isDeleteOnly = removedAtts.length > 0 && addedAtts.length === 0;
+      const isAddOnly = addedAtts.length > 0 && removedAtts.length === 0;
+      const actionType: AuditActionType = isDeleteOnly ? 'delete' : isAddOnly ? 'add' : 'edit';
+      const actionLabel = isDeleteOnly ? 'حذف مستند' : isAddOnly ? 'رفع مستند' : 'تحديث مستندات';
+      const details = isDeleteOnly
+        ? `حذف (${removedAtts.length}) مستند من ${procedureType} رقم (${saved.referenceNumber}): ${removedAtts.map((a) => a.name).join('، ')}`
+        : isAddOnly
+        ? `رفع وإرفاق (${addedAtts.length}) مستند لـ ${procedureType} رقم (${saved.referenceNumber}): ${addedAtts.map((a) => a.name).join('، ')}`
+        : `تحديث مستندات ${procedureType} رقم (${saved.referenceNumber}) — عدد المرفقات: ${nextAtts.length}`;
+
+      const linkedCaseId =
+        saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
+
+      await addAuditLog(actingUser, actionType, details, {
+        module: 'المستندات',
+        actionLabel,
+        entityType: 'request_notice',
+        entityId: saved.id,
+        entityLabel: `${procedureType} رقم (${saved.referenceNumber})`,
+        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+        changes: [
+          {
+            field: 'attachments',
+            label: 'المستندات المرفقة',
+            before: `${prevAtts.length} مستند${removedAtts.length > 0 ? ` (${removedAtts.map((a) => a.name).join('، ')})` : ''}`,
+            after: `${nextAtts.length} مستند${addedAtts.length > 0 ? ` (+ ${addedAtts.map((a) => a.name).join('، ')})` : ''}`
+          }
+        ]
+      }).catch(() => {});
+    }
+    return saved;
+  };
+
+  const handleSaveAgendaTicketRecord = async (ticket: AgendaTicket, isEdit: boolean) => {
+    const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticket.id);
+    const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
+    setAgendaTickets((prev) => {
+      const exists = prev.some((t) => t.id === savedTicket.id);
+      const next = exists
+        ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
+        : [savedTicket, ...prev];
+      agendaTicketsRef.current = next;
+      return next;
+    });
+    const actingUser = getLiveActingUser();
+    if (actingUser) {
+      const changes = isEdit ? diffAgendaTickets(prevTicket, savedTicket) : [];
+      const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === savedTicket.recordId);
+      const linkedCaseId =
+        (savedTicket.linkedEntityType === 'case' ? savedTicket.linkedEntityId : undefined) ||
+        (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
+      await addAuditLog(
+        actingUser,
+        isEdit ? 'edit' : 'add',
+        `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`,
+        {
+          module: 'الطلبات والإعلانات والإنذارات',
+          actionLabel: isEdit ? 'تعديل تذكرة' : 'إنشاء تذكرة',
+          entityType: 'agenda_ticket',
+          entityId: savedTicket.id,
+          entityLabel: `تذكرة: ${savedTicket.title} — ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber})`,
+          ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+          changes
+        }
+      ).catch(() => {});
+    }
+    return savedTicket;
+  };
+
+  const handleUpdateAgendaTicketStatusRecord = async ({
+    ticketId,
+    recordId,
+    status
+  }: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => {
+    const actingUser = getLiveActingUser();
+    const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
+    const updated = await updateAgendaTicketStatusDoc({
+      ticketId,
+      recordId,
+      status,
+      updatedById: actingUser?.id,
+      updatedByName: actingUser?.fullName
+    });
+    setAgendaTickets((prev) => {
+      const next = prev.map((t) => (t.id === updated.id ? updated : t));
+      agendaTicketsRef.current = next;
+      return next;
+    });
+    if (actingUser) {
+      const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === updated.recordId);
+      const linkedCaseId =
+        (updated.linkedEntityType === 'case' ? updated.linkedEntityId : undefined) ||
+        (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
+      await addAuditLog(
+        actingUser,
+        'edit',
+        `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`,
+        {
+          module: 'الطلبات والإعلانات والإنذارات',
+          actionLabel: 'تحديث حالة تذكرة',
+          entityType: 'agenda_ticket',
+          entityId: updated.id,
+          entityLabel: `تذكرة: ${updated.title} — ${updated.procedureType} رقم (${updated.referenceNumber})`,
+          ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
+          changes: prevTicket && prevTicket.status !== updated.status
+            ? [{ field: 'status', label: 'حالة التذكرة', before: prevTicket.status, after: updated.status }]
+            : []
+        }
+      ).catch(() => {});
+    }
+    return updated;
+  };
+
+  const handleDeleteAgendaTicketRecord = async ({
+    ticketId,
+    recordId
+  }: {
+    ticketId: string;
+    recordId: string;
+  }) => {
+    const targetTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
+    await deleteAgendaTicketDoc({ ticketId, recordId });
+    setAgendaTickets((prev) => {
+      const next = prev.filter((t) => t.id !== ticketId);
+      agendaTicketsRef.current = next;
+      return next;
+    });
+    const actingUser = getLiveActingUser();
+    if (actingUser && targetTicket) {
+      const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === targetTicket.recordId);
+      const linkedCaseId =
+        (targetTicket.linkedEntityType === 'case' ? targetTicket.linkedEntityId : undefined) ||
+        (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
+      await addAuditLog(
+        actingUser,
+        'delete',
+        `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+        {
+          module: 'الطلبات والإعلانات والإنذارات',
+          actionLabel: 'حذف تذكرة',
+          entityType: 'agenda_ticket',
+          entityId: targetTicket.id,
+          entityLabel: `تذكرة: ${targetTicket.title} — ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+          ...(linkedCaseId ? { caseId: linkedCaseId } : {})
+        }
+      ).catch(() => {});
+    }
   };
 
   // Auth Handlers
@@ -1916,16 +2187,35 @@ export default function App() {
     const prevSessionSnapshot = baseSessions.find(s => s.id === updated.id);
 
     try {
+      const activeCases = casesRef.current.length > 0 ? casesRef.current : cases;
+      const activeUsers = usersRef.current.length > 0 ? usersRef.current : users;
+      const parentCase = updated.caseId
+        ? activeCases.find(c => c.id === updated.caseId)
+        : activeCases.find(c => c.caseNumberFirstInstance === updated.caseNumber && (!updated.caseYear || c.caseYearFirstInstance === updated.caseYear));
+
       const normUpdatedDate = normalizeHearingDate(updated.date);
       const normNextDate = normalizeHearingDate(updated.nextHearingDate);
 
       const hasDecisionText = !!(updated.decision && updated.decision.trim() !== '');
       const hasNextDate = !!(normNextDate && normNextDate !== normUpdatedDate);
-      const effectiveStatus: 'completed' | 'postponed' | 'pending' = 
-        (updated.status === 'postponed' || hasNextDate) 
-          ? 'postponed' 
+
+      const isCourtHint = updated.sessionType === 'جلسة محكمة' || updated.sessionType === 'جلسة عادية' || updated.isExpertSession === false || updated.id.startsWith('session-court-');
+      const isExpertHint = !isCourtHint && !!(
+        updated.sessionType === 'جلسة خبراء' ||
+        updated.isExpertSession ||
+        updated.id.includes('session-expert') ||
+        (updated.court && (updated.court.includes('خبراء') || updated.court.includes('خبير'))) ||
+        (updated.subject && (updated.subject.includes('خبرة') || updated.subject.includes('خبير')))
+      );
+      const isDetentionPreview = !isExpertHint && !!parentCase?.isInvestigationActive && isDetentionSession(updated, parentCase, activeCases);
+
+      const effectiveStatus: 'completed' | 'postponed' | 'pending' =
+        (isDetentionPreview && !hasDecisionText)
+          ? (prevSessionSnapshot?.status === 'postponed' ? 'postponed' : 'pending')
+          : (updated.status === 'postponed' || hasNextDate)
+          ? 'postponed'
           : (hasDecisionText || updated.status === 'completed')
-          ? 'completed' 
+          ? 'completed'
           : (updated.status || 'pending');
 
       // Clean updated session object
@@ -1946,11 +2236,6 @@ export default function App() {
       setSessions(nextSessions);
       await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
 
-      const activeCases = casesRef.current.length > 0 ? casesRef.current : cases;
-      const activeUsers = usersRef.current.length > 0 ? usersRef.current : users;
-      const parentCase = cleanUpdated.caseId
-        ? activeCases.find(c => c.id === cleanUpdated.caseId)
-        : activeCases.find(c => c.caseNumberFirstInstance === cleanUpdated.caseNumber && (!cleanUpdated.caseYear || c.caseYearFirstInstance === cleanUpdated.caseYear));
       if (parentCase) {
         // Only run deduplication cleanup when NOT explicitly recording a decision (strictly preserve past sessions)
         if (!hasDecisionText && normUpdatedDate) {
@@ -2098,50 +2383,97 @@ export default function App() {
           cleanUpdated.isReferredToCourt = true;
         }
 
+        const prevDecisionNorm = (prevSessionSnapshot?.decision || '').trim();
+        const nextDecisionNorm = (cleanUpdated.decision || '').trim();
+        const prevNextDateNorm = normalizeHearingDate(prevSessionSnapshot?.nextHearingDate) || '';
+        const isDetentionDecisionWrite =
+          !isDetention ||
+          (nextDecisionNorm !== '' &&
+            (nextDecisionNorm !== prevDecisionNorm ||
+              (normNextDate || '') !== prevNextDateNorm ||
+              cleanUpdated.status !== prevSessionSnapshot?.status));
+
         if (isDetention) {
           cleanUpdated.isDetentionRenewal = true;
-          if (cleanUpdated.decision) {
+          if (cleanUpdated.decision && isDetentionDecisionWrite) {
             cleanUpdated.status = 'completed';
+          } else if (!cleanUpdated.decision) {
+            cleanUpdated.status = prevSessionSnapshot?.status === 'postponed' ? 'postponed' : 'pending';
           }
+
+          const normPrevDate = prevSessionSnapshot ? normalizeHearingDate(prevSessionSnapshot.date) : '';
           let matchedIdx = -1;
-          if (normUpdatedDate) {
-            matchedIdx = updatedRenewals.findIndex(r => 
-              normalizeHearingDate(r.date || r.renewalDate) === normUpdatedDate
-            );
-          }
-          if (matchedIdx === -1 && cleanUpdated.detentionRenewalId) {
+
+          // 1. Match by detentionRenewalId first when it is either pending or matches the previous/new date
+          if (cleanUpdated.detentionRenewalId) {
             const byId = updatedRenewals.findIndex(r => r.id === cleanUpdated.detentionRenewalId);
-            if (byId !== -1 && normalizeHearingDate(updatedRenewals[byId].date || updatedRenewals[byId].renewalDate) === normUpdatedDate) {
-              matchedIdx = byId;
+            if (byId !== -1) {
+              const rDate = normalizeHearingDate(updatedRenewals[byId].date || updatedRenewals[byId].renewalDate);
+              const rHasDecision = !!(updatedRenewals[byId].decision && updatedRenewals[byId].decision!.trim() !== '');
+              if (!rHasDecision || rDate === normUpdatedDate || (normPrevDate && rDate === normPrevDate)) {
+                matchedIdx = byId;
+              }
             }
           }
 
+          // 2. Match by updated date
+          if (matchedIdx === -1 && normUpdatedDate) {
+            matchedIdx = updatedRenewals.findIndex(r =>
+              normalizeHearingDate(r.date || r.renewalDate) === normUpdatedDate
+            );
+          }
+
+          // 3. If user rescheduled a pending detention session without recording a decision, match the pending renewal on its previous date
+          if (matchedIdx === -1 && !hasDecisionText && normPrevDate && normPrevDate !== normUpdatedDate) {
+            matchedIdx = updatedRenewals.findIndex(r =>
+              normalizeHearingDate(r.date || r.renewalDate) === normPrevDate &&
+              (!r.decision || r.decision.trim() === '')
+            );
+          }
+
           const currentRenNumber = cleanUpdated.detentionRenewalNumber || (matchedIdx !== -1 ? (updatedRenewals[matchedIdx].renewalNumber || (matchedIdx + 1)) : (updatedRenewals.length + 1));
-          const currentDurationDays = cleanUpdated.detentionDurationDays || 15;
+          const currentDurationDays = cleanUpdated.detentionDurationDays || (matchedIdx !== -1 ? updatedRenewals[matchedIdx].durationDays : undefined) || 15;
           const currentDuration = cleanUpdated.detentionDuration || `${currentDurationDays} يوم`;
           const currentDetentionStartDate = cleanUpdated.detentionStartDate || parentCase.detentionStartDate;
 
           if (matchedIdx !== -1) {
+            const existingRen = updatedRenewals[matchedIdx];
+            const existingHasDecision = !!(existingRen.decision && existingRen.decision.trim() !== '');
+            const shouldPreserveExistingDecisionFields = existingHasDecision && !isDetentionDecisionWrite;
+            const resolvedDate = (!existingHasDecision || normalizeHearingDate(existingRen.date || existingRen.renewalDate) === normUpdatedDate)
+              ? normUpdatedDate
+              : (existingRen.date || existingRen.renewalDate);
+
             updatedRenewals[matchedIdx] = {
-              ...updatedRenewals[matchedIdx],
-              court: cleanUpdated.court || updatedRenewals[matchedIdx].court || parentCase.court,
-              circuit: cleanUpdated.circuit || updatedRenewals[matchedIdx].circuit || parentCase.circuit,
+              ...existingRen,
+              court: cleanUpdated.court || existingRen.court || parentCase.court,
+              circuit: cleanUpdated.circuit || existingRen.circuit || parentCase.circuit,
               detentionStartDate: currentDetentionStartDate,
-              date: normUpdatedDate,
-              renewalDate: normUpdatedDate,
+              date: resolvedDate,
+              renewalDate: resolvedDate,
               renewalNumber: currentRenNumber,
-              decisionNumber: cleanUpdated.detentionDecisionNumber || updatedRenewals[matchedIdx].decisionNumber,
-              decision: cleanUpdated.decision || updatedRenewals[matchedIdx].decision || (isReferralToCourt ? 'إحالة القضية للمحكمة' : 'تجديد حبس'),
+              decisionNumber: cleanUpdated.detentionDecisionNumber ?? existingRen.decisionNumber,
+              decision: shouldPreserveExistingDecisionFields
+                ? existingRen.decision
+                : (cleanUpdated.decision || existingRen.decision || (isReferralToCourt ? 'إحالة القضية للمحكمة' : undefined)),
               durationDays: currentDurationDays,
               duration: currentDuration,
-              nextRenewalDate: isReferralToCourt ? undefined : (normNextDate || updatedRenewals[matchedIdx].nextRenewalDate || ''),
-              authority: cleanUpdated.court || cleanUpdated.detentionAuthority || updatedRenewals[matchedIdx].authority || 'النيابة العامة',
-              nextAuthority: isReferralToCourt ? undefined : (cleanUpdated.detentionNextAuthority || cleanUpdated.detentionAuthority || updatedRenewals[matchedIdx].nextAuthority || 'غرفة المشورة / النيابة'),
-              notes: cleanUpdated.whatHappened || cleanUpdated.notes || updatedRenewals[matchedIdx].notes || ''
+              nextRenewalDate: shouldPreserveExistingDecisionFields
+                ? existingRen.nextRenewalDate
+                : (isReferralToCourt ? undefined : (normNextDate || existingRen.nextRenewalDate || '')),
+              authority: cleanUpdated.detentionAuthority || cleanUpdated.court || existingRen.authority || 'النيابة العامة',
+              nextAuthority: shouldPreserveExistingDecisionFields
+                ? existingRen.nextAuthority
+                : (isReferralToCourt ? undefined : (cleanUpdated.detentionNextAuthority || existingRen.nextAuthority || 'غرفة المشورة / النيابة')),
+              notes: cleanUpdated.whatHappened || cleanUpdated.notes || existingRen.notes || ''
             };
+            if (!cleanUpdated.detentionRenewalId && existingRen.id) {
+              cleanUpdated.detentionRenewalId = existingRen.id;
+            }
           } else {
+            const newRenId = cleanUpdated.detentionRenewalId || `ren-${parentCase.id}-${normUpdatedDate}`;
             updatedRenewals.push({
-              id: cleanUpdated.detentionRenewalId || `ren-${Date.now()}`,
+              id: newRenId,
               court: cleanUpdated.court || parentCase.court,
               circuit: cleanUpdated.circuit || parentCase.circuit,
               detentionStartDate: currentDetentionStartDate,
@@ -2149,18 +2481,25 @@ export default function App() {
               renewalDate: normUpdatedDate,
               renewalNumber: currentRenNumber,
               decisionNumber: cleanUpdated.detentionDecisionNumber,
-              decision: cleanUpdated.decision || (isReferralToCourt ? 'إحالة القضية للمحكمة' : 'تجديد حبس'),
+              decision: cleanUpdated.decision || (isReferralToCourt ? 'إحالة القضية للمحكمة' : undefined),
               durationDays: currentDurationDays,
               duration: currentDuration,
               nextRenewalDate: isReferralToCourt ? undefined : (normNextDate || ''),
-              authority: cleanUpdated.court || cleanUpdated.detentionAuthority || 'النيابة العامة',
+              authority: cleanUpdated.detentionAuthority || cleanUpdated.court || 'النيابة العامة',
               nextAuthority: isReferralToCourt ? undefined : (cleanUpdated.detentionNextAuthority || cleanUpdated.detentionAuthority || 'غرفة المشورة / النيابة'),
               notes: cleanUpdated.whatHappened || cleanUpdated.notes || cleanUpdated.subject || 'جلسة تجديد حبس'
             });
+            cleanUpdated.detentionRenewalId = newRenId;
           }
 
-          // If nextRenewalDate is set, create a separate independent renewal record for it so the previous record is never overwritten
-          if (normNextDate && normNextDate !== normUpdatedDate && !isReferralToCourt) {
+          // Persist any bound detentionRenewalId onto cleanUpdated
+          nextSessions = nextSessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
+          sessionsRef.current = nextSessions;
+          setSessions(nextSessions);
+          await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
+
+          // If nextRenewalDate is set during decision recording, create a separate independent renewal record for it so the previous record is never overwritten
+          if (isDetentionDecisionWrite && normNextDate && normNextDate !== normUpdatedDate && !isReferralToCourt) {
             const hasNextRenRecord = updatedRenewals.some(r => normalizeHearingDate(r.date || r.renewalDate) === normNextDate);
             if (!hasNextRenRecord) {
               updatedRenewals.push({
@@ -2199,7 +2538,7 @@ export default function App() {
 
         // 2. Next Session Creation with Duplicate Prevention (unified across all session types!)
         // Whenever a session specifies a nextHearingDate (postponed session or decision setting next hearing), create/sync the upcoming session
-        if (normNextDate && normNextDate !== normUpdatedDate) {
+        if (normNextDate && normNextDate !== normUpdatedDate && (!isDetention || isDetentionDecisionWrite || isReferralToCourt)) {
           if (isReferralToCourt) {
             // Upon referral to court, ONLY schedule a regular court session (never detention renewal!)
             const courtSessionId = `session-court-${parentCase.id}-${normNextDate}`;
@@ -2329,7 +2668,7 @@ export default function App() {
         let dynamicStatus = parentCase.status;
         if (isReferralToCourt) {
           dynamicStatus = 'محالة للمحكمة';
-        } else if (cleanUpdated.decision) {
+        } else if (cleanUpdated.decision && (!isDetention || isDetentionDecisionWrite)) {
           if (isExpert) {
             dynamicStatus = normNextDate 
               ? `مباشرة الخبير (تحددت جلسة ${normNextDate}): ${cleanUpdated.decision}`
@@ -2347,10 +2686,12 @@ export default function App() {
         const upcoming = getClosestUpcomingSession(parentCase, nextSessions);
         const finalNextHearingDate = isReferralToCourt 
           ? (normNextDate || undefined)
+          : (isDetention && !hasDecisionText)
+          ? (upcoming.hasUpcoming && upcoming.date ? upcoming.date : undefined)
           : (normNextDate ? normNextDate : (upcoming.hasUpcoming && upcoming.date && upcoming.date > (normUpdatedDate || '') ? upcoming.date : undefined));
         const finalNextHearingTime = isReferralToCourt
           ? (normNextDate ? (cleanUpdated.time || '09:00') : undefined)
-          : (finalNextHearingDate ? (cleanUpdated.time || parentCase.nextHearingTime || '09:00') : undefined);
+          : (finalNextHearingDate ? ((isDetention && !hasDecisionText) ? (upcoming.time || cleanUpdated.time || '09:00') : (cleanUpdated.time || parentCase.nextHearingTime || '09:00')) : undefined);
 
         const updatedCase: Case = {
           ...parentCase,
@@ -2379,8 +2720,8 @@ export default function App() {
         casesRef.current = updatedCasesList;
         setCases(updatedCasesList);
 
-        // 5. For Detention & Expert, safely merge auto-generated sessions without creating duplicates (skipped when recording decision or referred to court)
-        if (!hasDecisionText && (isDetention || isExpert) && !isReferralToCourt) {
+        // 5. For Expert only, safely merge auto-generated sessions without creating duplicates (skipped for Detention edits so edited fields are preserved intact)
+        if (!hasDecisionText && isExpert && !isReferralToCourt) {
           const currentCaseSessions = nextSessions.filter(s => s.caseId === updatedCase.id);
           const newCaseAutoSessions = generateExpectedAutoSessionsForCase(updatedCase, activeUsers);
           
@@ -2402,8 +2743,8 @@ export default function App() {
         sessionsRef.current = nextSessions;
         setSessions(nextSessions);
 
-        // Automatic Notification
-        if (cleanUpdated.decision) {
+        // Automatic Notification (only when a decision is actually recorded or updated)
+        if (cleanUpdated.decision && (!isDetention || isDetentionDecisionWrite)) {
           const notiText = isExpert 
             ? `مزامنة تلقائية: رصد إجراء جلسة الخبير للقضية رقم (${parentCase.caseNumberFirstInstance}): ${cleanUpdated.decision}`
             : isDetention
@@ -3700,6 +4041,11 @@ export default function App() {
                 agendaTickets={agendaTickets}
                 auditLogs={auditLogs}
                 onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
+                onSaveRequestNotice={handleSaveRequestNotice}
+                onUpdateRequestNoticeAttachments={handleUpdateRequestNoticeAttachments}
+                onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
               />
             </div>
           )}
@@ -3720,110 +4066,12 @@ export default function App() {
                 onUpdateCase={handleUpdateCase}
                 agendaTickets={agendaTickets}
                 requestsNotices={requestsNotices}
-                onSaveAgendaTicket={async (ticket, isEdit) => {
-                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticket.id);
-                  const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
-                  setAgendaTickets((prev) => {
-                    const exists = prev.some((t) => t.id === savedTicket.id);
-                    const next = exists
-                      ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
-                      : [savedTicket, ...prev];
-                    agendaTicketsRef.current = next;
-                    return next;
-                  });
-                  const actingUser = getLiveActingUser();
-                  if (actingUser) {
-                    const changes = isEdit ? diffAgendaTickets(prevTicket, savedTicket) : [];
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === savedTicket.recordId);
-                    const linkedCaseId =
-                      (savedTicket.linkedEntityType === 'case' ? savedTicket.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
-                    await addAuditLog(
-                      actingUser,
-                      isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: isEdit ? 'تعديل تذكرة' : 'إنشاء تذكرة',
-                        entityType: 'agenda_ticket',
-                        entityId: savedTicket.id,
-                        entityLabel: `تذكرة: ${savedTicket.title} — ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber})`,
-                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
-                        changes
-                      }
-                    ).catch(() => {});
-                  }
-                  return savedTicket;
-                }}
-                onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
-                  const actingUser = getLiveActingUser();
-                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
-                  const updated = await updateAgendaTicketStatusDoc({
-                    ticketId,
-                    recordId,
-                    status,
-                    updatedById: actingUser?.id,
-                    updatedByName: actingUser?.fullName
-                  });
-                  setAgendaTickets((prev) => {
-                    const next = prev.map((t) => (t.id === updated.id ? updated : t));
-                    agendaTicketsRef.current = next;
-                    return next;
-                  });
-                  if (actingUser) {
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === updated.recordId);
-                    const linkedCaseId =
-                      (updated.linkedEntityType === 'case' ? updated.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
-                    await addAuditLog(
-                      actingUser,
-                      'edit',
-                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: 'تحديث حالة تذكرة',
-                        entityType: 'agenda_ticket',
-                        entityId: updated.id,
-                        entityLabel: `تذكرة: ${updated.title} — ${updated.procedureType} رقم (${updated.referenceNumber})`,
-                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
-                        changes: prevTicket && prevTicket.status !== updated.status
-                          ? [{ field: 'status', label: 'حالة التذكرة', before: prevTicket.status, after: updated.status }]
-                          : []
-                      }
-                    ).catch(() => {});
-                  }
-                  return updated;
-                }}
-                onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
-                  const targetTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
-                  await deleteAgendaTicketDoc({ ticketId, recordId });
-                  setAgendaTickets((prev) => {
-                    const next = prev.filter((t) => t.id !== ticketId);
-                    agendaTicketsRef.current = next;
-                    return next;
-                  });
-                  const actingUser = getLiveActingUser();
-                  if (actingUser && targetTicket) {
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === targetTicket.recordId);
-                    const linkedCaseId =
-                      (targetTicket.linkedEntityType === 'case' ? targetTicket.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
-                    await addAuditLog(
-                      actingUser,
-                      'delete',
-                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: 'حذف تذكرة',
-                        entityType: 'agenda_ticket',
-                        entityId: targetTicket.id,
-                        entityLabel: `تذكرة: ${targetTicket.title} — ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
-                        ...(linkedCaseId ? { caseId: linkedCaseId } : {})
-                      }
-                    ).catch(() => {});
-                  }
-                }}
+                onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
                 onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
+                serviceTickets={serviceTickets}
+                onOpenOriginalServiceTicket={handleOpenOriginalServiceTicket}
               />
               {agendaPreviewCaseId && (() => {
                 const previewCase = cases.find(c => c.id === agendaPreviewCaseId);
@@ -3839,6 +4087,11 @@ export default function App() {
                     agendaTickets={agendaTickets}
                     auditLogs={auditLogs}
                     onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
+                    onSaveRequestNotice={handleSaveRequestNotice}
+                    onUpdateRequestNoticeAttachments={handleUpdateRequestNoticeAttachments}
+                    onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                    onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                    onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
                     onUpdateCase={handleUpdateCase}
                     onAddSession={handleAddSession}
                     onUpdateSession={handleUpdateSession}
@@ -3865,20 +4118,28 @@ export default function App() {
                 isServiceTicketsLoaded={isServiceTicketsLoaded}
                 initialRecordToOpen={pendingRequestNoticeToOpen}
                 onClearInitialRecordToOpen={() => setPendingRequestNoticeToOpen(null)}
+                initialServiceTicketToOpen={pendingServiceTicketToOpen}
+                onClearInitialServiceTicketToOpen={() => setPendingServiceTicketToOpen(null)}
                 onSaveServiceTicket={async (ticket, isEdit) => {
                   const prevTicket = (serviceTicketsRef.current.length > 0 ? serviceTicketsRef.current : serviceTickets).find((t) => t.id === ticket.id);
                   const saved = await saveServiceTicketDoc(ticket, { isEdit });
                   setServiceTickets((prev) => {
                     const exists = prev.some((t) => t.id === saved.id);
-                    const next = exists
+                    const rawNext = exists
                       ? prev.map((t) => (t.id === saved.id ? saved : t))
                       : [saved, ...prev];
+                    const next = deduplicateServiceTickets(rawNext);
                     serviceTicketsRef.current = next;
                     return next;
                   });
                   const actingUser = getLiveActingUser();
                   if (actingUser) {
                     const changes = isEdit ? diffServiceTickets(prevTicket, saved) : [];
+                    const linkedCaseId =
+                      (saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined) ||
+                      (isEdit && prevTicket?.linkedEntityType === 'case' && prevTicket?.linkedEntityId
+                        ? prevTicket.linkedEntityId
+                        : undefined);
                     await addAuditLog(
                       actingUser,
                       isEdit ? 'edit' : 'add',
@@ -3889,242 +4150,47 @@ export default function App() {
                         entityType: 'service_ticket',
                         entityId: saved.id,
                         entityLabel: `تذكرة (${saved.ticketNumber}) — ${saved.title}`,
+                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
                         changes
                       }
                     ).catch(() => {});
                   }
                   return saved;
                 }}
-                onSaveRecord={async (record, isEdit) => {
-                  const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === record.id);
-                  const saved = await saveRequestNoticeDoc(record, { isEdit });
-                  setRequestsNotices((prev) => {
-                    const exists = prev.some((r) => r.id === saved.id);
-                    const next = exists
-                      ? prev.map((r) => (r.id === saved.id ? saved : r))
-                      : [saved, ...prev];
-                    requestsNoticesRef.current = next;
-                    return next;
-                  });
-                  if (isEdit) {
-                    setAgendaTickets((prev) => {
-                      const next = prev.map((t) =>
-                        t.recordId === saved.id
-                          ? {
-                              ...t,
-                              referenceNumber: saved.referenceNumber,
-                              linkedEntityType: saved.linkedEntityType,
-                              linkedEntityId: saved.linkedEntityId,
-                              linkedEntityName: saved.linkedEntityName,
-                              linkedEntitySubLabel: saved.linkedEntitySubLabel
-                            }
-                          : t
-                      );
-                      agendaTicketsRef.current = next;
-                      return next;
-                    });
-                  }
-                  const actingUser = getLiveActingUser();
-                  if (actingUser) {
-                    const changes = isEdit ? diffRequestNotices(prevRecord, saved) : [];
-                    const currentLinkedCaseId =
-                      saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
-                    const prevLinkedCaseId =
-                      isEdit && prevRecord?.linkedEntityType === 'case' && prevRecord?.linkedEntityId
-                        ? prevRecord.linkedEntityId
-                        : undefined;
-                    const primaryCaseId = currentLinkedCaseId || prevLinkedCaseId;
-                    await addAuditLog(
-                      actingUser,
-                      isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'تسجيل'} ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: isEdit ? `تعديل ${saved.procedureType}` : `إضافة ${saved.procedureType}`,
-                        entityType: 'request_notice',
-                        entityId: saved.id,
-                        entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
-                        ...(primaryCaseId ? { caseId: primaryCaseId } : {}),
-                        changes
-                      }
-                    ).catch(() => {});
-                    if (prevLinkedCaseId && currentLinkedCaseId && prevLinkedCaseId !== currentLinkedCaseId) {
-                      await addAuditLog(
-                        actingUser,
-                        'edit',
-                        `نقل ارتباط ${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject} من هذه القضية إلى قضية أخرى`,
-                        {
-                          module: 'الطلبات والإعلانات والإنذارات',
-                          actionLabel: `تعديل ارتباط ${saved.procedureType}`,
-                          entityType: 'request_notice',
-                          entityId: saved.id,
-                          entityLabel: `${saved.procedureType} رقم (${saved.referenceNumber}) — ${saved.subject}`,
-                          caseId: prevLinkedCaseId,
-                          changes
-                        }
-                      ).catch(() => {});
-                    }
-                  }
-                  return saved;
-                }}
-                onSaveAgendaTicket={async (ticket, isEdit) => {
-                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticket.id);
-                  const savedTicket = await saveAgendaTicketDoc(ticket, { isEdit });
-                  setAgendaTickets((prev) => {
-                    const exists = prev.some((t) => t.id === savedTicket.id);
-                    const next = exists
-                      ? prev.map((t) => (t.id === savedTicket.id ? savedTicket : t))
-                      : [savedTicket, ...prev];
-                    agendaTicketsRef.current = next;
-                    return next;
-                  });
-                  const actingUser = getLiveActingUser();
-                  if (actingUser) {
-                    const changes = isEdit ? diffAgendaTickets(prevTicket, savedTicket) : [];
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === savedTicket.recordId);
-                    const linkedCaseId =
-                      (savedTicket.linkedEntityType === 'case' ? savedTicket.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
-                    await addAuditLog(
-                      actingUser,
-                      isEdit ? 'edit' : 'add',
-                      `${isEdit ? 'تعديل' : 'إنشاء'} تذكرة متابعة (${savedTicket.title}) للـ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber}) بتاريخ ${savedTicket.followUpDate}`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: isEdit ? 'تعديل تذكرة' : 'إنشاء تذكرة',
-                        entityType: 'agenda_ticket',
-                        entityId: savedTicket.id,
-                        entityLabel: `تذكرة: ${savedTicket.title} — ${savedTicket.procedureType} رقم (${savedTicket.referenceNumber})`,
-                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
-                        changes
-                      }
-                    ).catch(() => {});
-                  }
-                  return savedTicket;
-                }}
-                onUpdateAgendaTicketStatus={async ({ ticketId, recordId, status }) => {
-                  const actingUser = getLiveActingUser();
-                  const prevTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
-                  const updated = await updateAgendaTicketStatusDoc({
-                    ticketId,
-                    recordId,
-                    status,
-                    updatedById: actingUser?.id,
-                    updatedByName: actingUser?.fullName
-                  });
-                  setAgendaTickets((prev) => {
-                    const next = prev.map((t) => (t.id === updated.id ? updated : t));
-                    agendaTicketsRef.current = next;
-                    return next;
-                  });
-                  if (actingUser) {
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === updated.recordId);
-                    const linkedCaseId =
-                      (updated.linkedEntityType === 'case' ? updated.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
-                    await addAuditLog(
-                      actingUser,
-                      'edit',
-                      `تحديث حالة تذكرة المتابعة (${updated.title}) للـ${updated.procedureType} رقم (${updated.referenceNumber}) إلى: ${updated.status}`,
-                      {
-                        module: 'الطلبات والإعلانات والإنذارات',
-                        actionLabel: 'تحديث حالة تذكرة',
-                        entityType: 'agenda_ticket',
-                        entityId: updated.id,
-                        entityLabel: `تذكرة: ${updated.title} — ${updated.procedureType} رقم (${updated.referenceNumber})`,
-                        ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
-                        changes: prevTicket && prevTicket.status !== updated.status
-                          ? [{ field: 'status', label: 'حالة التذكرة', before: prevTicket.status, after: updated.status }]
-                          : []
-                      }
-                    ).catch(() => {});
-                  }
-                  return updated;
-                }}
-                onDeleteAgendaTicket={async ({ ticketId, recordId }) => {
-                  const targetTicket = (agendaTicketsRef.current.length > 0 ? agendaTicketsRef.current : agendaTickets).find((t) => t.id === ticketId);
-                  await deleteAgendaTicketDoc({ ticketId, recordId });
-                  setAgendaTickets((prev) => {
+                onDeleteServiceTicket={async (ticketId) => {
+                  const targetTicket = (serviceTicketsRef.current.length > 0 ? serviceTicketsRef.current : serviceTickets).find((t) => t.id === ticketId);
+                  await deleteServiceTicketDoc(ticketId);
+                  setServiceTickets((prev) => {
                     const next = prev.filter((t) => t.id !== ticketId);
-                    agendaTicketsRef.current = next;
+                    serviceTicketsRef.current = next;
                     return next;
                   });
                   const actingUser = getLiveActingUser();
                   if (actingUser && targetTicket) {
-                    const parentReq = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find(r => r.id === targetTicket.recordId);
                     const linkedCaseId =
-                      (targetTicket.linkedEntityType === 'case' ? targetTicket.linkedEntityId : undefined) ||
-                      (parentReq?.linkedEntityType === 'case' ? parentReq.linkedEntityId : undefined);
+                      targetTicket.linkedEntityType === 'case' && targetTicket.linkedEntityId
+                        ? targetTicket.linkedEntityId
+                        : undefined;
                     await addAuditLog(
                       actingUser,
                       'delete',
-                      `حذف تذكرة المتابعة (${targetTicket.title}) المرتبطة بالـ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                      `حذف تذكرة (${targetTicket.ticketNumber}) — ${targetTicket.title} (${targetTicket.ticketType})`,
                       {
                         module: 'الطلبات والإعلانات والإنذارات',
                         actionLabel: 'حذف تذكرة',
-                        entityType: 'agenda_ticket',
+                        entityType: 'service_ticket',
                         entityId: targetTicket.id,
-                        entityLabel: `تذكرة: ${targetTicket.title} — ${targetTicket.procedureType} رقم (${targetTicket.referenceNumber})`,
+                        entityLabel: `تذكرة (${targetTicket.ticketNumber}) — ${targetTicket.title}`,
                         ...(linkedCaseId ? { caseId: linkedCaseId } : {})
                       }
                     ).catch(() => {});
                   }
                 }}
-                onUpdateAttachments={async (recordId, procedureType, attachments) => {
-                  const actingUser = getLiveActingUser();
-                  const prevRecord = (requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices).find((r) => r.id === recordId);
-                  const prevAtts = prevRecord?.attachments || [];
-                  const saved = await saveRequestNoticeAttachmentsDoc({
-                    recordId,
-                    procedureType,
-                    attachments,
-                    updatedById: actingUser?.id,
-                    updatedByName: actingUser?.fullName
-                  });
-                  setRequestsNotices((prev) => {
-                    const next = prev.map((r) => (r.id === saved.id ? saved : r));
-                    requestsNoticesRef.current = next;
-                    return next;
-                  });
-                  if (actingUser) {
-                    const nextAtts = saved.attachments || [];
-                    const prevIds = new Set(prevAtts.map((a) => a.id));
-                    const nextIds = new Set(nextAtts.map((a) => a.id));
-                    const addedAtts = nextAtts.filter((a) => !prevIds.has(a.id));
-                    const removedAtts = prevAtts.filter((a) => !nextIds.has(a.id));
-
-                    const isDeleteOnly = removedAtts.length > 0 && addedAtts.length === 0;
-                    const isAddOnly = addedAtts.length > 0 && removedAtts.length === 0;
-                    const actionType: AuditActionType = isDeleteOnly ? 'delete' : isAddOnly ? 'add' : 'edit';
-                    const actionLabel = isDeleteOnly ? 'حذف مستند' : isAddOnly ? 'رفع مستند' : 'تحديث مستندات';
-                    const details = isDeleteOnly
-                      ? `حذف (${removedAtts.length}) مستند من ${procedureType} رقم (${saved.referenceNumber}): ${removedAtts.map((a) => a.name).join('، ')}`
-                      : isAddOnly
-                      ? `رفع وإرفاق (${addedAtts.length}) مستند لـ ${procedureType} رقم (${saved.referenceNumber}): ${addedAtts.map((a) => a.name).join('، ')}`
-                      : `تحديث مستندات ${procedureType} رقم (${saved.referenceNumber}) — عدد المرفقات: ${nextAtts.length}`;
-
-                    const linkedCaseId =
-                      saved.linkedEntityType === 'case' && saved.linkedEntityId ? saved.linkedEntityId : undefined;
-
-                    await addAuditLog(actingUser, actionType, details, {
-                      module: 'المستندات',
-                      actionLabel,
-                      entityType: 'request_notice',
-                      entityId: saved.id,
-                      entityLabel: `${procedureType} رقم (${saved.referenceNumber})`,
-                      ...(linkedCaseId ? { caseId: linkedCaseId } : {}),
-                      changes: [
-                        {
-                          field: 'attachments',
-                          label: 'المستندات المرفقة',
-                          before: `${prevAtts.length} مستند${removedAtts.length > 0 ? ` (${removedAtts.map((a) => a.name).join('، ')})` : ''}`,
-                          after: `${nextAtts.length} مستند${addedAtts.length > 0 ? ` (+ ${addedAtts.map((a) => a.name).join('، ')})` : ''}`
-                        }
-                      ]
-                    }).catch(() => {});
-                  }
-                  return saved;
-                }}
+                onSaveRecord={handleSaveRequestNotice}
+                onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
+                onUpdateAttachments={handleUpdateRequestNoticeAttachments}
               />
             </div>
           )}
@@ -4161,6 +4227,11 @@ export default function App() {
                 agendaTickets={agendaTickets}
                 auditLogs={auditLogs}
                 onOpenLinkedRequestNotice={handleOpenLinkedRequestNotice}
+                onSaveRequestNotice={handleSaveRequestNotice}
+                onUpdateRequestNoticeAttachments={handleUpdateRequestNoticeAttachments}
+                onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
               />
             </div>
           )}

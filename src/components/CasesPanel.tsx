@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, AgendaTicket, RequestNoticeProcedureType, AuditLog } from '../types';
+import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { 
   Search, Plus, Gavel, FileText, UserCheck, Calendar, Archive, Eye, Printer, Download,
@@ -107,6 +107,22 @@ interface CasesPanelProps {
   agendaTickets?: AgendaTicket[];
   auditLogs?: AuditLog[];
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
+  onSaveRequestNotice?: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onUpdateRequestNoticeAttachments?: (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => Promise<RequestNoticeRecord>;
+  onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
+  onDeleteAgendaTicket?: (params: {
+    ticketId: string;
+    recordId: string;
+  }) => Promise<void>;
 }
 
 // Cache the PDF worker blob URL globally to bypass iframe CORS/sandboxing in popup windows
@@ -144,7 +160,8 @@ export default function CasesPanel({
   sessions = [], onAddSession, onUpdateSession, onDeleteSession, tasks = [], onNavigateToTab,
   externalSearchQuery, onClearExternalSearch, selectedCaseId, onClearSelectedCaseId,
   returnToClient, onSetReturnToClient, onSetSelectedClientIdForReturn,
-  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice
+  requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice,
+  onSaveRequestNotice, onUpdateRequestNoticeAttachments, onSaveAgendaTicket, onUpdateAgendaTicketStatus, onDeleteAgendaTicket
 }: CasesPanelProps) {
   
   // Tab within panel: Cases vs Companies
@@ -5743,6 +5760,11 @@ export default function CasesPanel({
             agendaTickets={agendaTickets}
             auditLogs={auditLogs}
             onOpenLinkedRequestNotice={onOpenLinkedRequestNotice}
+            onSaveRequestNotice={onSaveRequestNotice}
+            onUpdateRequestNoticeAttachments={onUpdateRequestNoticeAttachments}
+            onSaveAgendaTicket={onSaveAgendaTicket}
+            onUpdateAgendaTicketStatus={onUpdateAgendaTicketStatus}
+            onDeleteAgendaTicket={onDeleteAgendaTicket}
             onUpdateCase={async (updated) => {
               await onUpdateCase(updated);
               setShowDocViewer(updated);

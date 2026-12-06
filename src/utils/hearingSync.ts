@@ -759,8 +759,24 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
       const normRenDate = normalizeHearingDate(ren.date || ren.renewalDate);
       const normNextDate = normalizeHearingDate(ren.nextRenewalDate);
 
-      // Check if both dates exist and are different, and that nextRenewalDate isn't already covered by another explicit renewal record
-      const isNextDateCovered = !!(normNextDate && c.detentionRenewals!.some(r => (r.id !== renKey) && (normalizeHearingDate(r.date || r.renewalDate) === normNextDate)));
+      // Check if both dates exist and are different, and that nextRenewalDate isn't already covered by another explicit renewal record (or a rescheduled subsequent renewal record)
+      const isNextDateCovered = !!(normNextDate && c.detentionRenewals!.some(r => {
+        if (r.id === renKey) return false;
+        const rDate = normalizeHearingDate(r.date || r.renewalDate);
+        if (rDate === normNextDate) return true;
+        if (r.id === `ren-${c.id}-${normNextDate}`) return true;
+        if (
+          ren.renewalNumber !== undefined &&
+          r.renewalNumber !== undefined &&
+          Number(r.renewalNumber) > Number(ren.renewalNumber) &&
+          rDate &&
+          normRenDate &&
+          rDate > normRenDate
+        ) {
+          return true;
+        }
+        return false;
+      }));
       const hasDistinctNextDate = !!(normNextDate && normRenDate && normNextDate !== normRenDate && !isNextDateCovered);
       const effectiveDate = normRenDate || normNextDate;
 
