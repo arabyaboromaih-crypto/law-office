@@ -1128,7 +1128,9 @@ export default function AgendaPanel({
       const durDays = Number(outcomeDetentionDurationDays) || 15;
 
       const cleanNextHearingDate = nextHearingDate ? nextHearingDate.trim() : undefined;
-      const effectiveStatus: 'completed' | 'postponed' = cleanNextHearingDate ? 'postponed' : 'completed';
+      const effectiveStatus: 'completed' | 'postponed' = isDet
+        ? 'completed'
+        : (cleanNextHearingDate ? 'postponed' : 'completed');
 
       // 2. حفظ القرار على نفس الجلسة وتاريخها الأصلي دون نقل الجلسة أو تغيير تاريخها
       const updated: HearingSession = {

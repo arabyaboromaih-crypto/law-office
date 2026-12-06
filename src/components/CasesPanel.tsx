@@ -1763,6 +1763,7 @@ export default function CasesPanel({
         detentionRenewals: isInvestigationActive
           ? ((detentionRenewals && detentionRenewals.length > 0)
               ? detentionRenewals.map((r, idx) => ({
+                  ...r,
                   id: r.id || `ren-${Date.now()}-${idx}`,
                   date: r.date || r.renewalDate || '',
                   renewalDate: r.renewalDate || r.date || '',
@@ -1832,7 +1833,7 @@ export default function CasesPanel({
   };
 
   // Submit Decision / Outcome from CasesPanel
-  const handleDecisionSubmit = (e: React.FormEvent) => {
+  const handleDecisionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!decisionSession || !onUpdateSession) return;
 
@@ -1862,7 +1863,7 @@ export default function CasesPanel({
           ...associatedCase,
           files: [...(associatedCase.files || []), newCaseFile]
         };
-        onUpdateCase(updatedCase);
+        await onUpdateCase(updatedCase);
       }
     }
 
@@ -1874,7 +1875,7 @@ export default function CasesPanel({
       rollPhotoUrl: finalRollPhotoUrl || undefined
     };
 
-    onUpdateSession(updated);
+    await onUpdateSession(updated);
     setDecisionSession(null);
     setDecisionText('');
     setDecisionNextHearingDate('');
@@ -7340,18 +7341,23 @@ export default function CasesPanel({
       )}
 
       {/* Detention Renewals Modal */}
-      {detentionModalCase && detentionModalCase.isInvestigationActive && (
-        <DetentionRenewalsModal
-          isOpen={!!detentionModalCase && !!detentionModalCase.isInvestigationActive}
-          onClose={() => setDetentionModalCase(null)}
-          caseData={detentionModalCase}
-          onUpdateCase={(updatedCase) => {
-            onUpdateCase(updatedCase);
-            setDetentionModalCase(updatedCase);
-          }}
-          currentUser={currentUser}
-        />
-      )}
+      {detentionModalCase && detentionModalCase.isInvestigationActive && (() => {
+        const liveCase = cases.find(c => c.id === detentionModalCase.id) || detentionModalCase;
+        return (
+          <DetentionRenewalsModal
+            isOpen={!!detentionModalCase && !!liveCase.isInvestigationActive}
+            onClose={() => setDetentionModalCase(null)}
+            caseData={liveCase}
+            onUpdateCase={async (updatedCase) => {
+              await onUpdateCase(updatedCase);
+              setDetentionModalCase(updatedCase);
+            }}
+            currentUser={currentUser}
+            onUpdateSession={onUpdateSession}
+            sessions={sessions}
+          />
+        );
+      })()}
 
       {/* Case Documents Manager & Attachment Modal */}
       {documentsModalCase && (

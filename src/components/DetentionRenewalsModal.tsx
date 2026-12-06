@@ -14,7 +14,7 @@ import {
   Plus
 } from 'lucide-react';
 import { Case, DetentionRenewalRecord, HearingSession, User as AppUser } from '../types';
-import { normalizeHearingDate, getDetentionSessionId } from '../utils/hearingSync';
+import { normalizeHearingDate, getDetentionSessionId, getTodayDateString, resolveUniqueSessionId, isDetentionSession } from '../utils/hearingSync';
 
 export const DETENTION_DECISION_OPTIONS = [
   'حبس ٤ أيام',
@@ -81,11 +81,45 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
 }) => {
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
 
-  // Today's fallback date
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  // Today's local fallback date (avoids UTC day shift)
+  const todayStr = useMemo(() => getTodayDateString(), []);
+
+  // Resolve intelligent default sessionDate when initialDate isn't explicitly passed
+  const resolvedDefaultDate = useMemo(() => {
+    const explicit = initialDate ? (normalizeHearingDate(initialDate) || initialDate) : '';
+    if (explicit) return explicit;
+
+    const allSessionsList = sessions || [];
+    const caseDetPending = allSessionsList
+      .filter(s => s.caseId === caseData?.id && isDetentionSession(s, caseData) && (!s.decision || s.decision.trim() === ''))
+      .map(s => normalizeHearingDate(s.date) || s.date)
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    if (caseDetPending.length > 0) {
+      const dueOrPast = caseDetPending.filter(d => d <= todayStr);
+      return dueOrPast.length > 0 ? dueOrPast[dueOrPast.length - 1] : caseDetPending[0];
+    }
+
+    const pendingRen = (caseData?.detentionRenewals || [])
+      .filter(r => (!r.decision || r.decision.trim() === '') && (r.date || r.renewalDate))
+      .map(r => normalizeHearingDate(r.date || r.renewalDate))
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    if (pendingRen.length > 0) {
+      const dueOrPast = pendingRen.filter(d => d <= todayStr);
+      return dueOrPast.length > 0 ? dueOrPast[dueOrPast.length - 1] : pendingRen[0];
+    }
+
+    if (caseData?.isInvestigationActive && caseData?.nextHearingDate) {
+      const normNext = normalizeHearingDate(caseData.nextHearingDate);
+      if (normNext) return normNext;
+    }
+
+    return todayStr;
+  }, [initialDate, sessions, caseData, todayStr]);
 
   // Session Date being recorded
-  const [sessionDate, setSessionDate] = useState<string>(initialDate || todayStr);
+  const [sessionDate, setSessionDate] = useState<string>(resolvedDefaultDate);
 
   // 1. سلطة التجديد الحالية (تُجلب تلقائياً من بيانات الجلسة السابقة)
   const [currentAuthority, setCurrentAuthority] = useState<string>('النيابة العامة');
@@ -160,13 +194,12 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
   // Handle when initialDate changes on modal open
   useEffect(() => {
     if (isOpen) {
-      const targetDate = initialDate || todayStr;
-      setSessionDate(targetDate);
+      setSessionDate(resolvedDefaultDate);
       setEditingRecordId(null);
       setBailAmount('');
       setSuccessMessage(null);
     }
-  }, [isOpen, initialDate, todayStr]);
+  }, [isOpen, resolvedDefaultDate]);
 
   if (!isOpen) return null;
 
@@ -230,7 +263,13 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
       const durationDays = decision === 'حبس ٤ أيام' ? 4 : decision === 'حبس ١٥ يوم' ? 15 : decision === 'حبس ٤٥ يوم' ? 45 : undefined;
       const duration = durationDays ? `${durationDays} يوم` : undefined;
 
-      const recordId = editingRecordId || `ren-${Date.now()}`;
+      const existingRecordOnDate = !editingRecordId
+        ? (caseData.detentionRenewals || []).find(r => normalizeHearingDate(r.date || r.renewalDate) === normSessionDate)
+        : undefined;
+      const editingOrigRecord = editingRecordId
+        ? (caseData.detentionRenewals || []).find(r => r.id === editingRecordId)
+        : undefined;
+      const recordId = editingRecordId || existingRecordOnDate?.id || `ren-${caseData.id}-${normSessionDate}`;
       
       const newRecord: DetentionRenewalRecord = {
         id: recordId,
@@ -244,8 +283,8 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
         nextAuthority: nextAuthority ? nextAuthority.trim() : undefined,
         court: caseData.court || caseData.courtFirstInstance || 'النيابة العامة / المحكمة المختصة',
         renewalNumber: editingRecordId
-          ? (sortedRenewals.find(r => r.id === editingRecordId)?.renewalNumber || sortedRenewals.length)
-          : sortedRenewals.length + 1
+          ? (editingOrigRecord?.renewalNumber || sortedRenewals.length)
+          : (existingRecordOnDate?.renewalNumber || (sortedRenewals.length + 1))
       };
 
       // Preserve all previous records without overwriting or deleting!
@@ -253,13 +292,13 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
       if (editingRecordId) {
         updatedRenewals = (caseData.detentionRenewals || []).map(r => r.id === editingRecordId ? newRecord : r);
       } else {
-        // If there is already a record on the exact same date and authority, update it; otherwise append
+        // If there is already a record on the exact same date, update it in place; otherwise append
         const existingIdx = (caseData.detentionRenewals || []).findIndex(r => 
           normalizeHearingDate(r.date || r.renewalDate) === normSessionDate
         );
         if (existingIdx >= 0) {
           updatedRenewals = [...(caseData.detentionRenewals || [])];
-          updatedRenewals[existingIdx] = newRecord;
+          updatedRenewals[existingIdx] = { ...updatedRenewals[existingIdx], ...newRecord };
         } else {
           updatedRenewals = [...(caseData.detentionRenewals || []), newRecord];
         }
@@ -271,8 +310,9 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
           normalizeHearingDate(r.date || r.renewalDate) === normNextRenewalDate
         );
         if (!hasNextRenewalRecord) {
+          const nextRenCandidateId = `ren-${caseData.id}-${normNextRenewalDate}`;
           updatedRenewals.push({
-            id: `ren-${caseData.id}-${normNextRenewalDate}`,
+            id: nextRenCandidateId === recordId ? `${nextRenCandidateId}-${Date.now().toString(36)}` : nextRenCandidateId,
             date: normNextRenewalDate,
             renewalDate: normNextRenewalDate,
             authority: nextAuthority ? nextAuthority.trim() : currentAuthority,
@@ -292,31 +332,38 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
         return da.localeCompare(db);
       });
 
-      // Update case
       const updatedCase: Case = {
         ...caseData,
         isInvestigationActive: true,
         detentionRenewals: updatedRenewals,
-        // If nextRenewalDate is set, update case nextHearingDate; if not, clear it so it doesn't linger on today's session date!
         ...(normNextRenewalDate ? {
           nextHearingDate: normNextRenewalDate,
           nextHearingTime: '09:00',
-          nextHearingSubject: `جلسة تجديد حبس احتياطي (${nextAuthority || 'النيابة العامة / المحكمة المختصة'})`
+          nextHearingSubject: `جلسة تجديد حبس احتياطي (${nextAuthority || 'النيابة العامة / المحكمة المختصة'})`,
+          noUpcomingHearing: false
         } : {
           nextHearingDate: undefined,
           nextHearingTime: undefined,
-          nextHearingSubject: undefined
+          nextHearingSubject: undefined,
+          noUpcomingHearing: true
         })
       };
 
+      const editingDateChanged = !!(
+        editingOrigRecord &&
+        normalizeHearingDate(editingOrigRecord.date || editingOrigRecord.renewalDate) !== normSessionDate
+      );
+
       // Explicitly update the corresponding agenda session for this date to preserve it on its day with the recorded decision
-      if (onUpdateSession) {
+      // and atomically create the upcoming pending session + update parentCase in App.tsx (without redundant stale onUpdateCase writes).
+      if (onUpdateSession && !editingDateChanged) {
         const allSessionsList = sessions || [];
         const matchingSess = allSessionsList.find(s => 
-          (s.caseId === caseData.id || s.caseNumber === caseData.caseNumberFirstInstance || s.caseNumber === caseData.investigationNumber) &&
-          normalizeHearingDate(s.date) === normSessionDate
+          s.caseId === caseData.id &&
+          normalizeHearingDate(s.date) === normSessionDate &&
+          isDetentionSession(s, caseData)
         );
-        const currentSessionId = matchingSess?.id || getDetentionSessionId(caseData.id, normSessionDate);
+        const currentSessionId = matchingSess?.id || resolveUniqueSessionId(getDetentionSessionId(caseData.id, normSessionDate), normSessionDate, allSessionsList);
         const updatedSess: HearingSession = {
           ...(matchingSess || {}),
           id: currentSessionId,
@@ -343,9 +390,9 @@ export const DetentionRenewalsModal: React.FC<DetentionRenewalsModalProps> = ({
           detentionRenewalId: recordId
         };
         await onUpdateSession(updatedSess);
+      } else {
+        await onUpdateCase(updatedCase);
       }
-
-      await onUpdateCase(updatedCase);
       alert('تم حفظ قرار الجلسة بنجاح');
       setSuccessMessage('تم حفظ قرار الجلسة بنجاح');
       setTimeout(() => {

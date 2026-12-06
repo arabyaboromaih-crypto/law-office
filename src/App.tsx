@@ -49,6 +49,8 @@ import {
   getSessionCategory,
   isSameSession,
   getDetentionSessionId,
+  resolveUniqueSessionId,
+  getTodayDateString,
   isCaseReferredToCourt,
   isDetentionSession,
   cancelUpcomingDetentionSessionsForCase
@@ -938,9 +940,10 @@ export default function App() {
   // Auto-sync engine for Detention Renewals, Expert Sessions, Procedures & Files into Firestore sessions collection
   const isSyncingAutoSessionsRef = useRef(false);
   const pendingSyncRef = useRef(false);
+  const sessionMutationDepthRef = useRef(0);
 
   const syncAutoSessionsToFirestore = async (casesToSync: Case[], usersToSync: User[]) => {
-    if (isSyncingAutoSessionsRef.current) {
+    if (isSyncingAutoSessionsRef.current || sessionMutationDepthRef.current > 0) {
       pendingSyncRef.current = true;
       return;
     }
@@ -981,10 +984,18 @@ export default function App() {
         }
 
         const directById = existingSessionsMap.get(id);
-        const safeDirectById = directById && (!directById.caseId || directById.caseId === expectedSession.caseId) ? directById : undefined;
+        const directByIdDate = directById ? normalizeHearingDate(directById.date) : '';
+        const safeDirectById =
+          directById &&
+          (!directById.caseId || directById.caseId === expectedSession.caseId) &&
+          (!expDate || !directByIdDate || directByIdDate === expDate)
+            ? directById
+            : undefined;
         const existing = safeDirectById || findMatchingSession(currentSessions, expectedSession, parentCase, casesToSync);
         if (!existing) {
-          await addFirestoreDoc('sessions', expectedSession, id);
+          const safeAddId = resolveUniqueSessionId(id, expDate || expectedSession.date, currentSessions);
+          const sessionToAdd = safeAddId === id ? expectedSession : { ...expectedSession, id: safeAddId };
+          await addFirestoreDoc('sessions', sessionToAdd, safeAddId);
         } else {
           // Preserve existing manual customizations (decision, custom date/time, court, circuit, status, notes, lawyer, requirements, whatHappened)
           const mergedSession = mergeSessionData(existing, expectedSession);
@@ -1063,7 +1074,7 @@ export default function App() {
       console.error("Error in auto session sync:", err);
     } finally {
       isSyncingAutoSessionsRef.current = false;
-      if (pendingSyncRef.current) {
+      if (pendingSyncRef.current && sessionMutationDepthRef.current === 0) {
         pendingSyncRef.current = false;
         syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
       }
@@ -1682,6 +1693,7 @@ export default function App() {
     const prevCasesList = casesRef.current.length > 0 ? casesRef.current : cases;
     const prevCaseSnapshot = prevCasesList.find(c => c.id === updated.id);
 
+    sessionMutationDepthRef.current += 1;
     try {
       const isReferred = !!updated.isInvestigationActive && isCaseReferredToCourt(updated);
       let caseToSave = { ...updated };
@@ -1715,7 +1727,7 @@ export default function App() {
         setSessions(currentSessionsSnapshot);
       }
 
-      // Instant synchronization of Auto Sessions (Expert, Detention Renewals, Investigation Procedures, Files)
+      // Instant synchronization of Auto Sessions (Expert, Detention Renewals, Procedures, Files)
       // Use latest synchronous snapshot from sessionsRef, strictly scoped to this caseId
       const latestSessionsList = sessionsRef.current.length > 0 ? sessionsRef.current : currentSessionsSnapshot;
       const currentCaseSessions = latestSessionsList.filter(s => s.caseId === caseToSave.id);
@@ -1755,8 +1767,10 @@ export default function App() {
           mergedAutoSessions.push(merged);
           await updateFirestoreDoc('sessions', existing.id, merged);
         } else {
-          mergedAutoSessions.push(expected);
-          await addFirestoreDoc('sessions', expected, expected.id);
+          const safeExpId = resolveUniqueSessionId(expected.id, expDate, [...latestSessionsList, ...mergedAutoSessions]);
+          const safeExpected = safeExpId === expected.id ? expected : { ...expected, id: safeExpId };
+          mergedAutoSessions.push(safeExpected);
+          await addFirestoreDoc('sessions', safeExpected, safeExpected.id);
         }
       }
 
@@ -1875,6 +1889,12 @@ export default function App() {
     } catch (err) {
       console.error("Failed to update case:", err);
       throw err;
+    } finally {
+      sessionMutationDepthRef.current = Math.max(0, sessionMutationDepthRef.current - 1);
+      if (sessionMutationDepthRef.current === 0 && pendingSyncRef.current && isSessionsLoaded && isCasesLoaded) {
+        pendingSyncRef.current = false;
+        void syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
+      }
     }
   };
 
@@ -1953,6 +1973,7 @@ export default function App() {
       throw new Error('تعذر إضافة الجلسة: يرجى تسجيل الدخول أولاً');
     }
 
+    sessionMutationDepthRef.current += 1;
     try {
       const latestCases = casesRef.current.length > 0 ? casesRef.current : cases;
       const latestSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
@@ -2099,6 +2120,12 @@ export default function App() {
     } catch (err) {
       console.error("Failed to add session:", err);
       throw err;
+    } finally {
+      sessionMutationDepthRef.current = Math.max(0, sessionMutationDepthRef.current - 1);
+      if (sessionMutationDepthRef.current === 0 && pendingSyncRef.current && isSessionsLoaded && isCasesLoaded) {
+        pendingSyncRef.current = false;
+        void syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
+      }
     }
   };
 
@@ -2110,6 +2137,7 @@ export default function App() {
     const targetSess = latestSessions.find(s => s.id === sessionId);
     if (!targetSess) return;
 
+    sessionMutationDepthRef.current += 1;
     try {
       // 1. Immediately update local state so all components re-render with zero delay
       const nextSessions = latestSessions.filter(s => s.id !== sessionId);
@@ -2174,6 +2202,12 @@ export default function App() {
       });
     } catch (err) {
       console.error("Failed to delete session:", err);
+    } finally {
+      sessionMutationDepthRef.current = Math.max(0, sessionMutationDepthRef.current - 1);
+      if (sessionMutationDepthRef.current === 0 && pendingSyncRef.current && isSessionsLoaded && isCasesLoaded) {
+        pendingSyncRef.current = false;
+        void syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
+      }
     }
   };
 
@@ -2186,6 +2220,7 @@ export default function App() {
     const baseSessions = sessionsRef.current.length > 0 ? sessionsRef.current : sessions;
     const prevSessionSnapshot = baseSessions.find(s => s.id === updated.id);
 
+    sessionMutationDepthRef.current += 1;
     try {
       const activeCases = casesRef.current.length > 0 ? casesRef.current : cases;
       const activeUsers = usersRef.current.length > 0 ? usersRef.current : users;
@@ -2210,31 +2245,35 @@ export default function App() {
       const isDetentionPreview = !isExpertHint && !!parentCase?.isInvestigationActive && isDetentionSession(updated, parentCase, activeCases);
 
       const effectiveStatus: 'completed' | 'postponed' | 'pending' =
-        (isDetentionPreview && !hasDecisionText)
-          ? (prevSessionSnapshot?.status === 'postponed' ? 'postponed' : 'pending')
+        isDetentionPreview
+          ? (hasDecisionText ? 'completed' : (prevSessionSnapshot?.status === 'postponed' ? 'postponed' : 'pending'))
           : (updated.status === 'postponed' || hasNextDate)
           ? 'postponed'
           : (hasDecisionText || updated.status === 'completed')
           ? 'completed'
           : (updated.status || 'pending');
 
-      // Clean updated session object
+      // Clean updated session object (for detention sessions, date is always preserved and status with a decision is strictly 'completed')
       let cleanUpdated: HearingSession = {
         ...updated,
         date: normUpdatedDate || updated.date,
         nextHearingDate: normNextDate || undefined,
         decision: hasDecisionText ? updated.decision!.trim() : undefined,
-        status: effectiveStatus
+        status: effectiveStatus,
+        ...(isDetentionPreview ? { isDetentionRenewal: true, sessionType: 'جلسة تجديد حبس' } : {})
       };
 
-      // 1. Immediately update local state for the updated session
+      // 1. Immediately update local state for the updated session.
+      // For non-detention sessions, persist directly right away; for detention sessions, resolve detentionRenewalId first so we perform a single consistent write.
       let nextSessions = baseSessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
       if (!baseSessions.some(s => s.id === cleanUpdated.id)) {
         nextSessions.push(cleanUpdated);
       }
       sessionsRef.current = nextSessions;
-      setSessions(nextSessions);
-      await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
+      if (!isDetentionPreview || !parentCase) {
+        setSessions(nextSessions);
+        await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
+      }
 
       if (parentCase) {
         // Only run deduplication cleanup when NOT explicitly recording a decision (strictly preserve past sessions)
@@ -2492,18 +2531,24 @@ export default function App() {
             cleanUpdated.detentionRenewalId = newRenId;
           }
 
-          // Persist any bound detentionRenewalId onto cleanUpdated
+          // Persist cleanUpdated on its original date ONCE with resolved detentionRenewalId (single consistent write)
           nextSessions = nextSessions.map(s => s.id === cleanUpdated.id ? cleanUpdated : s);
+          if (!nextSessions.some(s => s.id === cleanUpdated.id)) {
+            nextSessions.push(cleanUpdated);
+          }
           sessionsRef.current = nextSessions;
-          setSessions(nextSessions);
           await updateFirestoreDoc('sessions', cleanUpdated.id, cleanUpdated);
 
           // If nextRenewalDate is set during decision recording, create a separate independent renewal record for it so the previous record is never overwritten
           if (isDetentionDecisionWrite && normNextDate && normNextDate !== normUpdatedDate && !isReferralToCourt) {
-            const hasNextRenRecord = updatedRenewals.some(r => normalizeHearingDate(r.date || r.renewalDate) === normNextDate);
-            if (!hasNextRenRecord) {
+            const existingNextRen = updatedRenewals.find(r => normalizeHearingDate(r.date || r.renewalDate) === normNextDate);
+            if (!existingNextRen) {
+              const candidateNextRenId = `ren-${parentCase.id}-${normNextDate}`;
+              const safeNextRenId = candidateNextRenId === cleanUpdated.detentionRenewalId
+                ? `${candidateNextRenId}-${Date.now().toString(36)}`
+                : candidateNextRenId;
               updatedRenewals.push({
-                id: `ren-${parentCase.id}-${normNextDate}`,
+                id: safeNextRenId,
                 court: cleanUpdated.court || parentCase.court,
                 circuit: cleanUpdated.circuit || parentCase.circuit,
                 detentionStartDate: currentDetentionStartDate,
@@ -2541,7 +2586,7 @@ export default function App() {
         if (normNextDate && normNextDate !== normUpdatedDate && (!isDetention || isDetentionDecisionWrite || isReferralToCourt)) {
           if (isReferralToCourt) {
             // Upon referral to court, ONLY schedule a regular court session (never detention renewal!)
-            const courtSessionId = `session-court-${parentCase.id}-${normNextDate}`;
+            const courtSessionId = resolveUniqueSessionId(`session-court-${parentCase.id}-${normNextDate}`, normNextDate, nextSessions, cleanUpdated.id);
             const courtSession: HearingSession = {
               id: courtSessionId,
               caseId: parentCase.id,
@@ -2568,6 +2613,9 @@ export default function App() {
             await addFirestoreDoc('sessions', courtSession, courtSession.id);
           } else {
             const nextSessionCategory = isDetention ? 'detention' : isExpert ? 'expert' : (cleanUpdated.type || parentCase.type || 'court');
+            const matchingNextRen = isDetention
+              ? updatedRenewals.find(r => normalizeHearingDate(r.date || r.renewalDate) === normNextDate)
+              : undefined;
             
             // Check for existing session matching strictly (caseId + date + sessionType)
             const existingNext = findMatchingSession(nextSessions, {
@@ -2594,6 +2642,8 @@ export default function App() {
                 detentionNextAuthority: isDetention ? cleanUpdated.detentionNextAuthority : existingNext.detentionNextAuthority,
                 detentionDurationDays: isDetention ? (cleanUpdated.detentionDurationDays || existingNext.detentionDurationDays) : existingNext.detentionDurationDays,
                 detentionDuration: isDetention ? (cleanUpdated.detentionDuration || existingNext.detentionDuration) : existingNext.detentionDuration,
+                detentionRenewalId: isDetention ? (existingNext.detentionRenewalId || matchingNextRen?.id) : existingNext.detentionRenewalId,
+                detentionRenewalNumber: isDetention ? (existingNext.detentionRenewalNumber || matchingNextRen?.renewalNumber) : existingNext.detentionRenewalNumber,
                 subject: isDetention
                   ? `جلسة تجديد حبس احتياطي (${cleanUpdated.detentionNextAuthority || cleanUpdated.detentionAuthority || 'غرفة المشورة / النيابة'})`
                   : existingNext.subject,
@@ -2616,12 +2666,13 @@ export default function App() {
               sessionsRef.current = nextSessions;
               await updateFirestoreDoc('sessions', existingNext.id, updatedExistingNext);
             } else {
-              // Create ONE new upcoming pending session with a deterministic ID
-              const newSessionId = isExpert
+              // Create ONE new upcoming pending session with a collision-proof ID (never colliding with cleanUpdated.id or another date!)
+              const baseNewSessionId = isExpert
                 ? `session-expert-${parentCase.id}-${normNextDate}`
                 : isDetention
                 ? getDetentionSessionId(parentCase.id, normNextDate)
                 : `session-court-${parentCase.id}-${normNextDate}`;
+              const newSessionId = resolveUniqueSessionId(baseNewSessionId, normNextDate, nextSessions, cleanUpdated.id);
 
               const newUpcomingSession: HearingSession = {
                 id: newSessionId,
@@ -2630,7 +2681,7 @@ export default function App() {
                 caseYear: (isDetention && parentCase.investigationYear) ? parentCase.investigationYear : parentCase.caseYearFirstInstance,
                 clientName: parentCase.clientName,
                 opponentName: isDetention ? (parentCase.investigationAuthority || 'النيابة العامة') : (parentCase.opponent?.name || 'غير محدد'),
-                court: cleanUpdated.court || parentCase.court,
+                court: isDetention ? (cleanUpdated.detentionNextAuthority || cleanUpdated.court || parentCase.court) : (cleanUpdated.court || parentCase.court),
                 circuit: (!isDetention && !isExpert && cleanUpdated.nextHearingCircuit)
                   ? cleanUpdated.nextHearingCircuit
                   : (cleanUpdated.circuit || parentCase.circuit),
@@ -2653,6 +2704,8 @@ export default function App() {
                 detentionNextAuthority: isDetention ? cleanUpdated.detentionNextAuthority : undefined,
                 detentionDurationDays: isDetention ? cleanUpdated.detentionDurationDays : undefined,
                 detentionDuration: isDetention ? cleanUpdated.detentionDuration : undefined,
+                detentionRenewalId: isDetention ? matchingNextRen?.id : undefined,
+                detentionRenewalNumber: isDetention ? matchingNextRen?.renewalNumber : undefined,
                 isExpertSession: isExpert,
                 sessionType: isDetention ? 'جلسة تجديد حبس' : isExpert ? 'جلسة خبراء' : (cleanUpdated.sessionType || 'جلسة عادية')
               };
@@ -2683,15 +2736,18 @@ export default function App() {
         }
 
         // 4. Calculate true upcoming hearing directly from the updated agenda sessions
+        const todayLocalStr = getTodayDateString();
         const upcoming = getClosestUpcomingSession(parentCase, nextSessions);
         const finalNextHearingDate = isReferralToCourt 
           ? (normNextDate || undefined)
           : (isDetention && !hasDecisionText)
           ? (upcoming.hasUpcoming && upcoming.date ? upcoming.date : undefined)
-          : (normNextDate ? normNextDate : (upcoming.hasUpcoming && upcoming.date && upcoming.date > (normUpdatedDate || '') ? upcoming.date : undefined));
+          : (upcoming.hasUpcoming && upcoming.date && (!normNextDate || normNextDate < todayLocalStr || upcoming.date >= todayLocalStr)
+              ? upcoming.date
+              : (normNextDate || undefined));
         const finalNextHearingTime = isReferralToCourt
           ? (normNextDate ? (cleanUpdated.time || '09:00') : undefined)
-          : (finalNextHearingDate ? ((isDetention && !hasDecisionText) ? (upcoming.time || cleanUpdated.time || '09:00') : (cleanUpdated.time || parentCase.nextHearingTime || '09:00')) : undefined);
+          : (finalNextHearingDate ? ((isDetention && !hasDecisionText) ? (upcoming.time || cleanUpdated.time || '09:00') : (upcoming.time || cleanUpdated.time || parentCase.nextHearingTime || '09:00')) : undefined);
 
         const updatedCase: Case = {
           ...parentCase,
@@ -2715,10 +2771,8 @@ export default function App() {
           detentionRenewals: (isDetention && parentCase.isInvestigationActive) ? updatedRenewals : parentCase.detentionRenewals
         };
 
-        await updateFirestoreDoc('cases', parentCase.id, updatedCase);
         const updatedCasesList = (casesRef.current.length > 0 ? casesRef.current : cases).map(c => c.id === parentCase.id ? updatedCase : c);
         casesRef.current = updatedCasesList;
-        setCases(updatedCasesList);
 
         // 5. For Expert only, safely merge auto-generated sessions without creating duplicates (skipped for Detention edits so edited fields are preserved intact)
         if (!hasDecisionText && isExpert && !isReferralToCourt) {
@@ -2738,10 +2792,12 @@ export default function App() {
           }
         }
 
-        // Final deduplication for all sessions
+        // Final deduplication for all sessions BEFORE committing both state updates together
         nextSessions = deduplicateSessions(nextSessions, updatedCasesList);
         sessionsRef.current = nextSessions;
+        await updateFirestoreDoc('cases', parentCase.id, updatedCase);
         setSessions(nextSessions);
+        setCases(updatedCasesList);
 
         // Automatic Notification (only when a decision is actually recorded or updated)
         if (cleanUpdated.decision && (!isDetention || isDetentionDecisionWrite)) {
@@ -2774,6 +2830,12 @@ export default function App() {
     } catch (err) {
       console.error("Failed to update session:", err);
       throw err;
+    } finally {
+      sessionMutationDepthRef.current = Math.max(0, sessionMutationDepthRef.current - 1);
+      if (sessionMutationDepthRef.current === 0 && pendingSyncRef.current && isSessionsLoaded && isCasesLoaded) {
+        pendingSyncRef.current = false;
+        void syncAutoSessionsToFirestore(casesRef.current, usersRef.current);
+      }
     }
   };
 

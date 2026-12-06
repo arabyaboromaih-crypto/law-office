@@ -176,6 +176,37 @@ export function getDetentionSessionId(caseId: string, date: string): string {
   return `session-detention-${caseId}-${norm}`;
 }
 
+/**
+ * Resolves a collision-free session ID so creating/syncing a session on `targetDate`
+ * can NEVER overwrite a different session on another date (or a explicitly forbidden ID).
+ */
+export function resolveUniqueSessionId(
+  baseId: string,
+  targetDate: string,
+  existingSessions: HearingSession[],
+  forbiddenId?: string
+): string {
+  const normTarget = normalizeHearingDate(targetDate);
+  const isOccupiedOnOtherDate = (candidate: string) =>
+    (!!forbiddenId && candidate === forbiddenId) ||
+    existingSessions.some(s => s.id === candidate && normalizeHearingDate(s.date) !== normTarget);
+
+  if (!isOccupiedOnOtherDate(baseId)) {
+    return baseId;
+  }
+
+  let counter = 2;
+  let candidate = `${baseId}-${counter}`;
+  while (isOccupiedOnOtherDate(candidate) && counter < 50) {
+    counter += 1;
+    candidate = `${baseId}-${counter}`;
+  }
+  if (isOccupiedOnOtherDate(candidate)) {
+    candidate = `${baseId}-${Date.now().toString(36)}`;
+  }
+  return candidate;
+}
+
 export interface SessionActualTypeResult {
   kind: 'detention' | 'expert' | 'court';
   label: string;
@@ -502,11 +533,20 @@ export function mergeSessionData(existing: HearingSession, incoming: Partial<Hea
     ? incoming.decision!.trim() 
     : (existingHasDecision ? existing.decision : undefined);
 
+  const isDetMerged =
+    existing.isDetentionRenewal === true ||
+    incoming.isDetentionRenewal === true ||
+    existing.sessionType === 'جلسة تجديد حبس' ||
+    incoming.sessionType === 'جلسة تجديد حبس' ||
+    (!!existing.id && existing.id.startsWith('session-detention-')) ||
+    (!!incoming.id && incoming.id.startsWith('session-detention-'));
+
   // CRITICAL: A completed session with a recorded decision must NEVER be reverted back to pending!
+  // For preventive detention sessions with a recorded decision, keep status as 'completed' on its original held date.
   const finalStatus: HearingSession['status'] = incomingHasDecision
-    ? (incoming.status === 'postponed' ? 'postponed' : 'completed')
+    ? (isDetMerged ? 'completed' : (incoming.status === 'postponed' ? 'postponed' : 'completed'))
     : existingHasDecision
-    ? (existing.status === 'postponed' ? 'postponed' : 'completed')
+    ? (isDetMerged ? 'completed' : (existing.status === 'postponed' ? 'postponed' : 'completed'))
     : (incoming.status || existing.status || 'pending');
 
   // CRITICAL: An existing session's original date must NEVER be overwritten with a new or different date
@@ -814,8 +854,9 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
         if (existingSessIdx >= 0) {
           result[existingSessIdx] = mergeSessionData(result[existingSessIdx], upcomingData);
         } else {
+          const safeNextId = resolveUniqueSessionId(nextSessionId, normNextDate, result);
           result.push({
-            id: nextSessionId,
+            id: safeNextId,
             caseId: c.id,
             caseNumber: c.investigationNumber ? `${c.investigationNumber}/${c.investigationYear || c.caseYearFirstInstance}` : c.caseNumberFirstInstance,
             caseYear: c.investigationYear || c.caseYearFirstInstance,
@@ -868,8 +909,9 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
         if (existingSessIdx >= 0) {
           result[existingSessIdx] = mergeSessionData(result[existingSessIdx], renData);
         } else {
+          const safeRenId = resolveUniqueSessionId(renSessionId, effectiveDate, result);
           result.push({
-            id: renSessionId,
+            id: safeRenId,
             caseId: c.id,
             caseNumber: c.investigationNumber ? `${c.investigationNumber}/${c.investigationYear || c.caseYearFirstInstance}` : c.caseNumberFirstInstance,
             caseYear: c.investigationYear || c.caseYearFirstInstance,
@@ -997,7 +1039,12 @@ export function generateExpectedAutoSessionsForAllCases(cases: Case[], users: an
   cases.forEach(c => {
     const sessions = generateExpectedAutoSessionsForCase(c, users);
     sessions.forEach(sess => {
-      map.set(sess.id, sess);
+      if (!map.has(sess.id)) {
+        map.set(sess.id, sess);
+      } else {
+        const safeId = resolveUniqueSessionId(sess.id, sess.date, Array.from(map.values()));
+        map.set(safeId, safeId === sess.id ? sess : { ...sess, id: safeId });
+      }
     });
   });
 

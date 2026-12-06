@@ -110,7 +110,7 @@ export default function Dashboard({
     }
   };
 
-  const handleOutcomeSubmit = (e: React.FormEvent) => {
+  const handleOutcomeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!outcomeSession || !onUpdateSession) return;
 
@@ -128,12 +128,22 @@ export default function Dashboard({
       nextHearingCircuit: (!isDet && !isExp && nextHearingDate) ? (nextHearingCircuit.trim() || undefined) : undefined,
       whatHappened,
       requirements,
-      rollPhotoUrl: isRollUploaded ? 'roll_attached_url' : undefined
+      rollPhotoUrl: isRollUploaded ? 'roll_attached_url' : undefined,
+      ...(isDet ? {
+        isDetentionRenewal: true,
+        sessionType: 'جلسة تجديد حبس',
+        detentionAuthority: outcomeCourt || outcomeSession.court || outcomeSession.detentionAuthority || 'النيابة العامة'
+      } : {})
     };
 
-    onUpdateSession(updated);
-    setOutcomeSession(null);
-    alert('تم تسجيل قرار المحكمة وتحديث أجندة الجلسات بنجاح!');
+    try {
+      await onUpdateSession(updated);
+      setOutcomeSession(null);
+      alert('تم تسجيل قرار المحكمة وتحديث أجندة الجلسات بنجاح!');
+    } catch (err: any) {
+      console.error('Failed to submit outcome from Dashboard:', err);
+      alert(`تعذر حفظ قرار الجلسة: ${err?.message || 'يرجى المحاولة مرة أخرى'}`);
+    }
   };
 
   // Edit Session State for Quick updates from Dashboard

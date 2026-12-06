@@ -530,6 +530,8 @@ export default function SmartCaseFile({
           caseData={localCase}
           onUpdateCase={handleUpdateCaseSynced}
           currentUser={currentUser}
+          onUpdateSession={onUpdateSession}
+          sessions={sessions}
         />
       )}
 
@@ -3093,43 +3095,17 @@ function SessionsTab({
       };
 
       await onUpdateSession(updatedSess);
-
-      let updatedRenewals = localCase.detentionRenewals ? [...localCase.detentionRenewals] : [];
-      if (localCase.isInvestigationActive) {
-        const renId = editingSession.detentionRenewalId;
-        const oldNormDate = normalizeHearingDate(editingSession.date);
-        const matchIdx = updatedRenewals.findIndex(r =>
-          (renId && r.id === renId && (!r.decision || normalizeHearingDate(r.date || r.renewalDate) === oldNormDate || normalizeHearingDate(r.date || r.renewalDate) === finalDate)) ||
-          normalizeHearingDate(r.date || r.renewalDate) === oldNormDate
-        );
-        if (matchIdx !== -1) {
-          const existingRen = updatedRenewals[matchIdx];
-          updatedRenewals[matchIdx] = {
-            ...existingRen,
-            court: outcomeCourt || existingRen.court,
-            circuit: outcomeCircuit || existingRen.circuit,
-            date: !existingRen.decision ? finalDate : (existingRen.date || existingRen.renewalDate),
-            renewalDate: !existingRen.decision ? finalDate : (existingRen.renewalDate || existingRen.date),
-            notes: finalSubject || existingRen.notes
-          };
-        }
-      }
-
-      const freshCase: Case = {
-        ...localCase,
-        court: outcomeCourt || localCase.court,
-        circuit: outcomeCircuit || localCase.circuit,
-        detentionRenewals: updatedRenewals.length > 0 ? updatedRenewals : localCase.detentionRenewals
-      };
-      setLocalCase?.(freshCase);
       setEditingSession(null);
       setIsEditingFullSession(false);
       return;
     }
 
+    const isDet = isDetentionSession(editingSession, localCase);
     const cleanDec = decision ? decision.trim() : undefined;
     const cleanNextDate = nextHearingDate ? nextHearingDate.trim() : undefined;
-    const effectiveStatus: 'completed' | 'postponed' = (sessionStatus === 'postponed' || !!cleanNextDate) ? 'postponed' : 'completed';
+    const effectiveStatus: 'completed' | 'postponed' = isDet
+      ? 'completed'
+      : ((sessionStatus === 'postponed' || !!cleanNextDate) ? 'postponed' : 'completed');
 
     const updatedSess: HearingSession = {
       ...editingSession,
@@ -3143,43 +3119,12 @@ function SessionsTab({
       nextHearingDate: cleanNextDate ? (normalizeHearingDate(cleanNextDate) || cleanNextDate) : undefined,
       whatHappened: whatHappened ? whatHappened.trim() : undefined,
       requirements: requirements ? requirements.trim() : undefined,
-      rollPhotoUrl: isRollUploaded ? 'roll_attached_url' : undefined
+      rollPhotoUrl: isRollUploaded ? 'roll_attached_url' : undefined,
+      ...(isDet ? { isDetentionRenewal: true, sessionType: 'جلسة تجديد حبس' } : {})
     };
 
-    // Centralized robust engine in App.tsx updates session in Firestore, removes duplicates, schedules next session if postponed, and updates parent case
+    // Centralized robust engine in App.tsx updates session in Firestore, preserves original session, schedules next session if postponed, and updates parent case
     await onUpdateSession(updatedSess);
-
-    // Update localCase state so the UI reflects the outcome immediately
-    let nextStatus = localCase.status;
-    if (cleanDec) {
-      nextStatus = cleanNextDate ? `تأجلت للقرار: ${cleanDec}` : `صدر القرار: ${cleanDec}`;
-    }
-
-    let updatedRenewals = localCase.detentionRenewals ? [...localCase.detentionRenewals] : [];
-    if (localCase.isInvestigationActive && (editingSession.isDetentionRenewal || editingSession.detentionRenewalId)) {
-      const renId = editingSession.detentionRenewalId;
-      const oldNormDate = normalizeHearingDate(editingSession.date);
-      const matchIdx = updatedRenewals.findIndex(r => (renId && r.id === renId) || normalizeHearingDate(r.date || r.renewalDate) === oldNormDate);
-      if (matchIdx !== -1) {
-        updatedRenewals[matchIdx] = {
-          ...updatedRenewals[matchIdx],
-          date: finalDate,
-          renewalDate: finalDate,
-          notes: finalSubject || updatedRenewals[matchIdx].notes
-        };
-      }
-    }
-
-    const freshCase: Case = {
-      ...localCase,
-      court: outcomeCourt || localCase.court,
-      circuit: outcomeCircuit || localCase.circuit,
-      status: nextStatus,
-      nextHearingDate: cleanNextDate || (isEditingFullSession ? finalDate : localCase.nextHearingDate),
-      detentionRenewals: updatedRenewals.length > 0 ? updatedRenewals : localCase.detentionRenewals,
-      noUpcomingHearing: !cleanNextDate && !localCase.nextHearingDate
-    };
-    setLocalCase?.(freshCase);
 
     setEditingSession(null);
     setIsEditingFullSession(false);
