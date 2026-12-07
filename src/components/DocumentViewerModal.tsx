@@ -206,7 +206,7 @@ export default function DocumentViewerModal({
 
     const resolveFile = async () => {
       try {
-        let fileUrl = file.downloadURL || file.fileUrl;
+        let fileUrl = file.downloadURL || file.fileUrl || (file as any).storagePath;
 
         // 1. Check local IndexedDB storage cache
         if (file.id) {
@@ -235,11 +235,24 @@ export default function DocumentViewerModal({
           }
         }
 
-        // 2. Check if it's a real HTTP or Blob URL
-        const hasRealUrl = fileUrl && fileUrl !== '#' && (fileUrl.startsWith('http') || fileUrl.startsWith('blob:'));
+        // 2. Check if it's a real HTTP, Blob, Data, or R2 relative storage key URL
+        const hasRealUrl =
+          fileUrl &&
+          fileUrl !== '#' &&
+          (fileUrl.startsWith('http://') ||
+            fileUrl.startsWith('https://') ||
+            fileUrl.startsWith('blob:') ||
+            fileUrl.startsWith('data:') ||
+            fileUrl.startsWith('uploads/') ||
+            fileUrl.startsWith('/uploads/'));
         if (hasRealUrl && isMounted) {
-          let proxied = fileUrl.startsWith('http') ? getProxiedUrl(fileUrl) : fileUrl;
-          if (fileUrl.startsWith('http') && proxied.startsWith('/api/proxy') && file.name) {
+          const needsProxy =
+            fileUrl.startsWith('http://') ||
+            fileUrl.startsWith('https://') ||
+            fileUrl.startsWith('uploads/') ||
+            fileUrl.startsWith('/uploads/');
+          let proxied = needsProxy ? getProxiedUrl(fileUrl) : fileUrl;
+          if (needsProxy && proxied.startsWith('/api/proxy') && file.name) {
             proxied += `${proxied.includes('?') ? '&' : '?'}filename=${encodeURIComponent(file.name)}`;
           }
           setResolvedUrl(proxied);

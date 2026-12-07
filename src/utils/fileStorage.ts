@@ -103,6 +103,93 @@ export function getFileFromIndexedDB(fileId: string): Promise<Blob | null> {
 }
 
 /**
+ * Deletes a locally cached file (Blob) from IndexedDB by its unique ID.
+ */
+export function deleteFileFromIndexedDB(fileId: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (!fileId) {
+      resolve();
+      return;
+    }
+    try {
+      const dbRequest = indexedDB.open('PdfViewerDBV2', 1);
+      dbRequest.onupgradeneeded = (e: any) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains('pdfBlobs')) {
+          db.createObjectStore('pdfBlobs');
+        }
+      };
+      dbRequest.onsuccess = (e: any) => {
+        const db = e.target.result;
+        try {
+          const tx = db.transaction('pdfBlobs', 'readwrite');
+          const store = tx.objectStore('pdfBlobs');
+          const delRequest = store.delete(fileId);
+          delRequest.onsuccess = () => resolve();
+          delRequest.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      };
+      dbRequest.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Deletes a stored file from Cloudflare R2 via /api/delete without throwing on offline/local URLs.
+ */
+export async function deleteStoredR2File(params: {
+  key?: string;
+  url?: string;
+}): Promise<{ deleted: boolean; skipped?: boolean; warning?: string }> {
+  const rawCandidate = String(params.key || params.url || '').trim();
+  if (!rawCandidate || rawCandidate === '#' || rawCandidate.startsWith('blob:') || rawCandidate.startsWith('data:')) {
+    return { deleted: true, skipped: true };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      deleted: false,
+      warning: 'الجهاز غير متصل بالإنترنت؛ تم حذف ارتباط المستند من السجل فقط.'
+    };
+  }
+
+  try {
+    const response = await fetch('/api/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        key: params.key || '',
+        url: params.url || ''
+      })
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      return {
+        deleted: false,
+        warning: text || `تعذر حذف الملف من وحدة التخزين السحابية (HTTP ${response.status}).`
+      };
+    }
+
+    const result = await response.json().catch(() => ({}));
+    return {
+      deleted: Boolean(result?.deleted || result?.skipped),
+      skipped: Boolean(result?.skipped),
+      warning: result?.reason
+    };
+  } catch (err: any) {
+    return {
+      deleted: false,
+      warning: err?.message || 'تعذر الاتصال بخادم التخزين السحابي أثناء حذف الملف.'
+    };
+  }
+}
+
+/**
  * Compresses an image client-side before uploading, maintaining high quality but reducing size.
  */
 export function compressImage(file: File, maxW = 2048, maxH = 2048, quality = 0.85): Promise<File> {

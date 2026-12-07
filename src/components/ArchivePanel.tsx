@@ -4,16 +4,16 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Case, Company, User, CaseFile, CompanyDoc, CompanyPartner, HearingSession, CaseClient, Opponent, Client } from '../types';
+import { Case, Company, User, CaseFile, CompanyDoc, CompanyPartner, HearingSession, CaseClient, Opponent, Client, LegalTask, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, ServiceTicket } from '../types';
 import { 
   Archive, RotateCcw, Search, Printer, FileText, Building2, Gavel, Calendar, MapPin, X, Info, Plus, Trash2, Upload, Eye,
-  UserCheck, Coins, Paperclip, CheckCircle, PlusCircle, Check, FolderOpen, ChevronRight, ChevronLeft, Users, RefreshCw
+  UserCheck, Coins, Paperclip, CheckCircle, PlusCircle, Check, FolderOpen, ChevronRight, ChevronLeft, Users, RefreshCw, Edit3, Loader2
 } from 'lucide-react';
 import { 
   BaseModal, FormCard, SectionHeader, FormGrid, FormField, 
   PrimaryButton, SecondaryButton, DangerButton 
 } from './FormComponents';
-import { saveFileToIndexedDB, getFileFromIndexedDB, getProxiedUrl, uploadToR2 } from '../utils/fileStorage';
+import { saveFileToIndexedDB, getFileFromIndexedDB, getProxiedUrl, uploadToR2, downloadFile } from '../utils/fileStorage';
 import { toAr } from '../utils/arabicNumbers';
 import { CourtSelect } from '../utils/courts';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
@@ -23,6 +23,8 @@ import { storage } from "../services/firebase";
 import { recordUserActivity } from '../utils/activityLogger';
 import WhatsAppShareButton from './WhatsAppShareButton';
 import PartyRoleSelect from './PartyRoleSelect';
+import SmartCaseFile from './SmartCaseFile';
+import DocumentViewerModal from './DocumentViewerModal';
 
 function uploadFile(
   storageRef: any,
@@ -60,13 +62,36 @@ interface ArchivePanelProps {
   onUpdateCompany?: (updatedCompany: Company) => void;
   sessions?: HearingSession[];
   onAddSession?: (session: HearingSession) => void;
+  onUpdateSession?: (session: HearingSession) => Promise<void> | void;
+  onDeleteSession?: (sessionId: string) => Promise<void> | void;
   users?: User[];
   clients?: Client[];
+  tasks?: LegalTask[];
+  requestsNotices?: RequestNoticeRecord[];
+  agendaTickets?: AgendaTicket[];
+  serviceTickets?: ServiceTicket[];
+  onSaveRequestNotice?: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onUpdateRequestNoticeAttachments?: (
+    recordId: string,
+    procedureType: 'طلب' | 'إنذار',
+    attachments: RequestNoticeAttachment[]
+  ) => Promise<RequestNoticeRecord>;
+  onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
+  onUpdateAgendaTicketStatus?: (params: {
+    ticketId: string;
+    recordId: string;
+    status: AgendaTicketStatus;
+  }) => Promise<AgendaTicket>;
+  onDeleteAgendaTicket?: (params: {
+    ticketId: string;
+    recordId: string;
+  }) => Promise<void>;
 }
 
 export default function ArchivePanel({ 
   cases, companies, currentUser, onRestoreCase, onRestoreCompany, onAddCase, onUpdateCase, onDeleteCase, onDeleteCompany, onAddCompany, onUpdateCompany, sessions, onAddSession,
-  users = [], clients = []
+  onUpdateSession, onDeleteSession, users = [], clients = [], tasks = [], requestsNotices = [], agendaTickets = [], serviceTickets = [],
+  onSaveRequestNotice, onUpdateRequestNoticeAttachments, onSaveAgendaTicket, onUpdateAgendaTicketStatus, onDeleteAgendaTicket
 }: ArchivePanelProps) {
   
   // Tabs: Archived Cases vs Archived Companies
@@ -204,6 +229,7 @@ export default function ArchivePanel({
     size: string;
     originalName: string;
   } | null>(null);
+  const [isCaseFileUploading, setIsCaseFileUploading] = useState(false);
   const [newFileName, setNewFileName] = useState('');
   const [newFileType, setNewFileType] = useState<'pdf' | 'word' | 'image' | 'voice' | 'video' | 'doc'>('pdf');
   const [newFileCategory, setNewFileCategory] = useState('صحيفة دعوى');
@@ -280,7 +306,7 @@ export default function ArchivePanel({
   const companyFileInputRef = useRef<HTMLInputElement>(null);
 
   // Preview state for newly attached documents in the archive registration modals
-  const [previewingFile, setPreviewingFile] = useState<{ id: string; name: string; type: string; category?: string; size?: string } | null>(null);
+  const [previewingFile, setPreviewingFile] = useState<CaseFile | { id: string; name: string; type: string; category?: string; size?: string; fileUrl?: string; downloadURL?: string; storagePath?: string } | null>(null);
   const loggedArchivePreviewRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -307,9 +333,25 @@ export default function ArchivePanel({
     }
   }, [previewingFile, currentUser]);
 
-  // Editing state for case details
-  const [isEditingCase, setIsEditingCase] = useState(false);
-  const [editCaseForm, setEditCaseForm] = useState<Case | null>(null);
+  // Quick edit modal state for Archive Metadata (date, reason, officeFileNo, notes)
+  const [editingArchiveMetaCase, setEditingArchiveMetaCase] = useState<Case | null>(null);
+  const [archiveMetaForm, setArchiveMetaForm] = useState({
+    archiveDate: '',
+    archiveReason: '',
+    officeFileNo: '',
+    archiveNotes: ''
+  });
+  useBackHandler(!!editingArchiveMetaCase, () => setEditingArchiveMetaCase(null));
+
+  const openEditArchiveMeta = (caseObj: Case) => {
+    setEditingArchiveMetaCase(caseObj);
+    setArchiveMetaForm({
+      archiveDate: caseObj.archiveDate || '',
+      archiveReason: caseObj.archiveReason || 'صدر حكم نهائي',
+      officeFileNo: caseObj.officeFileNo || '',
+      archiveNotes: caseObj.archiveNotes || ''
+    });
+  };
 
   const handleAddCoPartner = () => {
     if (!coPartName.trim()) {
@@ -554,12 +596,6 @@ export default function ArchivePanel({
   const [tempFileType, setTempFileType] = useState<'pdf' | 'word' | 'image' | 'doc'>('pdf');
   const [tempFileCategory, setTempFileCategory] = useState<'أحكام' | 'مذكرات' | 'صحف الدعاوى' | 'مستندات رسمية' | 'أخرى'>('مستندات رسمية');
 
-  // Documents inside detail view popup
-  const [newDocName, setNewDocName] = useState('');
-  const [newDocCategory, setNewDocCategory] = useState<'أحكام' | 'مذكرات' | 'صحف الدعاوى' | 'مستندات رسمية' | 'أخرى'>('مستندات رسمية');
-  const [newDocType, setNewDocType] = useState<'pdf' | 'word' | 'image' | 'doc'>('pdf');
-  const [isAddingDoc, setIsAddingDoc] = useState(false);
-
   const handleAddTempFile = () => {
     if (!tempFileName.trim()) {
       alert('يرجى كتابة اسم المستند/الورقة أولاً');
@@ -571,7 +607,7 @@ export default function ArchivePanel({
       type: tempFileType,
       category: tempFileCategory,
       uploadDate: new Date().toISOString().split('T')[0],
-      size: '1.5 MB', // default simulated size
+      size: '1.5 MB',
       fileUrl: '#'
     };
     setNewCaseFiles(prev => [...prev, newFile]);
@@ -582,41 +618,57 @@ export default function ArchivePanel({
     setNewCaseFiles(prev => prev.filter(f => f.id !== id));
   };
 
-  const handleLocalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files;
     if (!selectedFiles || selectedFiles.length === 0) return;
-    
-    const newAdded: CaseFile[] = [];
-    for (let i = 0; i < selectedFiles.length; i++) {
-      const file = selectedFiles[i];
-      const sizeInMB = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-      let fileType: 'pdf' | 'word' | 'image' | 'doc' = 'pdf';
-      if (file.type.includes('image')) {
-        fileType = 'image';
-      } else if (file.name.endsWith('.doc') || file.name.endsWith('.docx')) {
-        fileType = 'word';
-      }
-      
-      let detectedCategory: 'أحكام' | 'مذكرات' | 'صحف الدعاوى' | 'مستندات رسمية' | 'أخرى' = 'مستندات رسمية';
-      if (file.name.includes('حكم') || file.name.includes('قرار')) {
-        detectedCategory = 'أحكام';
-      } else if (file.name.includes('مذكرة')) {
-        detectedCategory = 'مذكرات';
-      } else if (file.name.includes('صحيفة') || file.name.includes('دعوى')) {
-        detectedCategory = 'صحف الدعاوى';
-      }
 
-      newAdded.push({
-        id: `file-temp-upload-${Date.now()}-${i}`,
-        name: file.name,
-        type: fileType,
-        category: detectedCategory,
-        uploadDate: new Date().toISOString().split('T')[0],
-        size: sizeInMB,
-        fileUrl: '#'
-      });
+    setIsCaseFileUploading(true);
+    const newAdded: CaseFile[] = [];
+    try {
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
+        const fileId = `file-temp-upload-${Date.now()}-${i}`;
+        const sizeInMB = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
+        let fileType: 'pdf' | 'word' | 'image' | 'doc' = 'pdf';
+        if (file.type.includes('image')) {
+          fileType = 'image';
+        } else if (file.name.endsWith('.doc') || file.name.endsWith('.docx')) {
+          fileType = 'word';
+        }
+
+        let detectedCategory: 'أحكام' | 'مذكرات' | 'صحف الدعاوى' | 'مستندات رسمية' | 'أخرى' = 'مستندات رسمية';
+        if (file.name.includes('حكم') || file.name.includes('قرار')) {
+          detectedCategory = 'أحكام';
+        } else if (file.name.includes('مذكرة')) {
+          detectedCategory = 'مذكرات';
+        } else if (file.name.includes('صحيفة') || file.name.includes('دعوى')) {
+          detectedCategory = 'صحف الدعاوى';
+        }
+
+        await saveFileToIndexedDB(fileId, file).catch(() => {});
+        let downloadURL = '';
+        try {
+          downloadURL = await uploadToR2(file);
+        } catch (err) {
+          console.warn('ArchivePanel R2 upload fallback to IndexedDB:', err);
+          downloadURL = URL.createObjectURL(file);
+        }
+
+        newAdded.push({
+          id: fileId,
+          name: file.name,
+          type: fileType,
+          category: detectedCategory,
+          uploadDate: new Date().toISOString().split('T')[0],
+          size: sizeInMB,
+          fileUrl: downloadURL,
+          downloadURL
+        });
+      }
+      setNewCaseFiles(prev => [...prev, ...newAdded]);
+    } finally {
+      setIsCaseFileUploading(false);
     }
-    setNewCaseFiles(prev => [...prev, ...newAdded]);
   };
 
   const handleDeviceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -661,23 +713,39 @@ export default function ArchivePanel({
     e.target.value = '';
   };
 
-  const handleUploadStagedFile = () => {
+  const handleUploadStagedFile = async () => {
     if (!newFileName.trim()) {
       alert('يرجى تحديد اسم المستند لحفظه بفهرس القضية.');
       return;
     }
 
-    const finalSize = stagedDeviceFile ? stagedDeviceFile.size : `${(Math.random() * 3 + 0.5).toFixed(1)} MB`;
+    const fileId = `file-temp-upload-${Date.now()}`;
+    const finalSize = stagedDeviceFile ? stagedDeviceFile.size : '0.5 MB';
     const finalType = stagedDeviceFile ? stagedDeviceFile.type : newFileType;
 
+    let resolvedUrl = '#';
+    if (stagedDeviceFile?.file) {
+      setIsCaseFileUploading(true);
+      try {
+        await saveFileToIndexedDB(fileId, stagedDeviceFile.file).catch(() => {});
+        resolvedUrl = await uploadToR2(stagedDeviceFile.file);
+      } catch (err) {
+        console.warn('ArchivePanel staged R2 upload fallback:', err);
+        resolvedUrl = stagedDeviceFile.fileUrl || '#';
+      } finally {
+        setIsCaseFileUploading(false);
+      }
+    }
+
     const newFile: CaseFile = {
-      id: `file-temp-upload-${Date.now()}`,
+      id: fileId,
       name: newFileName,
       type: finalType,
       category: newFileCategory,
       uploadDate: new Date().toISOString().split('T')[0],
       size: finalSize,
-      fileUrl: stagedDeviceFile ? stagedDeviceFile.fileUrl : '#',
+      fileUrl: resolvedUrl,
+      downloadURL: resolvedUrl !== '#' ? resolvedUrl : undefined,
       uploadedById: currentUser?.id || '',
       uploadedBy: newFileUploader || currentUser?.fullName || currentUser?.username || ''
     };
@@ -813,81 +881,7 @@ export default function ArchivePanel({
     setStagedDeviceFile(null);
 
     alert(`تم بنجاح تسجيل قضية مؤرشفة ومغلقة باسم الموكل [${newCase.clientName}] وإرفاق عدد (${(newCase.files || []).length}) مستنداً وأوراقاً.`);
-    setSelectedCaseProfile(newCase); // فتح نافذة الاطلاع والتفاصيل مباشرة بعد التسجيل
-  };
-
-  const handleDirectAddDocToExistingCase = () => {
-    if (!newDocName.trim()) {
-      alert('يرجى إدخال اسم المستند/الورقة أولاً');
-      return;
-    }
-    if (!selectedCaseProfile || !onUpdateCase) return;
-
-    const newFile: CaseFile = {
-      id: `file-${Date.now()}`,
-      name: newDocName,
-      type: newDocType,
-      category: newDocCategory,
-      uploadDate: new Date().toISOString().split('T')[0],
-      size: '1.2 MB', // Simulated size
-      fileUrl: '#'
-    };
-
-    const updatedCase: Case = {
-      ...selectedCaseProfile,
-      files: [...(selectedCaseProfile.files || []), newFile]
-    };
-
-    onUpdateCase(updatedCase);
-    setSelectedCaseProfile(updatedCase); // Update the currently opened modal view
-    setNewDocName('');
-    setIsAddingDoc(false);
-    alert(`تم بنجاح إضافة المستند [${newFile.name}] وإلحاقه بملف القضية المؤرشفة.`);
-  };
-
-  const handleExistingCaseLocalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles = e.target.files;
-    if (!selectedFiles || selectedFiles.length === 0 || !selectedCaseProfile || !onUpdateCase) return;
-
-    const newAdded: CaseFile[] = [];
-    for (let i = 0; i < selectedFiles.length; i++) {
-      const file = selectedFiles[i];
-      const sizeInMB = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
-      let fileType: 'pdf' | 'word' | 'image' | 'doc' = 'pdf';
-      if (file.type.includes('image')) {
-        fileType = 'image';
-      } else if (file.name.endsWith('.doc') || file.name.endsWith('.docx')) {
-        fileType = 'word';
-      }
-
-      let detectedCategory: 'أحكام' | 'مذكرات' | 'صحف الدعاوى' | 'مستندات رسمية' | 'أخرى' = 'مستندات رسمية';
-      if (file.name.includes('حكم') || file.name.includes('قرار')) {
-        detectedCategory = 'أحكام';
-      } else if (file.name.includes('مذكرة')) {
-        detectedCategory = 'مذكرات';
-      } else if (file.name.includes('صحيفة') || file.name.includes('دعوى')) {
-        detectedCategory = 'صحف الدعاوى';
-      }
-
-      newAdded.push({
-        id: `file-upload-${Date.now()}-${i}`,
-        name: file.name,
-        type: fileType,
-        category: detectedCategory,
-        uploadDate: new Date().toISOString().split('T')[0],
-        size: sizeInMB,
-        fileUrl: '#'
-      });
-    }
-
-    const updatedCase: Case = {
-      ...selectedCaseProfile,
-      files: [...(selectedCaseProfile.files || []), ...newAdded]
-    };
-
-    onUpdateCase(updatedCase);
-    setSelectedCaseProfile(updatedCase);
-    alert(`تم بنجاح إرفاق عدد (${newAdded.length}) مستندات/أوراق إلكترونية بملف القضية المؤرشفة.`);
+    setSelectedCaseProfile(newCase); // فتح ملف القضية المؤرشفة الشامل مباشرة بعد التسجيل
   };
 
   // Filter archived entities
@@ -1291,12 +1285,17 @@ export default function ArchivePanel({
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <div className="flex gap-1.5">
+                  <div className="flex items-center gap-1.5">
                     <button
+                      type="button"
                       onClick={() => setSelectedCaseProfile(c)}
-                      className="text-xs text-slate-700 hover:text-amber-600 font-bold"
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer group/btn"
+                      title="فتح ملف القضية المؤرشفة الشامل"
                     >
-                      اطلاع وتفاصيل
+                      <span className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-400 group-hover/btn:bg-amber-500 group-hover/btn:text-slate-950 flex items-center justify-center transition-colors shrink-0">
+                        <Eye className="w-3.5 h-3.5" />
+                      </span>
+                      <span>الاطلاع على التفاصيل</span>
                     </button>
                   </div>
 
@@ -1424,467 +1423,140 @@ export default function ArchivePanel({
         </div>
       )}
 
-      {/* POPUP: DETAILED ARCHIVED CASE PROFILE */}
-      {selectedCaseProfile && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl p-6 max-h-[85vh] overflow-y-auto">
-            
-            <div className="flex justify-between items-center border-b pb-3 mb-4 flex-wrap gap-2">
-              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                <FileText className="w-5 h-5 text-emerald-600" />
-                تفاصيل القضية المؤرشفة والمستندات (رقم {selectedCaseProfile.caseNumberFirstInstance})
+      {/* POPUP: COMPREHENSIVE ARCHIVED CASE FILE (WITHOUT ACTIVITY LOG) */}
+      {selectedCaseProfile && (() => {
+        const liveArchivedCase = cases.find(x => x.id === selectedCaseProfile.id) || selectedCaseProfile;
+        return (
+          <SmartCaseFile
+            caseData={liveArchivedCase}
+            currentUser={currentUser}
+            users={users}
+            sessions={sessions || []}
+            onUpdateCase={onUpdateCase ? (updated) => {
+              onUpdateCase(updated);
+              setSelectedCaseProfile(updated);
+            } : () => {}}
+            onAddSession={onAddSession || (() => {})}
+            onUpdateSession={onUpdateSession || (() => {})}
+            onDeleteSession={onDeleteSession}
+            onClose={() => setSelectedCaseProfile(null)}
+            clients={clients}
+            requestsNotices={requestsNotices}
+            agendaTickets={agendaTickets}
+            tasks={tasks}
+            serviceTickets={serviceTickets}
+            isArchivedView={true}
+            hideActivityLog={true}
+            onEditArchiveMeta={onUpdateCase ? () => openEditArchiveMeta(liveArchivedCase) : undefined}
+            onRestoreArchivedCase={currentUser.permissions.restoreCase ? () => {
+              onRestoreCase(liveArchivedCase.id);
+              setSelectedCaseProfile(null);
+              alert(`تم بنجاح استعادة قضية الموكل [${liveArchivedCase.clientName}] إلى القضايا المتداولة والنشطة في جدول الرول القضائي.`);
+            } : undefined}
+            onDeleteArchivedCase={(currentUser.role === 'admin' || currentUser.role === 'lawyer' || currentUser.permissions.deleteCase) && onDeleteCase ? () => {
+              setDeleteCaseTarget(liveArchivedCase);
+              setDeleteCasePassword('');
+              setDeleteCaseError('');
+            } : undefined}
+            onSaveRequestNotice={onSaveRequestNotice}
+            onUpdateRequestNoticeAttachments={onUpdateRequestNoticeAttachments}
+            onSaveAgendaTicket={onSaveAgendaTicket}
+            onUpdateAgendaTicketStatus={onUpdateAgendaTicketStatus}
+            onDeleteAgendaTicket={onDeleteAgendaTicket}
+          />
+        );
+      })()}
+
+      {/* MODAL: QUICK EDIT ARCHIVE METADATA */}
+      {editingArchiveMetaCase && (
+        <div className="fixed inset-0 bg-black/65 z-[75] flex items-center justify-center p-4 text-right" dir="rtl">
+          <div className="bg-white rounded-2xl border border-amber-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center shrink-0">
+                  <Edit3 className="w-4 h-4" />
+                </span>
+                <span>تعديل بيانات الأرشفة والحفظ</span>
               </h3>
-              <div className="flex items-center gap-2">
-                {/* Delete button placed at the top */}
-                {(currentUser.role === 'admin' || currentUser.role === 'lawyer' || currentUser.permissions.deleteCase) && onDeleteCase && (
-                  <button
-                    onClick={() => {
-                      setDeleteCaseTarget(selectedCaseProfile);
-                      setDeleteCasePassword('');
-                      setDeleteCaseError('');
-                    }}
-                    className="bg-red-50 hover:bg-red-600 text-red-600 hover:text-white px-3 py-1.5 rounded-lg border border-red-200 font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-3xs"
-                    title="حذف القضية نهائياً من الأرشيف"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>حذف القضية</span>
-                  </button>
-                )}
-                {/* Edit details button at the top */}
-                {onUpdateCase && !isEditingCase && (
-                  <button
-                    onClick={() => {
-                      setEditCaseForm({ ...selectedCaseProfile });
-                      setIsEditingCase(true);
-                    }}
-                    className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-3 py-1.5 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-3xs"
-                  >
-                    <span>تعديل التفاصيل</span>
-                  </button>
-                )}
-                <button 
-                  onClick={() => {
-                    setSelectedCaseProfile(null);
-                    setIsEditingCase(false);
-                    setEditCaseForm(null);
-                  }} 
-                  className="text-slate-400 hover:text-slate-600 p-1"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+              <button
+                type="button"
+                onClick={() => setEditingArchiveMetaCase(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="text-slate-600 font-bold block mb-1">تاريخ الأرشفة:</label>
+                <input
+                  type="date"
+                  value={archiveMetaForm.archiveDate}
+                  onChange={(e) => setArchiveMetaForm(prev => ({ ...prev, archiveDate: e.target.value }))}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+              <div>
+                <label className="text-slate-600 font-bold block mb-1">رقم الملف بالمكتب:</label>
+                <input
+                  type="text"
+                  value={archiveMetaForm.officeFileNo}
+                  onChange={(e) => setArchiveMetaForm(prev => ({ ...prev, officeFileNo: e.target.value }))}
+                  placeholder="مثال: رف 4 ب - صندوق رقم 12"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-slate-600 font-bold block mb-1">سبب الأرشفة:</label>
+                <input
+                  type="text"
+                  value={archiveMetaForm.archiveReason}
+                  onChange={(e) => setArchiveMetaForm(prev => ({ ...prev, archiveReason: e.target.value }))}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-slate-600 font-bold block mb-1">تقرير وملاحظات الحفظ الفني:</label>
+                <textarea
+                  rows={3}
+                  value={archiveMetaForm.archiveNotes}
+                  onChange={(e) => setArchiveMetaForm(prev => ({ ...prev, archiveNotes: e.target.value }))}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
               </div>
             </div>
 
-            {isEditingCase && editCaseForm ? (
-              <div className="space-y-4 text-xs">
-                <p className="font-bold text-amber-700 bg-amber-50 border border-amber-200 p-2.5 rounded-lg text-right">
-                  ⚠️ أنت الآن في وضع تعديل بيانات القضية المؤرشفة. يرجى تعديل الحقول المطلوبة ثم الضغط على "حفظ التعديلات".
-                </p>
-
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-right">
-                  <div>
-                    <label className="text-slate-500 block mb-1">رقم القضية:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.caseNumberFirstInstance}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, caseNumberFirstInstance: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">سنة القضية:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.caseYearFirstInstance}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, caseYearFirstInstance: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">نوع الدعوى:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.type}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, type: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">المحكمة:</label>
-                    <CourtSelect
-                      value={editCaseForm.court}
-                      onChange={(val) => setEditCaseForm(prev => prev ? { ...prev, court: val } : null)}
-                      placeholder="مثال: محكمة أسرة التجمع الخامس"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none text-right font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">الدائرة القضائية:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.circuit}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, circuit: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">درجة التقاضي:</label>
-                    <select
-                      value={editCaseForm.degree}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, degree: e.target.value as any } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    >
-                      <option value="أول درجة">أول درجة</option>
-                      <option value="استئناف">استئناف</option>
-                      <option value="نقض">نقض</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 border-t pt-3 text-right">
-                  <div>
-                    <label className="text-slate-500 block mb-1 font-bold">اسم الموكل:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.clientName}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, clientName: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs font-bold focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">اسم الخصم:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.opponent?.name || ''}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, opponent: { ...prev.opponent, name: e.target.value } } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">محامي الخصم:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.opponent?.lawyer || ''}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, opponent: { ...prev.opponent, lawyer: e.target.value } } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 border-t pt-3 text-right">
-                  <div>
-                    <label className="text-slate-500 block mb-1">تاريخ الحفظ/الأرشفة:</label>
-                    <input
-                      type="date"
-                      value={editCaseForm.archiveDate}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, archiveDate: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">سبب الأرشفة الرئيسي:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.archiveReason}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, archiveReason: e.target.value } : null)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-500 block mb-1">رقم ملف المكتب:</label>
-                    <input
-                      type="text"
-                      value={editCaseForm.officeFileNo || ''}
-                      onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, officeFileNo: e.target.value } : null)}
-                      placeholder="مثال: رف 4 ب - صندوق رقم 12"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="text-right">
-                  <label className="text-slate-500 block mb-1">تقرير الحفظ الفني والختامي للملف:</label>
-                  <textarea
-                    rows={3}
-                    value={editCaseForm.archiveNotes || ''}
-                    onChange={(e) => setEditCaseForm(prev => prev ? { ...prev, archiveNotes: e.target.value } : null)}
-                    placeholder="تقرير وتفاصيل الحفظ الفني..."
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 px-3 text-xs focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-2.5 pt-3 border-t">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditingCase(false);
-                      setEditCaseForm(null);
-                    }}
-                    className="bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs px-4 py-2 rounded-xl font-bold transition-all"
-                  >
-                    إلغاء التعديل
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!editCaseForm.caseNumberFirstInstance.trim()) {
-                        alert('يرجى إدخال رقم القضية');
-                        return;
-                      }
-                      if (!editCaseForm.clientName.trim()) {
-                        alert('يرجى إدخال اسم الموكل');
-                        return;
-                      }
-                      if (onUpdateCase) {
-                        onUpdateCase(editCaseForm);
-                      }
-                      setSelectedCaseProfile(editCaseForm);
-                      setIsEditingCase(false);
-                      setEditCaseForm(null);
-                      alert('تم حفظ وتحديث بيانات القضية المؤرشفة بنجاح.');
-                    }}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-5 py-2 rounded-xl font-bold transition-all shadow-md active:scale-95 cursor-pointer"
-                  >
-                    حفظ التعديلات ✓
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4 text-xs">
-                
-                <div className="grid grid-cols-2 gap-4 bg-emerald-50/50 p-4 rounded-xl border border-emerald-100 text-right">
-                  <div>
-                    <p className="text-slate-500">تاريخ الحفظ والترحيل:</p>
-                    <strong className="text-slate-800 text-sm font-mono">{selectedCaseProfile.archiveDate}</strong>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">سبب الأرشفة الرئيسي:</p>
-                    <strong className="text-emerald-700 text-sm">{selectedCaseProfile.archiveReason}</strong>
-                  </div>
-                  <div className="col-span-2">
-                    <p className="text-slate-500">تقرير الحفظ الفني والختامي للملف:</p>
-                    <p className="text-slate-700 mt-1 leading-relaxed">{selectedCaseProfile.archiveNotes || 'لا توجد ملاحظات إضافية. تم الغلق بالكامل.'}</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-4 border-t pt-3 text-right">
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">المحكمة والدائرة:</span>
-                    <strong className="text-slate-800">{selectedCaseProfile.court} - {selectedCaseProfile.circuit}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">نوع الدعوى:</span>
-                    <strong className="text-slate-800">{selectedCaseProfile.type} ({selectedCaseProfile.degree})</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">رقم ملف المكتب:</span>
-                    <strong className="text-slate-800">{selectedCaseProfile.officeFileNo || 'غير مدون'}</strong>
-                  </div>
-                </div>
-
-                <div className="border-t pt-3 space-y-4 text-right">
-                  <div>
-                    <span className="text-slate-400 block mb-1.5 font-bold">الموكلين ({selectedCaseProfile.clientsList?.length || 1}):</span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {(selectedCaseProfile.clientsList && selectedCaseProfile.clientsList.length > 0
-                        ? selectedCaseProfile.clientsList
-                        : [{ name: selectedCaseProfile.clientName, role: 'موكل' }]
-                      ).map((cl, idx) => (
-                        <div key={idx} className="bg-slate-50 border border-slate-200 p-2.5 rounded-xl">
-                          <p className="font-black text-slate-800 text-[11px] mb-1">
-                            {idx + 1}. {cl.name} {cl.role && <span className="text-amber-600">({cl.role})</span>}
-                          </p>
-                          {cl.phone && <p className="text-[10px] text-slate-500">📞 {cl.phone}</p>}
-                          {cl.email && <p className="text-[10px] text-slate-500">✉️ {cl.email}</p>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="text-slate-400 block mb-1.5 font-bold">الخصوم والمحامين ({selectedCaseProfile.opponentsList?.length || 1}):</span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {(selectedCaseProfile.opponentsList && selectedCaseProfile.opponentsList.length > 0
-                        ? selectedCaseProfile.opponentsList
-                        : [selectedCaseProfile.opponent]
-                      ).map((op, idx) => (
-                        <div key={idx} className="bg-slate-50 border border-slate-200 p-2.5 rounded-xl">
-                          <p className="font-black text-slate-800 text-[11px] mb-1">
-                            {idx + 1}. {op.name} {op.role && <span className="text-emerald-700">({op.role})</span>}
-                          </p>
-                          {op.phone && <p className="text-[10px] text-slate-500">📞 {op.phone}</p>}
-                          {op.address && <p className="text-[10px] text-slate-500">📍 {op.address}</p>}
-                          {op.lawyer && (
-                            <p className="text-[10px] text-slate-600 mt-1 pt-1 border-t border-slate-200/60">
-                              💼 محامي الخصم: {op.lawyer} {op.lawyerPhone && `(${op.lawyerPhone})`}
-                            </p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="border-t pt-3 space-y-3">
-                  <div className="flex justify-between items-center text-right">
-                    <span className="text-slate-400 block text-xs">أرشيف المستندات والملفات المرفقة ({selectedCaseProfile.files?.length || 0}):</span>
-                    {onUpdateCase && (
-                      <button
-                        onClick={() => setIsAddingDoc(!isAddingDoc)}
-                        className="text-[11px] bg-amber-500 hover:bg-amber-600 text-slate-950 px-2 py-1 rounded font-bold flex items-center gap-1 transition-all"
-                      >
-                        <Plus className="w-3 h-3" />
-                        {isAddingDoc ? 'إلغاء الإضافة' : 'إضافة مستند/ورقة جديدة'}
-                      </button>
-                    )}
-                  </div>
-
-                  {isAddingDoc && (
-                    <div className="bg-slate-50 border border-amber-200/60 rounded-xl p-3.5 space-y-3 text-right">
-                      <p className="font-bold text-slate-800 text-[11px] text-amber-700">إضافة مستند أو ورقة جديدة للأرشيف المغلق:</p>
-                      
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="text-[10px] text-slate-500 block mb-1">اسم المستند/الورقة:</label>
-                          <input
-                            type="text"
-                            placeholder="مثلاً: حكم الاستئناف النهائي"
-                            value={newDocName}
-                            onChange={(e) => setNewDocName(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-lg p-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 animate-fadeIn"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] text-slate-500 block mb-1">تصنيف المستند:</label>
-                          <select
-                            value={newDocCategory}
-                            onChange={(e) => setNewDocCategory(e.target.value as any)}
-                            className="w-full bg-white border border-slate-200 rounded-lg p-1.5 text-xs focus:outline-none"
-                          >
-                            <option value="أحكام">أحكام</option>
-                            <option value="مذكرات">مذكرات</option>
-                            <option value="صحف الدعاوى">صحف الدعاوى</option>
-                            <option value="مستندات رسمية">مستندات رسمية</option>
-                            <option value="أخرى">أخرى</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="text-[10px] text-slate-500 block mb-1">نوع الملف المتوقع:</label>
-                          <select
-                            value={newDocType}
-                            onChange={(e) => setNewDocType(e.target.value as any)}
-                            className="w-full bg-white border border-slate-200 rounded-lg p-1.5 text-xs focus:outline-none"
-                          >
-                            <option value="pdf">PDF</option>
-                            <option value="word">Word (docx)</option>
-                            <option value="image">صورة (JPG/PNG)</option>
-                            <option value="doc">مستند نصي</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="border border-dashed border-slate-300 rounded-lg p-3 bg-white text-center hover:bg-slate-50/50 transition-all relative">
-                        <input
-                          type="file"
-                          multiple
-                          onChange={handleExistingCaseLocalFileChange}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                          title="تحميل ملفات الكترونية"
-                        />
-                        <div className="space-y-1">
-                          <Upload className="w-5 h-5 text-slate-400 mx-auto" />
-                          <p className="text-[10px] text-slate-600 font-bold">أو اسحب وأفلت مستنداً إلكترونياً هنا للتحميل المباشر</p>
-                          <p className="text-[9px] text-slate-400">سيتم قراءة الاسم والحجم ونوع الملف تلقائياً</p>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end gap-2 pt-1">
-                        <button
-                          onClick={() => setIsAddingDoc(false)}
-                          className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-3 py-1.5 rounded-lg font-bold text-[10px]"
-                        >
-                          إلغاء
-                        </button>
-                        <button
-                          onClick={handleDirectAddDocToExistingCase}
-                          className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-3.5 py-1.5 rounded-lg font-bold text-[10px]"
-                        >
-                          حفظ المستند
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                    {!selectedCaseProfile.files || selectedCaseProfile.files.length === 0 ? (
-                      <p className="text-center py-4 text-slate-400 text-[11px] text-right">لا توجد مستندات مرفوعة حالياً في هذا الملف مؤرشفاً.</p>
-                    ) : (
-                      selectedCaseProfile.files.map(f => (
-                        <div key={f.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex justify-between items-center transition-all hover:bg-slate-100 text-right">
-                          <span className="flex items-center gap-2">
-                            <span className="text-xs">📁</span>
-                            <span className="font-semibold text-slate-800">{f.name}</span>
-                            <span className="text-[9px] text-slate-400">({f.category} - {f.size} - {f.uploadDate})</span>
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              onClick={() => alert(`محاكاة الاطلاع: [${f.name}] مفتوح من الأرشيف المغلق للقراءة فقط.`)}
-                              className="text-amber-600 hover:underline font-bold text-[11px]"
-                            >
-                              الاطلاع على المستند
-                            </button>
-                            <WhatsAppShareButton
-                              file={f}
-                              caseInfo={{
-                                caseNumber: selectedCaseProfile?.caseNumberFirstInstance,
-                                caseYear: selectedCaseProfile?.caseYearFirstInstance,
-                                clientName: selectedCaseProfile?.clientName,
-                                court: selectedCaseProfile?.courtFirstInstance,
-                                subject: selectedCaseProfile?.subject
-                              }}
-                              size="xs"
-                            />
-                            {onUpdateCase && (
-                              <button
-                                onClick={() => {
-                                  if (confirm('هل أنت متأكد من رغبتك في حذف هذا المستند نهائياً من الأرشيف؟')) {
-                                    const updatedCase = {
-                                      ...selectedCaseProfile,
-                                      files: selectedCaseProfile.files.filter(file => file.id !== f.id)
-                                    };
-                                    onUpdateCase(updatedCase);
-                                    setSelectedCaseProfile(updatedCase);
-                                  }
-                                }}
-                                className="text-red-500 hover:text-red-700 p-1"
-                                title="حذف المستند من الأرشيف"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-3 pt-3 border-t">
-                  <button
-                    onClick={() => {
-                      setSelectedCaseProfile(null);
-                      setIsEditingCase(false);
-                      setEditCaseForm(null);
-                    }}
-                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-4 py-2 rounded-lg font-semibold cursor-pointer"
-                  >
-                    إغلاق الاطلاع
-                  </button>
-                </div>
-
-              </div>
-            )}
-
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingArchiveMetaCase(null)}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-4 py-2 rounded-xl font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!editingArchiveMetaCase || !onUpdateCase) return;
+                  const updated: Case = {
+                    ...editingArchiveMetaCase,
+                    archiveDate: archiveMetaForm.archiveDate,
+                    archiveReason: archiveMetaForm.archiveReason,
+                    officeFileNo: archiveMetaForm.officeFileNo,
+                    archiveNotes: archiveMetaForm.archiveNotes,
+                  };
+                  onUpdateCase(updated);
+                  if (selectedCaseProfile?.id === updated.id) {
+                    setSelectedCaseProfile(updated);
+                  }
+                  setEditingArchiveMetaCase(null);
+                }}
+                className="bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs px-5 py-2 rounded-xl font-black shadow-xs cursor-pointer"
+              >
+                حفظ التعديلات
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2831,11 +2503,16 @@ export default function ArchivePanel({
                         <div className="flex justify-end pt-2 border-t border-slate-50">
                           <button
                             type="button"
+                            disabled={isCaseFileUploading}
                             onClick={handleUploadStagedFile}
-                            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[10px] py-1.5 px-5 rounded-lg flex items-center gap-1 cursor-pointer transition-all active:scale-95 shadow-sm"
+                            className="bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 font-black text-[10px] py-1.5 px-5 rounded-lg flex items-center gap-1 cursor-pointer transition-all active:scale-95 shadow-sm"
                           >
-                            <Plus className="w-4 h-4 text-slate-950" />
-                            إرفاق الورقة المحددة بمجلد القضية
+                            {isCaseFileUploading ? (
+                              <Loader2 className="w-4 h-4 text-slate-950 animate-spin" />
+                            ) : (
+                              <Plus className="w-4 h-4 text-slate-950" />
+                            )}
+                            {isCaseFileUploading ? 'جاري رفع الملف للسحابة...' : 'إرفاق الورقة المحددة بمجلد القضية'}
                           </button>
                         </div>
 
@@ -2859,7 +2536,7 @@ export default function ArchivePanel({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setPreviewingFile({ id: f.id, name: f.name, type: f.type, category: f.category, size: f.size })}
+                                  onClick={() => setPreviewingFile(f)}
                                   className="bg-slate-50 hover:bg-slate-100 text-slate-600 font-bold text-[10px] py-1 px-2.5 rounded-lg border border-slate-200"
                                 >
                                   معاينة
@@ -3033,7 +2710,7 @@ export default function ArchivePanel({
 
       {/* Permanent Delete Case Modal */}
       {deleteCaseTarget && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 text-right" dir="rtl">
+        <div className="fixed inset-0 bg-black/60 z-[80] flex items-center justify-center p-4 text-right" dir="rtl">
           <div className="bg-white rounded-2xl border border-red-200 shadow-2xl w-full max-w-md p-6">
             <div className="flex items-center gap-2 text-red-600 mb-3">
               <Trash2 className="w-6 h-6 shrink-0" />
@@ -3084,7 +2761,7 @@ export default function ArchivePanel({
 
       {/* Permanent Delete Company Modal */}
       {deleteCompanyTarget && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 text-right" dir="rtl">
+        <div className="fixed inset-0 bg-black/60 z-[80] flex items-center justify-center p-4 text-right" dir="rtl">
           <div className="bg-white rounded-2xl border border-red-200 shadow-2xl w-full max-w-md p-6">
             <div className="flex items-center gap-2 text-red-600 mb-3">
               <Trash2 className="w-6 h-6 shrink-0" />
@@ -3617,7 +3294,8 @@ export default function ArchivePanel({
                                 name: coDocName || stagedCompanyFile.originalName,
                                 type: stagedCompanyFile.type,
                                 category: 'وثيقة تصفية وأرشفة',
-                                size: stagedCompanyFile.size
+                                size: stagedCompanyFile.size,
+                                fileUrl: stagedCompanyFile.fileUrl
                               });
                             } else {
                               alert('رابط المعاينة غير صالح أو مفقود.');
@@ -3717,7 +3395,16 @@ export default function ArchivePanel({
                               <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 mt-3 pr-2">
                                 <button
                                   type="button"
-                                  onClick={() => setPreviewingFile({ id: d.id, name: d.name, type: d.type, category: 'وثيقة تصفية', size: 'من مسودة التصفية' })}
+                                  onClick={() => setPreviewingFile({
+                                    id: d.id,
+                                    name: d.name,
+                                    type: d.type,
+                                    category: 'وثيقة تصفية',
+                                    size: d.storagePath ? 'سحابي معتمد' : 'ملف محفوظ',
+                                    fileUrl: d.downloadURL || d.fileUrl,
+                                    downloadURL: d.downloadURL,
+                                    storagePath: d.storagePath
+                                  })}
                                   className="px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer w-full text-center justify-center shadow-xs active:scale-95"
                                 >
                                   👁️ عرض ومعاينة المستند
@@ -3823,145 +3510,13 @@ export default function ArchivePanel({
         )}
       </BaseModal>
 
-      {/* نافذة الاطلاع ومعاينة المستند المرفق الفورية */}
+      {/* نافذة الاطلاع ومعاينة المستند المرفق الفعلية عبر روابط التخزين السحابي/المحلي */}
       {previewingFile && (
-        <div className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white rounded-2xl w-full max-w-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden max-h-[90vh]">
-            
-            {/* Header of Viewer */}
-            <div className="bg-slate-900 text-white p-4 flex justify-between items-center border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <div className="bg-amber-500 text-slate-950 rounded-lg p-1.5 font-bold">
-                  <Eye className="w-4 h-4" />
-                </div>
-                <div className="text-right">
-                  <h4 className="font-bold text-xs text-slate-100">معاين ومستعرض الأوراق المؤرشفة الفوري</h4>
-                  <p className="text-[10px] text-amber-400 font-mono">نظام الفحص والأمان الرقمي للوثائق القانونية</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setPreviewingFile(null)}
-                className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-all cursor-pointer"
-                title="إغلاق نافذة المعاينة"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Document Body Area (Classic Egyptian Legal style layout) */}
-            <div className="p-6 bg-slate-100 overflow-y-auto flex-1 flex flex-col items-center">
-              <div className="bg-white w-full max-w-lg min-h-[500px] shadow-lg border-2 border-slate-300 rounded-lg p-8 relative flex flex-col justify-between font-sans text-right text-slate-800 leading-relaxed select-none">
-                
-                {/* Official watermarked background overlay */}
-                <div className="absolute inset-0 bg-[radial-gradient(#d97706_1px,transparent_1px)] [background-size:24px_24px] opacity-[0.03] pointer-events-none rounded-lg" />
-                
-                {/* Large luxury diagonal stamp in middle */}
-                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-12 border-4 border-dashed border-emerald-600/10 text-emerald-600/10 text-3xl font-black p-4 rounded-xl select-none pointer-events-none text-center">
-                  مكتب الأستاذ عربي رميح<br/>
-                  للأرشيف الإلكتروني المؤمّن
-                </div>
-
-                {/* Top Header of official legal paper */}
-                <div className="border-b-2 border-double border-slate-400 pb-4 flex justify-between items-start">
-                  <div className="text-right space-y-1">
-                    <p className="text-[10.5px] font-extrabold text-slate-900">مؤسسة الأستاذ عربي رميح للمحاماة</p>
-                    <p className="text-[9px] text-slate-500">نظام الإدارة الرقمية وسجلات التقاضي والأرشيف</p>
-                    <p className="text-[8.5px] text-slate-400">محافظة الشرقية - جمهورية مصر العربية</p>
-                  </div>
-                  <div className="text-left space-y-1 font-mono text-[9px] text-slate-500">
-                    <p>التاريخ: {toAr(new Date().toLocaleDateString('ar-EG'))}</p>
-                    <p>حالة التدقيق: معتمد 🟢</p>
-                  </div>
-                </div>
-
-                {/* Middle Content */}
-                <div className="my-8 space-y-5 flex-1">
-                  <div className="text-center space-y-1.5">
-                    <span className="bg-amber-500/10 text-amber-700 text-[10px] px-3 py-1 rounded-full border border-amber-500/20 font-bold inline-block font-sans">
-                      {previewingFile.category || 'مرفق الأرشيف الفني'}
-                    </span>
-                    <h3 className="text-sm font-black text-slate-900">مستند: {previewingFile.name}</h3>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 space-y-3 text-[11px] text-slate-700">
-                    <div className="flex justify-between border-b border-dashed border-slate-200 pb-2">
-                      <span className="font-bold text-slate-950">اسم الملف الرقمي:</span>
-                      <span className="font-mono text-slate-600">{previewingFile.name}</span>
-                    </div>
-                    <div className="flex justify-between border-b border-dashed border-slate-200 pb-2">
-                      <span className="font-bold text-slate-950">امتداد وتنسيق الملف:</span>
-                      <span className="font-mono text-amber-700 font-extrabold">{previewingFile.type.toUpperCase()} File</span>
-                    </div>
-                    <div className="flex justify-between border-b border-dashed border-slate-200 pb-2">
-                      <span className="font-bold text-slate-950">حجم الملف المستنتج:</span>
-                      <span className="font-mono text-slate-600">{previewingFile.size || '380 KB'}</span>
-                    </div>
-                    <div className="flex justify-between border-b border-dashed border-slate-200 pb-2">
-                      <span className="font-bold text-slate-950">مستوى السرية والخصوصية:</span>
-                      <span className="text-emerald-700 font-bold">عالي السرية (مشفر بالكامل) 🔒</span>
-                    </div>
-                    <p className="text-[10px] text-slate-400 leading-relaxed pt-1.5 text-center">
-                      تم سحب هذا الملف ومعاينته بشكل فوري ومباشر من مسودة المعاملة قبل تصديره النهائي لخوادم الحفظ السحابي المحصنة.
-                    </p>
-                  </div>
-
-                  {/* Simulated legal text visual block */}
-                  <div className="space-y-2.5 pt-2">
-                    <div className="h-2 w-full bg-slate-200 rounded animate-pulse" />
-                    <div className="h-2 w-11/12 bg-slate-200 rounded animate-pulse" />
-                    <div className="h-2 w-4/5 bg-slate-200 rounded animate-pulse" />
-                    <div className="h-2 w-3/4 bg-slate-200 rounded animate-pulse" />
-                  </div>
-                </div>
-
-                {/* Bottom Stamps and Signatures section */}
-                <div className="pt-4 border-t border-slate-200 flex justify-between items-end text-[10px]">
-                  <div className="text-right space-y-1">
-                    <p className="font-bold text-slate-700">توقيع المسؤول القانوني الفاحص:</p>
-                    <p className="text-slate-500 font-serif italic text-xs pl-4">{currentUser.fullName}</p>
-                    <p className="text-[8px] text-slate-400">({currentUser.title})</p>
-                  </div>
-                  {/* Visual Gold Approved Stamp */}
-                  <div className="border-4 border-amber-600/40 text-amber-600 font-black px-3 py-1.5 rounded-full rotate-12 text-[9px] flex items-center gap-1 bg-amber-500/5 select-none font-sans">
-                    <span>موافق ومؤرشف</span>
-                    <span>✓</span>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            {/* Bottom Actions of Viewer */}
-            <div className="bg-slate-50 p-4 border-t border-slate-200 flex justify-between items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPreviewingFile(null)}
-                className="bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs py-2 px-5 rounded-xl font-bold transition-all cursor-pointer"
-              >
-                إغلاق نافذة المعاينة
-              </button>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => alert('محاكاة: جاري تهيئة المستند للطباعة على طابعة الشبكة المحلية...')}
-                  className="bg-slate-900 hover:bg-slate-850 text-white text-xs py-2 px-4 rounded-xl font-bold flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer font-sans"
-                >
-                  <Printer className="w-4 h-4 text-amber-500" />
-                  <span>طباعة فورية</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => alert('محاكاة: تم تنزيل نسخة رقمية معتمدة من المستند بنجاح على جهازك.')}
-                  className="bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs py-2 px-4 rounded-xl font-bold flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer font-sans"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>تنزيل الملف</span>
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </div>
+        <DocumentViewerModal
+          file={previewingFile as CaseFile}
+          onClose={() => setPreviewingFile(null)}
+          currentUser={currentUser}
+        />
       )}
 
     </div>

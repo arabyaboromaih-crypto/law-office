@@ -1,5 +1,5 @@
 import path from "path";
-import { S3Client, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, HeadObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 
 export const R2_ACCESS_KEY_ID =
   process.env.R2_ACCESS_KEY_ID || "60aba243d1a2c882097750dd21e08cec";
@@ -258,6 +258,77 @@ export async function verifyR2Object({ key, url }) {
         : isForbidden
         ? "تعذر الوصول إلى الملف في Cloudflare R2 بسبب صلاحيات المفاتيح أو إعدادات الربط."
         : `تعذر التحقق من الملف عبر خادم التخزين السحابي (${err?.message || errorCode}).`,
+    };
+  }
+}
+
+export async function deleteR2Object({ key, url }) {
+  const rawCandidate = String(key || url || "").trim();
+  if (!rawCandidate || (!isR2StorageReference(rawCandidate) && !key)) {
+    return {
+      deleted: false,
+      skipped: true,
+      key: "",
+      statusCode: 200,
+      reason: "لا يوجد مسار Cloudflare R2 صالح للحذف.",
+    };
+  }
+
+  const resolvedKey = extractR2KeyFromUrlOrPath(key || url || "");
+  if (!resolvedKey || resolvedKey.startsWith("blob:") || resolvedKey.startsWith("data:")) {
+    return {
+      deleted: false,
+      skipped: true,
+      key: "",
+      statusCode: 200,
+      reason: "المسار محلي أو غير قابل للحذف من التخزين السحابي.",
+    };
+  }
+
+  try {
+    await r2Client.send(
+      new DeleteObjectCommand({
+        Bucket: R2_BUCKET_NAME,
+        Key: resolvedKey,
+      })
+    );
+    return {
+      deleted: true,
+      skipped: false,
+      key: resolvedKey,
+      statusCode: 200,
+    };
+  } catch (err) {
+    const statusCode = err?.$metadata?.httpStatusCode || 500;
+    const errorCode = err?.name || err?.Code || "R2_DELETE_ERROR";
+    const isNotFound =
+      statusCode === 404 || errorCode === "NotFound" || errorCode === "NoSuchKey";
+
+    if (isNotFound) {
+      return {
+        deleted: true,
+        alreadyMissing: true,
+        skipped: false,
+        key: resolvedKey,
+        statusCode: 200,
+      };
+    }
+
+    console.error("[R2 DeleteObject Failed]:", {
+      bucket: R2_BUCKET_NAME,
+      key: resolvedKey,
+      statusCode,
+      errorCode,
+      message: err?.message || String(err),
+    });
+
+    return {
+      deleted: false,
+      skipped: false,
+      key: resolvedKey,
+      statusCode,
+      errorCode,
+      reason: err?.message || "تعذر حذف الملف من Cloudflare R2.",
     };
   }
 }

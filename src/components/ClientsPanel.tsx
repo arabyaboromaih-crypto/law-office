@@ -8,9 +8,19 @@ import { Client, Company, Case, CompanyPartner, CompanyDoc, User, HearingSession
 import { 
   Users, Building2, Plus, Search, Phone, Mail, MapPin, Briefcase, FileText, 
   MessageSquare, Trash2, Edit3, X, Eye, Printer, UserPlus, FileUp, CheckCircle, Archive,
-  ChevronLeft, ChevronRight, Upload, Paperclip, RefreshCw, PlusCircle, FolderOpen
+  ChevronLeft, ChevronRight, Upload, Paperclip, RefreshCw, PlusCircle, FolderOpen,
+  CreditCard, FileCheck, Download, Cloud, Clock, AlertTriangle, Info
 } from 'lucide-react';
-import { saveFileToIndexedDB, getFileFromIndexedDB, uploadToR2, getProxiedUrl } from '../utils/fileStorage';
+import { 
+  saveFileToIndexedDB, 
+  getFileFromIndexedDB, 
+  deleteFileFromIndexedDB,
+  deleteStoredR2File,
+  downloadFile,
+  validateFile,
+  uploadToR2, 
+  getProxiedUrl 
+} from '../utils/fileStorage';
 import MultiUploadManager from './MultiUploadManager';
 import { toAr } from '../utils/arabicNumbers';
 import { validateNationalId } from '../utils/validation';
@@ -32,6 +42,7 @@ interface ClientsPanelProps {
   users?: User[];
   onAddClient: (c: Client) => Promise<void> | void;
   onUpdateClient: (c: Client) => Promise<void> | void;
+  onDeleteClientDocument?: (clientId: string, docKind: 'idCard' | 'powerOfAttorney') => Promise<void> | void;
   onDeleteClient: (clientId: string) => void;
   onAddCompany: (co: Company) => void;
   onUpdateCompany: (co: Company) => void;
@@ -72,7 +83,7 @@ interface ClientsPanelProps {
 }
 
 export default function ClientsPanel({ 
-  clients, companies, cases, currentUser, sessions = [], users = [], onAddClient, onUpdateClient, onDeleteClient, onAddCompany, onUpdateCompany, onArchiveCompany, onDeleteCompany,
+  clients, companies, cases, currentUser, sessions = [], users = [], onAddClient, onUpdateClient, onDeleteClientDocument, onDeleteClient, onAddCompany, onUpdateCompany, onArchiveCompany, onDeleteCompany,
   onNavigateToTab, onSetCasesSearchQuery, onUpdateCase, onAddSession, onUpdateSession, onDeleteSession, onOpenCaseFile,
   returnToClient, onSetReturnToClient, selectedClientId, onClearSelectedClientId, onSetSelectedClientIdForReturn,
   requestsNotices = [], agendaTickets = [], auditLogs = [], onOpenLinkedRequestNotice,
@@ -110,8 +121,38 @@ export default function ClientsPanel({
   const [selectedViewingCaseId, setSelectedViewingCaseId] = useState<string | null>(null);
   const selectedViewingCase = selectedViewingCaseId ? (cases.find(c => c.id === selectedViewingCaseId) || null) : null;
 
+  // Isolated Client Document Delete, Preview & Replace states
+  const [clientDocPendingDelete, setClientDocPendingDelete] = useState<{
+    clientId?: string;
+    clientName: string;
+    docKind: 'idCard' | 'powerOfAttorney';
+    docName: string;
+    docUrl: string;
+    source: 'details' | 'form';
+  } | null>(null);
+  const [isDeletingClientDoc, setIsDeletingClientDoc] = useState(false);
+  const [clientDocFeedback, setClientDocFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [viewingClientDoc, setViewingClientDoc] = useState<{
+    id: string;
+    name: string;
+    type: 'pdf' | 'image' | 'doc';
+    fileUrl: string;
+    downloadURL?: string;
+    category?: string;
+  } | null>(null);
+  const [uploadingClientDocSlot, setUploadingClientDocSlot] = useState<'idCard' | 'powerOfAttorney' | null>(null);
+
+  useEffect(() => {
+    if (!clientDocFeedback) return;
+    const timer = window.setTimeout(() => setClientDocFeedback(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [clientDocFeedback]);
+
   // Back button handlers
-  useBackHandler(showClientModal, () => {
+  useBackHandler(showClientModal && !clientDocPendingDelete && !viewingClientDoc, () => {
     setShowClientModal(false);
     setEditingClient(null);
   });
@@ -121,7 +162,11 @@ export default function ClientsPanel({
   });
   useBackHandler(!!archiveCoTarget, () => setArchiveCoTarget(null));
   useBackHandler(!!viewDocsCompany, () => setViewDocsCompany(null));
-  useBackHandler(!!selectedClientDetails && !selectedViewingCaseId, () => setSelectedClientDetails(null));
+  useBackHandler(!!clientDocPendingDelete, () => {
+    if (!isDeletingClientDoc) setClientDocPendingDelete(null);
+  });
+  useBackHandler(!!viewingClientDoc, () => setViewingClientDoc(null));
+  useBackHandler(!!selectedClientDetails && !selectedViewingCaseId && !clientDocPendingDelete && !viewingClientDoc, () => setSelectedClientDetails(null));
   useBackHandler(!!selectedViewingCaseId, () => setSelectedViewingCaseId(null));
 
   const [viewingCompanyDoc, setViewingCompanyDoc] = useState<any | null>(null);
@@ -166,6 +211,10 @@ export default function ClientsPanel({
 
   const idCardFileInputRef = React.useRef<HTMLInputElement>(null);
   const poaFileInputRef = React.useRef<HTMLInputElement>(null);
+  const formIdCardReplaceInputRef = React.useRef<HTMLInputElement>(null);
+  const formPoaReplaceInputRef = React.useRef<HTMLInputElement>(null);
+  const detailsIdCardFileInputRef = React.useRef<HTMLInputElement>(null);
+  const detailsPoaFileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Company form states
   const [coName, setCoName] = useState('');
@@ -469,6 +518,288 @@ export default function ClientsPanel({
     }
   };
 
+  const detectClientDocFileType = (urlOrName: string): 'pdf' | 'image' | 'doc' => {
+    const clean = String(urlOrName || '').split('?')[0].toLowerCase();
+    if (clean.endsWith('.pdf')) return 'pdf';
+    if (['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'].some(ext => clean.endsWith(ext))) return 'image';
+    return 'doc';
+  };
+
+  const handleOpenClientDocViewer = (params: {
+    clientId?: string;
+    docKind: 'idCard' | 'powerOfAttorney';
+    docName: string;
+    docUrl: string;
+  }) => {
+    if (!params.docUrl) return;
+    const category = params.docKind === 'idCard' ? 'صورة البطاقة الشخصية' : 'صورة التوكيل الرسمي';
+    setViewingClientDoc({
+      id: params.clientId ? `client-${params.clientId}-${params.docKind}` : `client-temp-${params.docKind}`,
+      name: params.docName || category,
+      type: detectClientDocFileType(params.docUrl || params.docName),
+      fileUrl: params.docUrl,
+      downloadURL: params.docUrl,
+      category
+    });
+  };
+
+  const handleDownloadClientDoc = async (params: {
+    clientId?: string;
+    docKind: 'idCard' | 'powerOfAttorney';
+    docName: string;
+    docUrl: string;
+  }) => {
+    if (!params.docUrl) return;
+    const fallbackLabel = params.docKind === 'idCard' ? 'صورة_البطاقة_الشخصية' : 'صورة_التوكيل_الرسمي';
+    const rawName = (params.docName || fallbackLabel).trim();
+    const urlPath = params.docUrl.split('?')[0];
+    const extMatch = urlPath.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
+    const finalName = ext && !rawName.toLowerCase().endsWith(ext) ? `${rawName}${ext}` : rawName;
+
+    try {
+      await downloadFile({
+        id: params.clientId ? `client-${params.clientId}-${params.docKind}` : undefined,
+        name: finalName,
+        fileUrl: params.docUrl,
+        downloadURL: params.docUrl
+      });
+    } catch (err: any) {
+      setClientDocFeedback({
+        type: 'error',
+        message: err?.message || 'تعذر تنزيل المستند حالياً.'
+      });
+    }
+  };
+
+  const handleConfirmDeleteClientDocument = async () => {
+    if (!clientDocPendingDelete || isDeletingClientDoc) return;
+    const target = clientDocPendingDelete;
+    const docLabel = target.docKind === 'idCard' ? 'صورة البطاقة الشخصية' : 'صورة التوكيل الرسمي';
+    setIsDeletingClientDoc(true);
+
+    try {
+      // 1. Delete physical file from Cloudflare R2 & local IndexedDB cache (never touching sibling document)
+      if (target.docUrl) {
+        if (target.docUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(target.docUrl);
+          } catch {}
+        } else {
+          await deleteStoredR2File({ url: target.docUrl });
+        }
+      }
+      if (target.clientId) {
+        await deleteFileFromIndexedDB(`client-${target.clientId}-${target.docKind}`);
+      }
+
+      // 2. Persist explicit cleared fields ONLY for target.docKind in Firestore
+      if (target.clientId) {
+        const clearPatch =
+          target.docKind === 'idCard'
+            ? { idCardUrl: '', idCardName: '' }
+            : { powerOfAttorneyUrl: '', powerOfAttorneyName: '' };
+
+        if (onDeleteClientDocument) {
+          await onDeleteClientDocument(target.clientId, target.docKind);
+        } else {
+          const currentClient = clients.find(c => c.id === target.clientId) || selectedClientDetails;
+          if (currentClient) {
+            await onUpdateClient({ ...currentClient, ...clearPatch });
+          }
+        }
+
+        // Update open details & editing modal states immediately without disturbing sibling document
+        setSelectedClientDetails(prev =>
+          prev && prev.id === target.clientId ? { ...prev, ...clearPatch } : prev
+        );
+        setEditingClient(prev =>
+          prev && prev.id === target.clientId ? { ...prev, ...clearPatch } : prev
+        );
+      }
+
+      // 3. Synchronize open Add/Edit form states if targeting the currently edited client or unsaved draft
+      if (showClientModal && (!target.clientId || editingClient?.id === target.clientId)) {
+        if (target.docKind === 'idCard') {
+          setStagedIdCard(null);
+          setIdCardUrl('');
+          setIdCardName('');
+          if (idCardFileInputRef.current) idCardFileInputRef.current.value = '';
+          if (formIdCardReplaceInputRef.current) formIdCardReplaceInputRef.current.value = '';
+        } else {
+          setStagedPowerOfAttorney(null);
+          setPowerOfAttorneyUrl('');
+          setPowerOfAttorneyName('');
+          if (poaFileInputRef.current) poaFileInputRef.current.value = '';
+          if (formPoaReplaceInputRef.current) formPoaReplaceInputRef.current.value = '';
+        }
+      }
+
+      setClientDocPendingDelete(null);
+      setClientDocFeedback({
+        type: 'success',
+        message: `تم حذف ${docLabel} (${target.docName}) نهائياً دون المساس ببيانات الموكل أو المستند الآخر.`
+      });
+    } catch (err: any) {
+      console.error('Failed to delete client document:', err);
+      setClientDocFeedback({
+        type: 'error',
+        message: err?.message || `تعذر حذف ${docLabel} من قاعدة البيانات.`
+      });
+    } finally {
+      setIsDeletingClientDoc(false);
+    }
+  };
+
+  const handleDetailsSlotUploadOrReplace = async (
+    client: Client,
+    docKind: 'idCard' | 'powerOfAttorney',
+    file: File
+  ) => {
+    const allowedExts = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+    const validation = validateFile(file, allowedExts);
+    if (!validation.valid) {
+      setClientDocFeedback({
+        type: 'error',
+        message: validation.error || 'صيغة الملف غير مدعومة.'
+      });
+      return;
+    }
+
+    const docLabel = docKind === 'idCard' ? 'صورة البطاقة الشخصية' : 'صورة التوكيل الرسمي';
+    const previousUrl = docKind === 'idCard' ? (client.idCardUrl || '') : (client.powerOfAttorneyUrl || '');
+    const cleanName = file.name.split('.').slice(0, -1).join('.') || file.name;
+
+    setUploadingClientDocSlot(docKind);
+    try {
+      const cloudUrl = await uploadToR2(file);
+      await saveFileToIndexedDB(`client-${client.id}-${docKind}`, file);
+
+      const updatePatch =
+        docKind === 'idCard'
+          ? { idCardUrl: cloudUrl, idCardName: cleanName }
+          : { powerOfAttorneyUrl: cloudUrl, powerOfAttorneyName: cleanName };
+
+      const updatedClient: Client = { ...client, ...updatePatch };
+      await onUpdateClient(updatedClient);
+
+      setSelectedClientDetails(prev => (prev && prev.id === client.id ? updatedClient : prev));
+
+      if (showClientModal && editingClient?.id === client.id) {
+        if (docKind === 'idCard') {
+          setIdCardUrl(cloudUrl);
+          setIdCardName(cleanName);
+          setStagedIdCard(null);
+        } else {
+          setPowerOfAttorneyUrl(cloudUrl);
+          setPowerOfAttorneyName(cleanName);
+          setStagedPowerOfAttorney(null);
+        }
+      }
+
+      // Clean up old replaced cloud file only after new upload + DB update succeeded
+      if (previousUrl && previousUrl !== cloudUrl) {
+        await deleteStoredR2File({ url: previousUrl });
+      }
+
+      setClientDocFeedback({
+        type: 'success',
+        message: previousUrl
+          ? `تم استبدال ${docLabel} بنجاح وتحديث سجل الموكل.`
+          : `تم رفع ${docLabel} وحفظه في ملف الموكل بنجاح.`
+      });
+    } catch (err: any) {
+      console.error('Failed to upload/replace client document:', err);
+      setClientDocFeedback({
+        type: 'error',
+        message: err?.message || `تعذر رفع ${docLabel} حالياً.`
+      });
+    } finally {
+      setUploadingClientDocSlot(null);
+    }
+  };
+
+  const handleFormSlotReplace = async (docKind: 'idCard' | 'powerOfAttorney', file: File) => {
+    const allowedExts = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+    const validation = validateFile(file, allowedExts);
+    if (!validation.valid) {
+      setClientDocFeedback({
+        type: 'error',
+        message: validation.error || 'صيغة الملف غير مدعومة.'
+      });
+      return;
+    }
+
+    const docLabel = docKind === 'idCard' ? 'صورة البطاقة الشخصية' : 'صورة التوكيل الرسمي';
+    const cleanName = file.name.split('.').slice(0, -1).join('.') || file.name;
+    const sizeInMB = `${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+    const fileExt = file.name.split('.').pop()?.toLowerCase();
+    const detectedType: 'pdf' | 'image' = fileExt === 'pdf' ? 'pdf' : 'image';
+
+    setUploadingClientDocSlot(docKind);
+    try {
+      const cloudUrl = await uploadToR2(file);
+      if (editingClient?.id) {
+        await saveFileToIndexedDB(`client-${editingClient.id}-${docKind}`, file);
+      }
+
+      if (docKind === 'idCard') {
+        const prevUrl = idCardUrl;
+        setIdCardUrl(cloudUrl);
+        setIdCardName(cleanName);
+        setStagedIdCard({
+          file,
+          fileUrl: cloudUrl,
+          type: detectedType,
+          size: sizeInMB,
+          originalName: cleanName
+        });
+        if (editingClient) {
+          const updatedClient: Client = { ...editingClient, idCardUrl: cloudUrl, idCardName: cleanName };
+          await onUpdateClient(updatedClient);
+          setEditingClient(updatedClient);
+          setSelectedClientDetails(prev => (prev && prev.id === editingClient.id ? updatedClient : prev));
+        }
+        if (prevUrl && prevUrl !== cloudUrl) {
+          await deleteStoredR2File({ url: prevUrl });
+        }
+      } else {
+        const prevUrl = powerOfAttorneyUrl;
+        setPowerOfAttorneyUrl(cloudUrl);
+        setPowerOfAttorneyName(cleanName);
+        setStagedPowerOfAttorney({
+          file,
+          fileUrl: cloudUrl,
+          type: detectedType,
+          size: sizeInMB,
+          originalName: cleanName
+        });
+        if (editingClient) {
+          const updatedClient: Client = { ...editingClient, powerOfAttorneyUrl: cloudUrl, powerOfAttorneyName: cleanName };
+          await onUpdateClient(updatedClient);
+          setEditingClient(updatedClient);
+          setSelectedClientDetails(prev => (prev && prev.id === editingClient.id ? updatedClient : prev));
+        }
+        if (prevUrl && prevUrl !== cloudUrl) {
+          await deleteStoredR2File({ url: prevUrl });
+        }
+      }
+
+      setClientDocFeedback({
+        type: 'success',
+        message: `تم استبدال ${docLabel} بنجاح.`
+      });
+    } catch (err: any) {
+      console.error('Failed to replace form document:', err);
+      setClientDocFeedback({
+        type: 'error',
+        message: err?.message || `تعذر استبدال ${docLabel}.`
+      });
+    } finally {
+      setUploadingClientDocSlot(null);
+    }
+  };
+
   // Submit Client Form
   const handleClientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -546,10 +877,10 @@ export default function ClientsPanel({
         job: clJob.trim(),
         notes: clNotes.trim() || '',
         companyId: clCompanyId || '',
-        idCardUrl: finalIdCardUrl || undefined,
-        idCardName: idCardName || undefined,
-        powerOfAttorneyUrl: finalPoaUrl || undefined,
-        powerOfAttorneyName: powerOfAttorneyName || undefined
+        idCardUrl: finalIdCardUrl || '',
+        idCardName: finalIdCardUrl ? (idCardName || '') : '',
+        powerOfAttorneyUrl: finalPoaUrl || '',
+        powerOfAttorneyName: finalPoaUrl ? (powerOfAttorneyName || '') : ''
       };
 
       if (editingClient) {
@@ -922,8 +1253,8 @@ export default function ClientsPanel({
       {returnToClient && !selectedClientDetails && (
         <div className="bg-slate-900 border border-amber-500/30 p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xl text-right animate-fadeIn" dir="rtl">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500">
-              <Users className="w-5 h-5 animate-pulse" />
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Users className="w-5 h-5" />
             </div>
             <div>
               <h4 className="text-xs font-black text-white">تتبع الجلسة نشط للموكل: {returnToClient?.name || 'موكل'}</h4>
@@ -943,7 +1274,7 @@ export default function ClientsPanel({
               }}
               className="flex-1 sm:flex-none bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md hover:shadow-lg active:scale-95"
             >
-              <PlusCircle className="w-4 h-4" />
+              <PlusCircle className="w-4 h-4 shrink-0" />
               فتح نافذة الموكل الحالية
             </button>
             <button
@@ -961,31 +1292,74 @@ export default function ClientsPanel({
       )}
       
       {/* Panel Header */}
-      <div className="flex items-center justify-between" dir="rtl">
-        <div>
-          <h2 className="text-base font-extrabold text-slate-800">
-            👤 سجل الموكلين الأفراد ({clients.length})
-          </h2>
-          <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-            إدارة ملفات الموكلين الطبيعيين وبيانات الاتصال والملحوظات القانونية
-          </p>
+      <div className="flex items-center justify-between gap-3" dir="rtl">
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-slate-900 border border-amber-500/30 text-amber-400 flex items-center justify-center shadow-sm shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+              <span>سجل الموكلين الأفراد</span>
+              <span className="bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded-lg text-[11px] font-mono font-black">
+                {clients.length}
+              </span>
+            </h2>
+            <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+              إدارة ملفات الموكلين الطبيعيين وبيانات الاتصال والوثائق الثبوتية
+            </p>
+          </div>
         </div>
       </div>
 
+      {clientDocFeedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-bold flex items-center justify-between gap-3 shadow-xs ${
+            clientDocFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+          dir="rtl"
+        >
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                clientDocFeedback.type === 'success'
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              {clientDocFeedback.type === 'success' ? (
+                <CheckCircle className="w-4 h-4" />
+              ) : (
+                <AlertTriangle className="w-4 h-4" />
+              )}
+            </div>
+            <span>{clientDocFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setClientDocFeedback(null)}
+            className="p-1 rounded-lg hover:bg-black/5 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Control Actions Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-3xs flex flex-col md:flex-row items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-3xs flex flex-col md:flex-row items-center justify-between gap-3">
         
         {/* Search Input */}
         <div className="relative flex-1 w-full">
-          <span className="absolute right-3 top-3 text-slate-400">
-            <Search className="w-5 h-5" />
+          <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none flex items-center justify-center">
+            <Search className="w-4 h-4" />
           </span>
           <input
             type="text"
             placeholder="البحث بالسجل: الاسم، الهاتف، الرقم القومي، الوظيفة..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-4 pr-10 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-amber-500 placeholder:text-slate-400 text-right"
+            className="w-full pl-4 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 placeholder:text-slate-400 text-right transition-all"
             dir="rtl"
           />
         </div>
@@ -994,7 +1368,7 @@ export default function ClientsPanel({
         {currentUser.permissions.addClient && (
           <button
             onClick={() => handleOpenClientForm(null)}
-            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer w-full md:w-auto"
+            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer w-full md:w-auto shadow-xs active:scale-95 whitespace-nowrap"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
             <span>إضافة موكل فردي جديد</span>
@@ -1007,89 +1381,150 @@ export default function ClientsPanel({
           {(filteredClients || []).map((cl) => {
             if (!cl) return null;
             const caseCount = getClientCasesCount(cl?.name || '');
+            const linkedCompanyCount = companies.filter(co => co && (co.id === cl.companyId || co.partners?.some(p => p && (p.name === cl?.name || p.phone === cl?.phone || (cl?.nationalId && p.nationalId === cl.nationalId))))).length;
             return (
-              <div key={cl.id || Math.random()} className="bg-white border border-slate-200 rounded-xl p-5 shadow-3xs flex flex-col justify-between space-y-4">
-                <div className="space-y-3">
-                  <div className="flex justify-between items-start">
-                    <h3 className="font-bold text-slate-800 text-sm">
-                      {cl.name || 'موكل'}
-                    </h3>
-                    <span className="bg-slate-100 text-slate-700 text-[10px] px-2 py-0.5 rounded font-bold">
-                      {cl.job || '-'}
-                    </span>
+              <div key={cl.id || Math.random()} className="bg-white border border-slate-200 hover:border-amber-400/60 rounded-2xl p-5 shadow-3xs hover:shadow-sm transition-all flex flex-col justify-between space-y-4">
+                <div className="space-y-3.5">
+                  <div className="flex justify-between items-start gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 border border-slate-800 flex items-center justify-center shrink-0 shadow-xs">
+                        <Users className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-black text-slate-900 text-sm truncate" title={cl.name || 'موكل'}>
+                          {cl.name || 'موكل'}
+                        </h3>
+                        <span className="inline-block bg-slate-100 text-slate-700 border border-slate-200/80 text-[10px] px-2 py-0.5 rounded-md font-bold mt-0.5">
+                          {cl.job || 'غير محدد'}
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="text-xs text-slate-500 space-y-2">
-                    <p className="flex items-center gap-1.5 font-mono">
-                      💳 <strong>الرقم القومي:</strong> {cl.nationalId || 'غير مسجل'}
-                    </p>
-                    <p className="flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      <strong>الهاتف:</strong> {cl.phone}
-                      {cl.secondaryPhone && <span className="text-slate-400">/ {cl.secondaryPhone}</span>}
-                    </p>
-                    <p className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      <strong>العنوان:</strong> {cl.address}
-                    </p>
+                  <div className="text-xs text-slate-600 space-y-2">
+                    <div className="flex items-center gap-2 font-mono">
+                      <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200/70 text-slate-600 flex items-center justify-center shrink-0">
+                        <CreditCard className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate">
+                        <strong className="font-sans text-slate-700">الرقم القومي:</strong> {cl.nationalId || 'غير مسجل'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200/70 text-slate-600 flex items-center justify-center shrink-0">
+                        <Phone className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate">
+                        <strong className="text-slate-700">الهاتف:</strong>{' '}
+                        <span className="font-mono">{cl.phone}</span>
+                        {cl.secondaryPhone && <span className="text-slate-400 font-mono"> / {cl.secondaryPhone}</span>}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200/70 text-slate-600 flex items-center justify-center shrink-0">
+                        <MapPin className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate" title={cl.address || 'غير مسجل'}>
+                        <strong className="text-slate-700">العنوان:</strong> {cl.address || 'غير مسجل'}
+                      </span>
+                    </div>
                     {cl.email && (
-                      <p className="flex items-center gap-1.5 font-mono">
-                        <Mail className="w-3.5 h-3.5 text-slate-400" />
-                        {cl.email}
-                      </p>
+                      <div className="flex items-center gap-2 font-mono">
+                        <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200/70 text-slate-600 flex items-center justify-center shrink-0">
+                          <Mail className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate" title={cl.email}>{cl.email}</span>
+                      </div>
                     )}
                   </div>
 
                   {cl.notes && (
-                    <p className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded-lg leading-relaxed">
-                      💡 <strong>ملاحظات:</strong> {cl.notes}
-                    </p>
+                    <div className="text-[11px] text-amber-800 bg-amber-50/90 border border-amber-200/70 p-2.5 rounded-xl leading-relaxed flex items-start gap-2">
+                      <span className="w-6 h-6 rounded-lg bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                        <Info className="w-3.5 h-3.5" />
+                      </span>
+                      <p className="flex-1">
+                        <strong>ملاحظات:</strong> {cl.notes}
+                      </p>
+                    </div>
                   )}
                   
                   {cl.companyId && (
-                    <div className="text-[10px] bg-blue-50 text-blue-800 p-1.5 rounded inline-flex items-center gap-2 font-semibold">
-                      <span>🏢 مرتبط بشركة: {companies.find(co => co && co.id === cl.companyId)?.name || 'شركة'}</span>
+                    <div className="text-[10px] bg-blue-50 text-blue-800 border border-blue-200/70 px-2.5 py-1.5 rounded-xl inline-flex items-center gap-2 font-bold">
+                      <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>مرتبط بشركة: {companies.find(co => co && co.id === cl.companyId)?.name || 'شركة'}</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           if (window.confirm(`هل أنت متأكد من إلغاء ارتباط الموكل (${cl?.name || ''}) بهذه الشركة بالنظام؟`)) {
                             onUpdateClient({ ...cl, companyId: '' });
-                            alert('تم إلغاء ارتباط الموكل بالشركة بنجاح!');
+                            setClientDocFeedback({
+                              type: 'success',
+                              message: 'تم إلغاء ارتباط الموكل بالشركة بنجاح.'
+                            });
                           }
                         }}
-                        className="text-red-500 hover:text-red-700 font-extrabold text-[12px] hover:bg-red-50 px-1 rounded transition-all cursor-pointer"
-                        title="احذف رابط موكل الشركة بالنظام"
+                        className="text-rose-500 hover:text-rose-700 hover:bg-rose-100 p-0.5 rounded-md transition-all cursor-pointer flex items-center justify-center"
+                        title="إلغاء ارتباط الموكل بالشركة"
                       >
-                        ×
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}
+
+                  {/* Quick Document Status Indicators */}
+                  <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClientDetails(cl)}
+                      className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        cl.idCardUrl
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
+                          : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      <CreditCard className={`w-3.5 h-3.5 shrink-0 ${cl.idCardUrl ? 'text-emerald-600' : 'text-slate-400'}`} />
+                      <span className="truncate">{cl.idCardUrl ? 'البطاقة مرفقة' : 'بدون بطاقة'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClientDetails(cl)}
+                      className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        cl.powerOfAttorneyUrl
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
+                          : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      <FileCheck className={`w-3.5 h-3.5 shrink-0 ${cl.powerOfAttorneyUrl ? 'text-emerald-600' : 'text-slate-400'}`} />
+                      <span className="truncate">{cl.powerOfAttorneyUrl ? 'التوكيل مرفق' : 'بدون توكيل'}</span>
+                    </button>
+                  </div>
 
                   {/* Litigations and Associated Companies count indicator and Details action button */}
                   <div className="pt-2.5 border-t border-slate-100 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-500 font-medium">الارتباطات القضائية والتجارية:</span>
-                      <span className="font-bold text-slate-700 font-mono text-[11px]">
-                        {caseCount} قضايا • {companies.filter(co => co && (co.id === cl.companyId || co.partners?.some(p => p && (p.name === cl?.name || p.phone === cl?.phone || (cl?.nationalId && p.nationalId === cl.nationalId))))).length} شركات
+                      <span className="font-bold text-slate-800 font-mono text-[11px]">
+                        {caseCount} قضايا • {linkedCompanyCount} شركات
                       </span>
                     </div>
                     <button
                       onClick={() => setSelectedClientDetails(cl)}
-                      className="w-full bg-amber-50 hover:bg-amber-100 text-slate-900 text-xs py-1.5 px-3 border border-amber-200 hover:border-amber-300 font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-3xs"
+                      className="w-full bg-amber-50 hover:bg-amber-100 text-slate-900 text-xs py-2 px-3 rounded-xl border border-amber-200 hover:border-amber-300 font-black flex items-center justify-center gap-2 transition-all cursor-pointer shadow-3xs"
                     >
-                      <Briefcase className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span>قضايا وشركات الموكل</span>
+                      <Briefcase className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>قضايا ومستندات وشركات الموكل</span>
                     </button>
                   </div>
                 </div>
 
                 {/* Footer Buttons with WhatsApp quick action */}
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <div className="flex gap-1">
+                  <div className="flex items-center gap-1.5">
                     <button
                       onClick={() => handleWhatsAppClick(cl.phone)}
-                      className="bg-emerald-500 hover:bg-emerald-600 text-white p-2 rounded-lg transition-colors"
+                      className="bg-emerald-500 hover:bg-emerald-600 text-white w-8 h-8 rounded-lg transition-colors flex items-center justify-center cursor-pointer shadow-3xs"
                       title="المراسلة المباشرة السريعة عبر الواتساب للموكل"
                     >
                       <MessageSquare className="w-4 h-4" />
@@ -1097,7 +1532,7 @@ export default function ClientsPanel({
                     {cl.secondaryPhone && (
                       <button
                         onClick={() => handleWhatsAppClick(cl.secondaryPhone!)}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-lg text-xs"
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white h-8 px-2.5 rounded-lg text-[10px] font-mono font-black flex items-center justify-center cursor-pointer shadow-3xs"
                         title="الواتساب للهاتف الثاني"
                       >
                         W2
@@ -1105,13 +1540,14 @@ export default function ClientsPanel({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     {currentUser.permissions.editClient && (
                       <button
                         onClick={() => handleOpenClientForm(cl)}
-                        className="text-xs text-blue-600 hover:underline font-bold"
+                        className="text-xs text-slate-700 hover:text-slate-950 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 font-bold transition-all cursor-pointer whitespace-nowrap"
                       >
-                        تعديل البيانات
+                        <Edit3 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>تعديل</span>
                       </button>
                     )}
                     <button
@@ -1120,11 +1556,11 @@ export default function ClientsPanel({
                         setDeleteClientPassword('');
                         setDeleteClientError('');
                       }}
-                      className="text-xs text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg flex items-center gap-1 font-bold transition-all shadow-xs"
+                      className="text-xs text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 font-bold transition-all shadow-3xs cursor-pointer whitespace-nowrap"
                       title="حذف الموكل نهائياً"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      حذف
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>حذف</span>
                     </button>
                   </div>
                 </div>
@@ -1307,75 +1743,138 @@ export default function ClientsPanel({
           {activeClientFormTab === 'attachments' && (
             <div className="space-y-4">
               <FormCard title="المستندات والأوراق الرسمية للموكل" icon={Paperclip}>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-right" dir="rtl">
+                <input
+                  ref={formIdCardReplaceInputRef}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) await handleFormSlotReplace('idCard', file);
+                  }}
+                />
+                <input
+                  ref={formPoaReplaceInputRef}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) await handleFormSlotReplace('powerOfAttorney', file);
+                  }}
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-right" dir="rtl">
                   {/* Slot 1: ID Card / Passport */}
                   <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl flex flex-col justify-between space-y-4">
                     <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="p-1.5 bg-amber-100 text-amber-800 rounded-lg text-xs font-bold">المستند الأول</span>
-                        <h5 className="text-xs font-black text-slate-800">صورة بطاقة الرقم القومي أو جواز السفر</h5>
+                      <div className="flex items-center gap-2.5 mb-2">
+                        <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 flex items-center justify-center shrink-0">
+                          <CreditCard className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-black text-amber-700 block">المستند الأول</span>
+                          <h5 className="text-xs font-black text-slate-900">صورة بطاقة الرقم القومي أو جواز السفر</h5>
+                        </div>
                       </div>
-                      <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
+                      <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
                         يرجى رفع صورة واضحة لبطاقة الهوية الوطنية المكونة من 14 رقماً أو جواز السفر لتوثيق الهوية الشخصية للموكل.
                       </p>
                     </div>
 
                     <div className="space-y-3">
-                      {/* File Info Box */}
                       {(stagedIdCard || idCardUrl) ? (
-                        <div className="p-3 bg-emerald-50/40 border border-emerald-100 rounded-xl space-y-2">
+                        <div className="p-3.5 bg-white border border-emerald-200 rounded-xl space-y-2.5 shadow-3xs">
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-emerald-700 font-bold flex items-center gap-1">
-                              <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                              {idCardUrl ? 'مستند مرفوع ونشط 🌐' : 'ملف مؤقت جاهز للرفع ⏳'}
+                            <span className="text-emerald-700 font-bold flex items-center gap-1.5">
+                              {idCardUrl ? (
+                                <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              )}
+                              <span>{idCardUrl ? 'مستند مرفوع ومحفوظ سحابياً' : 'ملف مؤقت جاهز للحفظ'}</span>
                             </span>
                             <span className="text-slate-400 font-semibold text-[10px]">
-                              {stagedIdCard?.size || 'مرفوع سحابياً'}
+                              {stagedIdCard?.size || 'محفوظ'}
                             </span>
                           </div>
                           
-                          <div className="bg-white p-2 rounded-lg border border-slate-100 text-xs font-bold text-slate-800 truncate" title={idCardName}>
-                            📄 {idCardName || 'مستند الهوية'}
+                          <div className="bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80 text-xs font-bold text-slate-800 flex items-center gap-2" title={idCardName}>
+                            <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span className="truncate">{idCardName || 'مستند الهوية الشخصية'}</span>
                           </div>
 
-                          {/* Quick Actions (View / Delete) */}
-                          <div className="flex items-center gap-2 pt-1">
-                            {/* الاطلاع (View) */}
-                            <a
-                              href={idCardUrl ? getProxiedUrl(idCardUrl) : stagedIdCard?.fileUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 py-1.5 px-2.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-slate-500" />
-                              اطلاع ومعاينة
-                            </a>
-
-                            {/* الحذف (Delete) */}
+                          {/* Quick Actions (Preview / Download / Replace / Independent Delete) */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm('هل أنت متأكد من حذف هذا المستند؟')) {
-                                  setStagedIdCard(null);
-                                  setIdCardUrl('');
-                                  setIdCardName('');
-                                  if (idCardFileInputRef.current) idCardFileInputRef.current.value = '';
-                                }
-                              }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 py-1.5 px-2.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                              onClick={() =>
+                                handleOpenClientDocViewer({
+                                  clientId: editingClient?.id,
+                                  docKind: 'idCard',
+                                  docName: idCardName || 'صورة البطاقة الشخصية',
+                                  docUrl: idCardUrl || stagedIdCard?.fileUrl || ''
+                                })
+                              }
+                              className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              حذف المستند
+                              <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <span>معاينة</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadClientDoc({
+                                  clientId: editingClient?.id,
+                                  docKind: 'idCard',
+                                  docName: idCardName || 'صورة البطاقة الشخصية',
+                                  docUrl: idCardUrl || stagedIdCard?.fileUrl || ''
+                                })
+                              }
+                              className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <span>تنزيل</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'idCard'}
+                              onClick={() => formIdCardReplaceInputRef.current?.click()}
+                              className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 text-amber-700 shrink-0 ${uploadingClientDocSlot === 'idCard' ? 'animate-spin' : ''}`} />
+                              <span>استبدال</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClientDocPendingDelete({
+                                  clientId: editingClient?.id,
+                                  clientName: clName || editingClient?.name || 'الموكل',
+                                  docKind: 'idCard',
+                                  docName: idCardName || 'صورة البطاقة الشخصية',
+                                  docUrl: idCardUrl || stagedIdCard?.fileUrl || '',
+                                  source: 'form'
+                                })
+                              }
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>حذف</span>
                             </button>
                           </div>
 
-                          {/* Show miniature image preview if it is an image */}
-                          {(idCardUrl || stagedIdCard?.fileUrl) && !idCardUrl.endsWith('.pdf') && !stagedIdCard?.fileUrl?.endsWith('.pdf') && (
+                          {(idCardUrl || stagedIdCard?.fileUrl) && !idCardUrl.toLowerCase().endsWith('.pdf') && !stagedIdCard?.fileUrl?.toLowerCase().endsWith('.pdf') && (
                             <img
                               src={idCardUrl ? getProxiedUrl(idCardUrl) : stagedIdCard?.fileUrl}
-                              alt="ID Preview"
+                              alt="معاينة البطاقة"
                               referrerPolicy="no-referrer"
-                              className="w-full h-20 object-cover rounded-lg border border-slate-200 mt-2"
+                              className="w-full h-24 object-cover rounded-xl border border-slate-200 mt-1"
                             />
                           )}
                         </div>
@@ -1408,71 +1907,111 @@ export default function ClientsPanel({
                   {/* Slot 2: Power of Attorney (صورة التوكيل) */}
                   <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl flex flex-col justify-between space-y-4">
                     <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="p-1.5 bg-amber-100 text-amber-800 rounded-lg text-xs font-bold">المستند الثاني</span>
-                        <h5 className="text-xs font-black text-slate-800">صورة توكيل القضايا الرسمي</h5>
+                      <div className="flex items-center gap-2.5 mb-2">
+                        <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 flex items-center justify-center shrink-0">
+                          <FileCheck className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-black text-amber-700 block">المستند الثاني</span>
+                          <h5 className="text-xs font-black text-slate-900">صورة توكيل القضايا الرسمي</h5>
+                        </div>
                       </div>
-                      <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
+                      <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
                         يرجى رفع صورة التوكيل العام أو الخاص المحرر بمكتب الشهر العقاري لمباشرة القضايا والنزاعات بالنيابة عن الموكل.
                       </p>
                     </div>
 
                     <div className="space-y-3">
-                      {/* File Info Box */}
                       {(stagedPowerOfAttorney || powerOfAttorneyUrl) ? (
-                        <div className="p-3 bg-emerald-50/40 border border-emerald-100 rounded-xl space-y-2">
+                        <div className="p-3.5 bg-white border border-emerald-200 rounded-xl space-y-2.5 shadow-3xs">
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-emerald-700 font-bold flex items-center gap-1">
-                              <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                              {powerOfAttorneyUrl ? 'توكيل مرفوع ونشط 🌐' : 'توكيل مؤقت جاهز للرفع ⏳'}
+                            <span className="text-emerald-700 font-bold flex items-center gap-1.5">
+                              {powerOfAttorneyUrl ? (
+                                <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              )}
+                              <span>{powerOfAttorneyUrl ? 'توكيل مرفوع ومحفوظ سحابياً' : 'ملف مؤقت جاهز للحفظ'}</span>
                             </span>
                             <span className="text-slate-400 font-semibold text-[10px]">
-                              {stagedPowerOfAttorney?.size || 'مرفوع سحابياً'}
+                              {stagedPowerOfAttorney?.size || 'محفوظ'}
                             </span>
                           </div>
                           
-                          <div className="bg-white p-2 rounded-lg border border-slate-100 text-xs font-bold text-slate-800 truncate" title={powerOfAttorneyName}>
-                            📄 {powerOfAttorneyName || 'مستند التوكيل'}
+                          <div className="bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80 text-xs font-bold text-slate-800 flex items-center gap-2" title={powerOfAttorneyName}>
+                            <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span className="truncate">{powerOfAttorneyName || 'مستند التوكيل الرسمي'}</span>
                           </div>
 
-                          {/* Quick Actions (View / Delete) */}
-                          <div className="flex items-center gap-2 pt-1">
-                            {/* الاطلاع (View) */}
-                            <a
-                              href={powerOfAttorneyUrl ? getProxiedUrl(powerOfAttorneyUrl) : stagedPowerOfAttorney?.fileUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 py-1.5 px-2.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-slate-500" />
-                              اطلاع ومعاينة
-                            </a>
-
-                            {/* الحذف (Delete) */}
+                          {/* Quick Actions (Preview / Download / Replace / Independent Delete) */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm('هل أنت متأكد من حذف توكيل القضايا هذا؟')) {
-                                  setStagedPowerOfAttorney(null);
-                                  setPowerOfAttorneyUrl('');
-                                  setPowerOfAttorneyName('');
-                                  if (poaFileInputRef.current) poaFileInputRef.current.value = '';
-                                }
-                              }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 py-1.5 px-2.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                              onClick={() =>
+                                handleOpenClientDocViewer({
+                                  clientId: editingClient?.id,
+                                  docKind: 'powerOfAttorney',
+                                  docName: powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                  docUrl: powerOfAttorneyUrl || stagedPowerOfAttorney?.fileUrl || ''
+                                })
+                              }
+                              className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              حذف التوكيل
+                              <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <span>معاينة</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadClientDoc({
+                                  clientId: editingClient?.id,
+                                  docKind: 'powerOfAttorney',
+                                  docName: powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                  docUrl: powerOfAttorneyUrl || stagedPowerOfAttorney?.fileUrl || ''
+                                })
+                              }
+                              className="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <span>تنزيل</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'powerOfAttorney'}
+                              onClick={() => formPoaReplaceInputRef.current?.click()}
+                              className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 text-amber-700 shrink-0 ${uploadingClientDocSlot === 'powerOfAttorney' ? 'animate-spin' : ''}`} />
+                              <span>استبدال</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClientDocPendingDelete({
+                                  clientId: editingClient?.id,
+                                  clientName: clName || editingClient?.name || 'الموكل',
+                                  docKind: 'powerOfAttorney',
+                                  docName: powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                  docUrl: powerOfAttorneyUrl || stagedPowerOfAttorney?.fileUrl || '',
+                                  source: 'form'
+                                })
+                              }
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 py-1.5 px-2 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>حذف</span>
                             </button>
                           </div>
 
-                          {/* Show miniature image preview if it is an image */}
-                          {(powerOfAttorneyUrl || stagedPowerOfAttorney?.fileUrl) && !powerOfAttorneyUrl.endsWith('.pdf') && !stagedPowerOfAttorney?.fileUrl?.endsWith('.pdf') && (
+                          {(powerOfAttorneyUrl || stagedPowerOfAttorney?.fileUrl) && !powerOfAttorneyUrl.toLowerCase().endsWith('.pdf') && !stagedPowerOfAttorney?.fileUrl?.toLowerCase().endsWith('.pdf') && (
                             <img
                               src={powerOfAttorneyUrl ? getProxiedUrl(powerOfAttorneyUrl) : stagedPowerOfAttorney?.fileUrl}
-                              alt="Poa Preview"
+                              alt="معاينة التوكيل"
                               referrerPolicy="no-referrer"
-                              className="w-full h-20 object-cover rounded-lg border border-slate-200 mt-2"
+                              className="w-full h-24 object-cover rounded-xl border border-slate-200 mt-1"
                             />
                           )}
                         </div>
@@ -3017,16 +3556,22 @@ export default function ClientsPanel({
               
               {/* Header */}
               <div className="flex justify-between items-center pb-4 border-b border-slate-100">
-                <div>
-                  <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                    <Briefcase className="w-5 h-5 text-amber-500 animate-pulse" />
-                    <span>سجل قضايا وشركات الموكل: <span className="text-amber-600">{cl?.name || 'الموكل'}</span></span>
-                  </h3>
-                  <p className="text-[11px] text-slate-400 mt-1">تجميع تلقائي موحد لكافة المنازعات القضائية، التكليفات القانونية ومساهمات الشراكة التجارية والشركات</p>
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-600 flex items-center justify-center shrink-0">
+                    <Briefcase className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-slate-900">
+                      سجل قضايا وشركات الموكل: <span className="text-amber-600">{cl?.name || 'الموكل'}</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5 font-medium">
+                      تجميع موحد لكافة المنازعات القضائية، الوثائق الثبوتية، والشركات المرتبطة بالموكل
+                    </p>
+                  </div>
                 </div>
                 <button 
                   onClick={() => setSelectedClientDetails(null)}
-                  className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                  className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3036,7 +3581,7 @@ export default function ClientsPanel({
               <div className="overflow-y-auto py-5 space-y-6 flex-1 px-1">
                 
                 {/* Client Quick Stats Header Panel */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 border border-slate-200">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 border border-slate-200 rounded-2xl">
                   <div className="text-right space-y-1">
                     <span className="text-[10px] text-slate-400 font-bold block">إجمالي القضايا النشطة</span>
                     <strong className="text-base font-black text-slate-800 font-mono block">{clientCases.length} قضايا</strong>
@@ -3061,61 +3606,266 @@ export default function ClientsPanel({
 
                 {/* Client Documents Section */}
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                    <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <Paperclip className="w-4 h-4 text-amber-500" />
+                  <input
+                    ref={detailsIdCardFileInputRef}
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file && cl) await handleDetailsSlotUploadOrReplace(cl, 'idCard', file);
+                    }}
+                  />
+                  <input
+                    ref={detailsPoaFileInputRef}
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file && cl) await handleDetailsSlotUploadOrReplace(cl, 'powerOfAttorney', file);
+                    }}
+                  />
+
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <h4 className="text-xs font-black text-slate-800 flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 flex items-center justify-center shrink-0">
+                        <Paperclip className="w-3.5 h-3.5" />
+                      </span>
                       <span>المستندات والأوراق الثبوتية للموكل</span>
                     </h4>
                   </div>
-                  
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {/* ID Card / Passport Slot */}
-                    <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between">
-                      <div className="text-right">
-                        <p className="text-[10px] text-slate-400 font-bold">صورة بطاقة الرقم القومي أو جواز السفر</p>
-                        <strong className="text-xs text-slate-800 font-extrabold block mt-0.5">
-                          {cl.idCardName || 'لم يتم رفع مستند الهوية'}
-                        </strong>
+
+                  {clientDocFeedback && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 ${
+                        clientDocFeedback.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {clientDocFeedback.type === 'success' ? (
+                          <CheckCircle className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>{clientDocFeedback.message}</span>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setClientDocFeedback(null)}
+                        className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* ID Card / Passport Slot */}
+                    <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl flex flex-col justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                          cl.idCardUrl
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-white border-slate-200 text-slate-400'
+                        }`}>
+                          <CreditCard className="w-5 h-5" />
+                        </div>
+                        <div className="text-right min-w-0 flex-1">
+                          <p className="text-[10px] text-slate-500 font-bold">صورة بطاقة الرقم القومي أو جواز السفر</p>
+                          <strong className="text-xs text-slate-900 font-black block mt-0.5 truncate" title={cl.idCardName || ''}>
+                            {cl.idCardUrl ? (cl.idCardName || 'مستند الهوية الشخصية') : 'لم يتم رفع مستند الهوية'}
+                          </strong>
+                        </div>
+                      </div>
+
                       {cl.idCardUrl ? (
-                        <a
-                          href={getProxiedUrl(cl.idCardUrl)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-200 px-3 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1 transition-all"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          عرض المستند
-                        </a>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenClientDocViewer({
+                                clientId: cl.id,
+                                docKind: 'idCard',
+                                docName: cl.idCardName || 'صورة البطاقة الشخصية',
+                                docUrl: cl.idCardUrl || ''
+                              })
+                            }
+                            className="flex-1 min-w-[74px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <span>معاينة</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownloadClientDoc({
+                                clientId: cl.id,
+                                docKind: 'idCard',
+                                docName: cl.idCardName || 'صورة البطاقة الشخصية',
+                                docUrl: cl.idCardUrl || ''
+                              })
+                            }
+                            className="flex-1 min-w-[74px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <span>تنزيل</span>
+                          </button>
+                          {(currentUser.permissions.editClient || currentUser.permissions.uploadDoc) && (
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'idCard'}
+                              onClick={() => detailsIdCardFileInputRef.current?.click()}
+                              className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${uploadingClientDocSlot === 'idCard' ? 'animate-spin' : ''}`} />
+                              <span>استبدال</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClientDocPendingDelete({
+                                clientId: cl.id,
+                                clientName: cl.name || 'الموكل',
+                                docKind: 'idCard',
+                                docName: cl.idCardName || 'صورة البطاقة الشخصية',
+                                docUrl: cl.idCardUrl || '',
+                                source: 'details'
+                              })
+                            }
+                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            title="حذف مستند البطاقة الشخصية فقط"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>حذف</span>
+                          </button>
+                        </div>
                       ) : (
-                        <span className="text-[10px] text-slate-400 font-semibold bg-slate-100 px-2 py-1 rounded-md border border-slate-200">
-                          غير متوفر
-                        </span>
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                          <span className="text-[10px] text-slate-400 font-bold">غير متوفر حالياً</span>
+                          {(currentUser.permissions.editClient || currentUser.permissions.uploadDoc) && (
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'idCard'}
+                              onClick={() => detailsIdCardFileInputRef.current?.click()}
+                              className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-3 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              {uploadingClientDocSlot === 'idCard' ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>رفع مستند البطاقة</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
 
                     {/* Power of Attorney Slot */}
-                    <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between">
-                      <div className="text-right">
-                        <p className="text-[10px] text-slate-400 font-bold">صورة توكيل القضايا الرسمي</p>
-                        <strong className="text-xs text-slate-800 font-extrabold block mt-0.5">
-                          {cl.powerOfAttorneyName || 'لم يتم رفع توكيل رسمي'}
-                        </strong>
+                    <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl flex flex-col justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                          cl.powerOfAttorneyUrl
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-white border-slate-200 text-slate-400'
+                        }`}>
+                          <FileCheck className="w-5 h-5" />
+                        </div>
+                        <div className="text-right min-w-0 flex-1">
+                          <p className="text-[10px] text-slate-500 font-bold">صورة توكيل القضايا الرسمي</p>
+                          <strong className="text-xs text-slate-900 font-black block mt-0.5 truncate" title={cl.powerOfAttorneyName || ''}>
+                            {cl.powerOfAttorneyUrl ? (cl.powerOfAttorneyName || 'مستند التوكيل الرسمي') : 'لم يتم رفع توكيل رسمي'}
+                          </strong>
+                        </div>
                       </div>
+
                       {cl.powerOfAttorneyUrl ? (
-                        <a
-                          href={getProxiedUrl(cl.powerOfAttorneyUrl)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-200 px-3 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1 transition-all"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          عرض المستند
-                        </a>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenClientDocViewer({
+                                clientId: cl.id,
+                                docKind: 'powerOfAttorney',
+                                docName: cl.powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                docUrl: cl.powerOfAttorneyUrl || ''
+                              })
+                            }
+                            className="flex-1 min-w-[74px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <span>معاينة</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownloadClientDoc({
+                                clientId: cl.id,
+                                docKind: 'powerOfAttorney',
+                                docName: cl.powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                docUrl: cl.powerOfAttorneyUrl || ''
+                              })
+                            }
+                            className="flex-1 min-w-[74px] bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <span>تنزيل</span>
+                          </button>
+                          {(currentUser.permissions.editClient || currentUser.permissions.uploadDoc) && (
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'powerOfAttorney'}
+                              onClick={() => detailsPoaFileInputRef.current?.click()}
+                              className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${uploadingClientDocSlot === 'powerOfAttorney' ? 'animate-spin' : ''}`} />
+                              <span>استبدال</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClientDocPendingDelete({
+                                clientId: cl.id,
+                                clientName: cl.name || 'الموكل',
+                                docKind: 'powerOfAttorney',
+                                docName: cl.powerOfAttorneyName || 'صورة التوكيل الرسمي',
+                                docUrl: cl.powerOfAttorneyUrl || '',
+                                source: 'details'
+                              })
+                            }
+                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            title="حذف مستند التوكيل فقط"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>حذف</span>
+                          </button>
+                        </div>
                       ) : (
-                        <span className="text-[10px] text-slate-400 font-semibold bg-slate-100 px-2 py-1 rounded-md border border-slate-200">
-                          غير متوفر
-                        </span>
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                          <span className="text-[10px] text-slate-400 font-bold">غير متوفر حالياً</span>
+                          {(currentUser.permissions.editClient || currentUser.permissions.uploadDoc) && (
+                            <button
+                              type="button"
+                              disabled={uploadingClientDocSlot === 'powerOfAttorney'}
+                              onClick={() => detailsPoaFileInputRef.current?.click()}
+                              className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-3 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                            >
+                              {uploadingClientDocSlot === 'powerOfAttorney' ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>رفع مستند التوكيل</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -3332,7 +4082,7 @@ export default function ClientsPanel({
         );
       })()}
 
-      {/* Direct In-App Popup Document Viewer Modal */}
+      {/* Direct In-App Popup Document Viewer Modal (Company) */}
       {viewingCompanyDoc && (
         <DocumentViewerModal
           file={viewingCompanyDoc}
@@ -3345,6 +4095,86 @@ export default function ClientsPanel({
           }}
           onClose={() => setViewingCompanyDoc(null)}
         />
+      )}
+
+      {/* Direct In-App Document Viewer Modal (Client ID / POA) */}
+      {viewingClientDoc && (
+        <div className="relative z-[85]">
+          <DocumentViewerModal
+            file={viewingClientDoc}
+            currentUser={currentUser}
+            entityContext={{
+              module: 'الموكلين',
+              entityType: 'client_document',
+              entityId: viewingClientDoc.id,
+              entityLabel: viewingClientDoc.name
+            }}
+            onClose={() => setViewingClientDoc(null)}
+          />
+        </div>
+      )}
+
+      {/* Isolated Client Document Delete Confirmation Modal */}
+      {clientDocPendingDelete && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-[1px] z-[99999] flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white rounded-2xl border border-rose-200 shadow-2xl w-full max-w-md p-6 text-right space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="flex-1">
+                <h3 className="text-sm font-black text-slate-900">
+                  {clientDocPendingDelete.docKind === 'idCard'
+                    ? 'تأكيد حذف مستند البطاقة الشخصية'
+                    : 'تأكيد حذف مستند التوكيل الرسمي'}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-medium">
+                  الموكل: <strong className="text-slate-800">{clientDocPendingDelete.clientName}</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-rose-50/70 border border-rose-200/80 rounded-xl p-3.5 text-xs text-slate-700 leading-relaxed space-y-1.5">
+              <p>
+                هل أنت متأكد من حذف مستند{' '}
+                <strong className="text-rose-700">"{clientDocPendingDelete.docName}"</strong> نهائياً من وحدة التخزين وقاعدة البيانات؟
+              </p>
+              <p className="text-[11px] text-slate-600 font-bold">
+                سيتم حذف هذا المستند فقط دون التأثير على بيانات الموكل أو{' '}
+                {clientDocPendingDelete.docKind === 'idCard' ? 'مستند التوكيل الرسمي.' : 'مستند البطاقة الشخصية.'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingClientDoc}
+                onClick={() => setClientDocPendingDelete(null)}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-4 py-2 rounded-xl font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                إلغاء وتراجع
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingClientDoc}
+                onClick={handleConfirmDeleteClientDocument}
+                className="bg-rose-600 hover:bg-rose-700 text-white text-xs px-4 py-2 rounded-xl font-black flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
+              >
+                {isDeletingClientDoc ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>جاري الحذف...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>تأكيد حذف المستند</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* 📁 Comprehensive Smart Case File Modal for the Selected Case */}

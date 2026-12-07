@@ -87,11 +87,14 @@ import {
   subscribeCollection, 
   addFirestoreDoc, 
   updateFirestoreDoc, 
+  deleteClientDocumentDoc,
   deleteFirestoreDoc,
   getFirestoreDocs,
   syncCentralOfficeSettingsDoc,
   saveRequestNoticeDoc,
   saveRequestNoticeAttachmentsDoc,
+  deleteRequestNoticeDoc,
+  DeleteRequestNoticeResult,
   saveAgendaTicketDoc,
   updateAgendaTicketStatusDoc,
   deleteAgendaTicketDoc,
@@ -1297,6 +1300,63 @@ export default function App() {
       }).catch(() => {});
     }
     return saved;
+  };
+
+  const handleDeleteRequestNotice = async (
+    recordId: string,
+    expectedProcedureType?: RequestNoticeRecord['procedureType']
+  ): Promise<DeleteRequestNoticeResult> => {
+    const targetRecord = (
+      requestsNoticesRef.current.length > 0 ? requestsNoticesRef.current : requestsNotices
+    ).find((r) => r.id === recordId);
+
+    const result = await deleteRequestNoticeDoc({
+      recordId,
+      expectedProcedureType: expectedProcedureType || targetRecord?.procedureType
+    });
+
+    setRequestsNotices((prev) => {
+      const next = prev.filter((r) => r.id !== recordId);
+      requestsNoticesRef.current = next;
+      return next;
+    });
+
+    const deletedTicketIdsSet = new Set(result.deletedAgendaTicketIds || []);
+    setAgendaTickets((prev) => {
+      const next = prev.filter(
+        (t) => t.recordId !== recordId && !deletedTicketIdsSet.has(t.id)
+      );
+      agendaTicketsRef.current = next;
+      return next;
+    });
+
+    setPendingRequestNoticeToOpen((prev) =>
+      prev?.recordId === recordId ? null : prev
+    );
+
+    const actingUser = getLiveActingUser();
+    const deletedRec = result.deletedRecord || targetRecord;
+    if (actingUser && deletedRec) {
+      const linkedCaseId =
+        deletedRec.linkedEntityType === 'case' && deletedRec.linkedEntityId
+          ? deletedRec.linkedEntityId
+          : undefined;
+      await addAuditLog(
+        actingUser,
+        'delete',
+        `حذف ${deletedRec.procedureType} رقم (${deletedRec.referenceNumber}) — ${deletedRec.subject}`,
+        {
+          module: 'الطلبات والإعلانات والإنذارات',
+          actionLabel: `حذف ${deletedRec.procedureType}`,
+          entityType: 'request_notice',
+          entityId: deletedRec.id,
+          entityLabel: `${deletedRec.procedureType} رقم (${deletedRec.referenceNumber}) — ${deletedRec.subject}`,
+          ...(linkedCaseId ? { caseId: linkedCaseId } : {})
+        }
+      ).catch(() => {});
+    }
+
+    return result;
   };
 
   const handleSaveAgendaTicketRecord = async (ticket: AgendaTicket, isEdit: boolean) => {
@@ -2895,6 +2955,60 @@ export default function App() {
     }
   };
 
+  const handleDeleteClientDocument = async (
+    clientId: string,
+    docKind: 'idCard' | 'powerOfAttorney'
+  ) => {
+    const actingUser = getLiveActingUser();
+    if (!actingUser) {
+      throw new Error('تعذر حذف المستند: يرجى تسجيل الدخول أولاً');
+    }
+    const prevClient = (clientsRef.current.length > 0 ? clientsRef.current : clients).find(c => c.id === clientId);
+    if (!prevClient) {
+      throw new Error('لم يتم العثور على ملف الموكل المطلوب.');
+    }
+
+    const docLabel = docKind === 'idCard' ? 'صورة البطاقة الشخصية' : 'صورة التوكيل الرسمي';
+    const prevDocName = docKind === 'idCard' ? (prevClient.idCardName || 'مستند الهوية') : (prevClient.powerOfAttorneyName || 'مستند التوكيل');
+    const clearPatch = docKind === 'idCard'
+      ? { idCardUrl: '', idCardName: '' }
+      : { powerOfAttorneyUrl: '', powerOfAttorneyName: '' };
+
+    try {
+      setClients(prev => {
+        const next = prev.map(c => (c.id === clientId ? { ...c, ...clearPatch } : c));
+        clientsRef.current = next;
+        return next;
+      });
+
+      await deleteClientDocumentDoc({ clientId, docKind });
+
+      await addAuditLog(actingUser, 'delete', `حذف ${docLabel} للموكل: ${prevClient.name || 'غير مسمى'} (${prevDocName})`, {
+        module: 'الموكلين',
+        actionLabel: docKind === 'idCard' ? 'حذف بطاقة موكل' : 'حذف توكيل موكل',
+        entityType: 'client_document',
+        entityId: clientId,
+        entityLabel: prevClient.name || 'موكل',
+        changes: [
+          {
+            field: docKind === 'idCard' ? 'idCardName' : 'powerOfAttorneyName',
+            label: docLabel,
+            before: prevDocName,
+            after: 'تم الحذف'
+          }
+        ]
+      });
+    } catch (err) {
+      setClients(prev => {
+        const next = prev.map(c => (c.id === clientId ? prevClient : c));
+        clientsRef.current = next;
+        return next;
+      });
+      console.error('Failed to delete client document:', err);
+      throw err;
+    }
+  };
+
   const handleDeleteClient = async (clientId: string) => {
     const actingUser = getLiveActingUser();
     if (!actingUser) return;
@@ -4249,6 +4363,7 @@ export default function App() {
                   }
                 }}
                 onSaveRecord={handleSaveRequestNotice}
+                onDeleteRecord={handleDeleteRequestNotice}
                 onSaveAgendaTicket={handleSaveAgendaTicketRecord}
                 onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
                 onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
@@ -4268,6 +4383,7 @@ export default function App() {
                 users={users}
                 onAddClient={handleAddClient} 
                 onUpdateClient={handleUpdateClient} 
+                onDeleteClientDocument={handleDeleteClientDocument}
                 onDeleteClient={handleDeleteClient}
                 onAddCompany={handleAddCompany} 
                 onUpdateCompany={handleUpdateCompany} 
@@ -4340,8 +4456,19 @@ export default function App() {
                 onUpdateCompany={handleUpdateCompany}
                 sessions={sessions}
                 onAddSession={handleAddSession}
+                onUpdateSession={handleUpdateSession}
+                onDeleteSession={handleDeleteSession}
                 users={users}
                 clients={clients}
+                tasks={tasks}
+                requestsNotices={requestsNotices}
+                agendaTickets={agendaTickets}
+                serviceTickets={serviceTickets}
+                onSaveRequestNotice={handleSaveRequestNotice}
+                onUpdateRequestNoticeAttachments={handleUpdateRequestNoticeAttachments}
+                onSaveAgendaTicket={handleSaveAgendaTicketRecord}
+                onUpdateAgendaTicketStatus={handleUpdateAgendaTicketStatusRecord}
+                onDeleteAgendaTicket={handleDeleteAgendaTicketRecord}
               />
             </div>
           )}

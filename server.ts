@@ -5,7 +5,7 @@ import multer from "multer";
 import { initializeApp } from "firebase/app";
 import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { createServer as createViteServer } from "vite";
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { GoogleGenAI } from "@google/genai";
 
@@ -508,6 +508,78 @@ ${JSON.stringify(caseData, null, 2)}
   };
   app.get("/api/verify", handleVerifyR2);
   app.post("/api/verify", handleVerifyR2);
+
+  // 1.6 Delete stored R2 object cleanly via DeleteObjectCommand
+  const handleDeleteR2 = async (req: express.Request, res: express.Response) => {
+    const rawKey = String(req.body?.key || req.query?.key || "").trim();
+    const rawUrl = String(req.body?.url || req.query?.url || "").trim();
+    const rawCandidate = rawKey || rawUrl;
+
+    if (!rawCandidate || (!isR2StorageReference(rawCandidate) && !rawKey)) {
+      return res.status(200).json({
+        deleted: false,
+        skipped: true,
+        key: "",
+        reason: "لا يوجد مسار Cloudflare R2 صالح للحذف.",
+      });
+    }
+
+    const resolvedKey = extractR2KeyFromUrlOrPath(rawKey || rawUrl);
+    if (!resolvedKey || resolvedKey.startsWith("blob:") || resolvedKey.startsWith("data:")) {
+      return res.status(200).json({
+        deleted: false,
+        skipped: true,
+        key: "",
+        reason: "المسار محلي أو غير قابل للحذف من التخزين السحابي.",
+      });
+    }
+
+    try {
+      await r2Client.send(
+        new DeleteObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: resolvedKey,
+        })
+      );
+      console.log(`[Express R2 Delete Success]: bucket=${R2_BUCKET_NAME} key=${resolvedKey}`);
+      return res.status(200).json({
+        deleted: true,
+        skipped: false,
+        key: resolvedKey,
+      });
+    } catch (err: any) {
+      const statusCode = err?.$metadata?.httpStatusCode || 500;
+      const errorCode = err?.name || err?.Code || "R2_DELETE_ERROR";
+      const isNotFound = statusCode === 404 || errorCode === "NotFound" || errorCode === "NoSuchKey";
+
+      if (isNotFound) {
+        return res.status(200).json({
+          deleted: true,
+          alreadyMissing: true,
+          skipped: false,
+          key: resolvedKey,
+        });
+      }
+
+      console.error("[Express R2 Delete Failed]:", {
+        bucket: R2_BUCKET_NAME,
+        key: resolvedKey,
+        statusCode,
+        errorCode,
+        message: err?.message || String(err),
+      });
+
+      return res.status(statusCode >= 400 ? statusCode : 500).json({
+        deleted: false,
+        skipped: false,
+        key: resolvedKey,
+        errorCode,
+        reason: err?.message || "تعذر حذف الملف من Cloudflare R2.",
+      });
+    }
+  };
+  app.post("/api/delete", handleDeleteR2);
+  app.delete("/api/delete", handleDeleteR2);
 
   // 2. Download/View proxy endpoint (Bypasses local ISP blocks and handles secure Cloudflare R2/Firebase storage)
   app.options("/api/proxy", (_req, res) => {

@@ -63,6 +63,7 @@ import DocumentViewerModal from './DocumentViewerModal';
 import ServiceTicketsTab from './ServiceTicketsTab';
 import { useBackHandler } from '../utils/navigationManager';
 import {
+  DeleteRequestNoticeResult,
   fetchRequestNoticeById,
   normalizeRequestNoticeComparable,
   sanitizeRequestNoticeAttachments
@@ -89,6 +90,10 @@ interface RequestsNoticesPanelProps {
   users?: User[];
   currentUser: User | null;
   onSaveRecord: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
+  onDeleteRecord?: (
+    recordId: string,
+    expectedProcedureType?: RequestNoticeProcedureType
+  ) => Promise<DeleteRequestNoticeResult | void>;
   onSaveServiceTicket?: (ticket: ServiceTicket, isEdit: boolean) => Promise<ServiceTicket>;
   onDeleteServiceTicket?: (ticketId: string) => Promise<void>;
   onSaveAgendaTicket?: (ticket: AgendaTicket, isEdit: boolean) => Promise<AgendaTicket>;
@@ -529,6 +534,7 @@ export default function RequestsNoticesPanel({
   users = [],
   currentUser,
   onSaveRecord,
+  onDeleteRecord,
   onSaveServiceTicket,
   onDeleteServiceTicket,
   onSaveAgendaTicket,
@@ -681,6 +687,11 @@ export default function RequestsNoticesPanel({
   const [isDeletingTicket, setIsDeletingTicket] = useState(false);
   const [ticketDeleteError, setTicketDeleteError] = useState<string | null>(null);
 
+  // Isolated Record Deletion Confirmation Modal State (Requests / Announcements / Warnings)
+  const [recordPendingDelete, setRecordPendingDelete] = useState<RequestNoticeRecord | null>(null);
+  const [isDeletingRecord, setIsDeletingRecord] = useState(false);
+  const [recordDeleteError, setRecordDeleteError] = useState<string | null>(null);
+
   // Feedback message inside Details Modal
   const [detailsFeedbackMessage, setDetailsFeedbackMessage] = useState<string | null>(null);
   const [detailsErrorMessage, setDetailsErrorMessage] = useState<string | null>(null);
@@ -742,6 +753,8 @@ export default function RequestsNoticesPanel({
     setTicketModalRecordId(null);
     setEditingStandaloneTicket(null);
     setTicketPendingDelete(null);
+    setRecordPendingDelete(null);
+    setRecordDeleteError(null);
     setPreviewAttachment(null);
     setDetailsFeedbackMessage(null);
     setDetailsErrorMessage(null);
@@ -795,6 +808,8 @@ export default function RequestsNoticesPanel({
     setTicketModalRecordId(null);
     setEditingStandaloneTicket(null);
     setTicketPendingDelete(null);
+    setRecordPendingDelete(null);
+    setRecordDeleteError(null);
     setDetailsRecordId(null);
     setPreviewAttachment(null);
     setActiveTab('tickets');
@@ -900,7 +915,17 @@ export default function RequestsNoticesPanel({
   }, [activeFormModal, requestAttachments, warningAttachments, docsModalRecord, detailsRecord, attachmentVerificationMap]);
 
   const handleCloseModal = () => {
-    if (isSaving || isUploadingFormFiles || isUpdatingDocsModal || ticketModalRecordId || ticketPendingDelete) return;
+    if (
+      isSaving ||
+      isUploadingFormFiles ||
+      isUpdatingDocsModal ||
+      ticketModalRecordId ||
+      ticketPendingDelete ||
+      recordPendingDelete ||
+      isDeletingRecord
+    ) {
+      return;
+    }
     setActiveFormModal(null);
     setEditingRecord(null);
     setFormRecordId('');
@@ -920,7 +945,16 @@ export default function RequestsNoticesPanel({
   };
 
   const handleCloseDetailsModal = () => {
-    if (ticketModalRecordId || ticketPendingDelete || previewAttachment || docsModalRecordId) return;
+    if (
+      ticketModalRecordId ||
+      ticketPendingDelete ||
+      recordPendingDelete ||
+      isDeletingRecord ||
+      previewAttachment ||
+      docsModalRecordId
+    ) {
+      return;
+    }
     setDetailsRecordId(null);
     setDetailsFeedbackMessage(null);
     setDetailsErrorMessage(null);
@@ -940,11 +974,33 @@ export default function RequestsNoticesPanel({
     setTicketDeleteError(null);
   };
 
-  useBackHandler(Boolean(activeFormModal) && !ticketModalRecordId && !ticketPendingDelete && !previewAttachment, handleCloseModal);
-  useBackHandler(Boolean(docsModalRecord) && !previewAttachment, handleCloseDocsModal);
-  useBackHandler(Boolean(detailsRecord) && !ticketModalRecordId && !ticketPendingDelete && !previewAttachment && !docsModalRecord, handleCloseDetailsModal);
+  const handleCloseDeleteRecordModal = () => {
+    if (isDeletingRecord) return;
+    setRecordPendingDelete(null);
+    setRecordDeleteError(null);
+  };
+
+  useBackHandler(
+    Boolean(activeFormModal) &&
+      !ticketModalRecordId &&
+      !ticketPendingDelete &&
+      !recordPendingDelete &&
+      !previewAttachment,
+    handleCloseModal
+  );
+  useBackHandler(Boolean(docsModalRecord) && !previewAttachment && !recordPendingDelete, handleCloseDocsModal);
+  useBackHandler(
+    Boolean(detailsRecord) &&
+      !ticketModalRecordId &&
+      !ticketPendingDelete &&
+      !recordPendingDelete &&
+      !previewAttachment &&
+      !docsModalRecord,
+    handleCloseDetailsModal
+  );
   useBackHandler(Boolean(ticketModalRecord), handleCloseTicketModal);
   useBackHandler(Boolean(ticketPendingDelete), handleCloseDeleteTicketModal);
+  useBackHandler(Boolean(recordPendingDelete), handleCloseDeleteRecordModal);
 
   // Partition saved records per tab cleanly
   const recordsByTab = useMemo(() => {
@@ -1501,6 +1557,61 @@ export default function RequestsNoticesPanel({
       setTicketDeleteError(err?.message || 'تعذر حذف تذكرة المتابعة من قاعدة البيانات.');
     } finally {
       setIsDeletingTicket(false);
+    }
+  };
+
+  const handleConfirmDeleteRecord = async () => {
+    if (!recordPendingDelete || !onDeleteRecord || isDeletingRecord) return;
+    setRecordDeleteError(null);
+    setIsDeletingRecord(true);
+    try {
+      const deletedId = recordPendingDelete.id;
+      const deletedProc = recordPendingDelete.procedureType;
+      const deletedRef = recordPendingDelete.referenceNumber;
+      const deletedSubject = recordPendingDelete.subject;
+      const deletedArticle =
+        deletedProc === 'طلب'
+          ? 'الطلب'
+          : deletedProc === 'إعلان'
+          ? 'الإعلان'
+          : 'الإنذار';
+
+      await onDeleteRecord(deletedId, deletedProc);
+
+      setRecordPendingDelete(null);
+      if (detailsRecordId === deletedId) {
+        setDetailsRecordId(null);
+        setDetailsFeedbackMessage(null);
+        setDetailsErrorMessage(null);
+      }
+      if (docsModalRecordId === deletedId) {
+        setDocsModalRecordId(null);
+        setDocsModalError(null);
+        setDocsModalSuccess(null);
+      }
+      if (editingRecord?.id === deletedId) {
+        setActiveFormModal(null);
+        setEditingRecord(null);
+        setFormRecordId('');
+      }
+      if (deepLinkedFallbackRecord?.id === deletedId) {
+        setDeepLinkedFallbackRecord(null);
+      }
+      if (ticketModalRecordId === deletedId) {
+        setTicketModalRecordId(null);
+        setEditingStandaloneTicket(null);
+        setTicketModalExtraDates([]);
+      }
+
+      setConfirmedSuccessMessage(
+        `تم حذف ${deletedArticle} رقم (${deletedRef} — ${deletedSubject}) نهائياً من قاعدة البيانات وإزالته من الأجندة والارتباطات.`
+      );
+    } catch (err: any) {
+      setRecordDeleteError(
+        err?.message || `تعذر حذف ${recordPendingDelete.procedureType} من قاعدة البيانات.`
+      );
+    } finally {
+      setIsDeletingRecord(false);
     }
   };
 
@@ -3675,7 +3786,7 @@ export default function RequestsNoticesPanel({
                   {activeTab === 'warnings' && (
                     <th className="py-3.5 px-4 whitespace-nowrap min-w-[260px]">مستندات الإنذار</th>
                   )}
-                  <th className="py-3.5 px-4 whitespace-nowrap text-center min-w-[205px]">إجراء</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap text-center min-w-[265px]">إجراء</th>
                 </tr>
               </thead>
               <tbody className="text-xs sm:text-[13px] text-slate-800">
@@ -3913,7 +4024,7 @@ export default function RequestsNoticesPanel({
                         );
                       })()}
 
-                      <td className="py-3.5 px-4 text-center whitespace-nowrap min-w-[205px]">
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap min-w-[265px]">
                         <div className="inline-flex items-center justify-center gap-1.5">
                           <button
                             type="button"
@@ -3931,6 +4042,19 @@ export default function RequestsNoticesPanel({
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>تعديل</span>
                           </button>
+                          {onDeleteRecord && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecordDeleteError(null);
+                                setRecordPendingDelete(record);
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -4844,9 +4968,31 @@ export default function RequestsNoticesPanel({
                   <span>تعديل السجل</span>
                 </button>
               </div>
-              <SecondaryButton type="button" onClick={handleCloseDetailsModal}>
-                إغلاق
-              </SecondaryButton>
+              <div className="flex items-center gap-2 flex-wrap">
+                {onDeleteRecord && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordDeleteError(null);
+                      setRecordPendingDelete(detailsRecord);
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      حذف{' '}
+                      {detailsRecord.procedureType === 'طلب'
+                        ? 'الطلب'
+                        : detailsRecord.procedureType === 'إعلان'
+                        ? 'الإعلان'
+                        : 'الإنذار'}
+                    </span>
+                  </button>
+                )}
+                <SecondaryButton type="button" onClick={handleCloseDetailsModal}>
+                  إغلاق
+                </SecondaryButton>
+              </div>
             </div>
           ) : null
         }
@@ -5708,6 +5854,95 @@ export default function RequestsNoticesPanel({
           </div>
         )}
       </BaseModal>
+
+      {/* Isolated Confirmation Modal for Deleting a Request / Announcement / Warning */}
+      {recordPendingDelete && (() => {
+        const deleteNoun =
+          recordPendingDelete.procedureType === 'طلب'
+            ? 'الطلب'
+            : recordPendingDelete.procedureType === 'إعلان'
+            ? 'الإعلان'
+            : 'الإنذار';
+        const linkedTicketsCount = (ticketsByRecordId.get(recordPendingDelete.id) || []).length;
+        return (
+          <div
+            className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[120] flex items-center justify-center p-4"
+            onClick={() => {
+              if (!isDeletingRecord) handleCloseDeleteRecordModal();
+            }}
+          >
+            <div
+              className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-rose-200 p-5 space-y-4 text-right"
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-black text-slate-900">تأكيد حذف {deleteNoun}</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    هل أنت متأكد من حذف {deleteNoun} رقم ({recordPendingDelete.referenceNumber}) — «
+                    {recordPendingDelete.subject}»
+                    {recordPendingDelete.issueDate
+                      ? ` المحرر بتاريخ (${recordPendingDelete.issueDate})`
+                      : ''}
+                    ؟
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3 text-[11px] text-rose-900 font-semibold leading-relaxed">
+                سيتم حذف {deleteNoun} نهائياً من قاعدة البيانات
+                {linkedTicketsCount > 0
+                  ? ` وإزالة (${linkedTicketsCount}) تذكرة متابعة خاصة به من الأجندة`
+                  : ' وتحديث الأجندة والارتباطات'}
+                ، مع الإبقاء على جميع القضايا والموكلين والشركات والجلسات وأي مستندات أو سجلات أخرى دون أي مساس.
+              </div>
+
+              {recordDeleteError && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl p-2.5 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{recordDeleteError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isDeletingRecord}
+                  onClick={handleCloseDeleteRecordModal}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingRecord}
+                  onClick={() => void handleConfirmDeleteRecord()}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isDeletingRecord ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري الحذف...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>تأكيد حذف {deleteNoun}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Attachment Preview Modal (rendered last so it stacks cleanly above BaseModal) */}
       {previewAttachment && (() => {

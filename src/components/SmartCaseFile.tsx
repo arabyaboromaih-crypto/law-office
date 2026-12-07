@@ -6,14 +6,15 @@ import {
   Upload, X, Send, FilePlus, Receipt, Coins, MessageSquare, AlertTriangle, File,
   UserCheck, CheckCircle, Search, ChevronDown, PlusCircle, UserPlus, ShieldAlert,
   Camera, Edit, Lock, Paperclip, Save, Loader2, Link2, Megaphone, ExternalLink, BookmarkCheck,
-  Filter, RotateCcw, Tag, Monitor, Briefcase, ChevronUp
+  Filter, RotateCcw, Tag, Monitor, Briefcase, ChevronUp, Archive, Ticket, ClipboardList
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog } from '../types';
+import { Case, HearingSession, PaymentReceipt, CaseClient, Opponent, User as AppUser, CaseFile, Client, LitigationDegree, DetentionRenewalRecord, InvestigationProcedure, CaseNote, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog, LegalTask, ServiceTicket } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import CaseLinkedRequestNoticeModal from './CaseLinkedRequestNoticeModal';
+import DocumentViewerModal from './DocumentViewerModal';
 import { getFileFromIndexedDB, getProxiedUrl, downloadFile } from '../utils/fileStorage';
 import MultiUploadManager from './MultiUploadManager';
 import { CourtSelect } from '../utils/courts';
@@ -61,6 +62,13 @@ interface SmartCaseFileProps {
   requestsNotices?: RequestNoticeRecord[];
   agendaTickets?: AgendaTicket[];
   auditLogs?: AuditLog[];
+  tasks?: LegalTask[];
+  serviceTickets?: ServiceTicket[];
+  isArchivedView?: boolean;
+  hideActivityLog?: boolean;
+  onEditArchiveMeta?: () => void;
+  onRestoreArchivedCase?: () => void;
+  onDeleteArchivedCase?: () => void;
   onOpenLinkedRequestNotice?: (recordId: string, procedureType?: RequestNoticeProcedureType) => void;
   onSaveRequestNotice?: (record: RequestNoticeRecord, isEdit: boolean) => Promise<RequestNoticeRecord>;
   onUpdateRequestNoticeAttachments?: (
@@ -94,6 +102,13 @@ export default function SmartCaseFile({
   requestsNotices = [],
   agendaTickets = [],
   auditLogs = [],
+  tasks = [],
+  serviceTickets = [],
+  isArchivedView = false,
+  hideActivityLog = false,
+  onEditArchiveMeta,
+  onRestoreArchivedCase,
+  onDeleteArchivedCase,
   onOpenLinkedRequestNotice: _onOpenLinkedRequestNotice,
   onSaveRequestNotice,
   onUpdateRequestNoticeAttachments,
@@ -101,6 +116,7 @@ export default function SmartCaseFile({
   onUpdateAgendaTicketStatus,
   onDeleteAgendaTicket
 }: SmartCaseFileProps) {
+  const shouldHideActivityLog = Boolean(hideActivityLog || isArchivedView);
   const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'experts' | 'documents' | 'financials' | 'links' | 'ai' | 'timeline'>('overview');
   const [localCase, setLocalCase] = useState<Case>(caseData);
   const effStage = getEffectiveStageInfo(localCase);
@@ -123,8 +139,11 @@ export default function SmartCaseFile({
   useBackHandler(showDocsModal, () => setShowDocsModal(false));
   useBackHandler(showNoteModal, () => setShowNoteModal(false));
 
-  // Check if case is referred to experts
-  const isExpertCase = !!(localCase.isReferredToExperts || localCase.expertReferral?.isReferred);
+  useEffect(() => {
+    if (shouldHideActivityLog && activeTab === 'timeline') {
+      setActiveTab('overview');
+    }
+  }, [shouldHideActivityLog, activeTab]);
 
   const latestCaseRef = useRef<Case>(caseData);
 
@@ -135,27 +154,52 @@ export default function SmartCaseFile({
   }, [caseData]);
 
   // Filter sessions strictly belonging to this case exclusively by caseId
+  // In Archive View, preserve ALL historical sessions including detention renewals even if isInvestigationActive was closed.
   const caseSessions = useMemo(() => {
     const matched = sessions.filter(s => {
       if (!s || !localCase.id) return false;
       if (s.caseId !== localCase.id) return false;
-      if (!localCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) return false;
+      if (!isArchivedView && !localCase.isInvestigationActive && isExplicitDetentionSessionRecord(s)) return false;
       return true;
     });
     return deduplicateSessions(matched, [localCase])
       .sort((a, b) => (normalizeHearingDate(a.date) || a.date || '').localeCompare(normalizeHearingDate(b.date) || b.date || ''));
-  }, [sessions, localCase]);
+  }, [sessions, localCase, isArchivedView]);
+
+  // Check if case is referred to experts (or has recorded expert sessions in archive)
+  const isExpertCase = !!(
+    localCase.isReferredToExperts ||
+    localCase.expertReferral?.isReferred ||
+    (localCase.expertReferral?.sessions && localCase.expertReferral.sessions.length > 0) ||
+    caseSessions.some(isExpertSession)
+  );
 
   // Filter requests, announcements, and warnings strictly belonging to this case by caseId
   const linkedCaseRecords = useMemo(() => {
     return filterLinkedRequestsNoticesForCase(requestsNotices, localCase.id);
   }, [requestsNotices, localCase.id]);
 
-  // Real-time case-scoped audit logs subscription (ensures cross-device live sync across all views)
+  // Filter service tickets strictly linked to this case
+  const linkedServiceTickets = useMemo(() => {
+    const normalizedCaseId = String(localCase.id || '').trim();
+    if (!normalizedCaseId || !Array.isArray(serviceTickets)) return [];
+    return serviceTickets.filter(
+      (t) => Boolean(t) && t.linkedEntityType === 'case' && String(t.linkedEntityId || '').trim() === normalizedCaseId
+    );
+  }, [serviceTickets, localCase.id]);
+
+  // Filter tasks & follow-ups linked to this case
+  const linkedCaseTasks = useMemo(() => {
+    const normalizedCaseId = String(localCase.id || '').trim();
+    if (!normalizedCaseId || !Array.isArray(tasks)) return [];
+    return tasks.filter((t) => Boolean(t) && String(t.caseId || '').trim() === normalizedCaseId);
+  }, [tasks, localCase.id]);
+
+  // Real-time case-scoped audit logs subscription (skipped when activity log is hidden in Archive View)
   const [scopedCaseAuditLogs, setScopedCaseAuditLogs] = useState<AuditLog[]>([]);
 
   useEffect(() => {
-    if (!localCase?.id || !db) {
+    if (shouldHideActivityLog || !localCase?.id || !db) {
       setScopedCaseAuditLogs([]);
       return;
     }
@@ -179,24 +223,26 @@ export default function SmartCaseFile({
       setScopedCaseAuditLogs([]);
       return undefined;
     }
-  }, [localCase?.id]);
+  }, [localCase?.id, shouldHideActivityLog]);
 
   const mergedAuditLogs = useMemo(
-    () => mergeAuditLogsWithSources(auditLogs, scopedCaseAuditLogs),
-    [auditLogs, scopedCaseAuditLogs]
+    () => (shouldHideActivityLog ? [] : mergeAuditLogsWithSources(auditLogs, scopedCaseAuditLogs)),
+    [auditLogs, scopedCaseAuditLogs, shouldHideActivityLog]
   );
 
   const caseActivityItems = useMemo(
     () =>
-      buildCaseActivityFeed({
-        caseData: localCase,
-        auditLogs: mergedAuditLogs,
-        users,
-        caseSessions,
-        linkedRecords: linkedCaseRecords,
-        agendaTickets,
-      }),
-    [localCase, mergedAuditLogs, users, caseSessions, linkedCaseRecords, agendaTickets]
+      shouldHideActivityLog
+        ? []
+        : buildCaseActivityFeed({
+            caseData: localCase,
+            auditLogs: mergedAuditLogs,
+            users,
+            caseSessions,
+            linkedRecords: linkedCaseRecords,
+            agendaTickets,
+          }),
+    [shouldHideActivityLog, localCase, mergedAuditLogs, users, caseSessions, linkedCaseRecords, agendaTickets]
   );
 
   const handleUpdateCaseSynced = async (updated: Case) => {
@@ -255,7 +301,7 @@ export default function SmartCaseFile({
               <Scale className="w-7 h-7" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg md:text-xl font-black text-slate-100 flex items-center gap-1.5 flex-wrap">
                   <span className="text-amber-400">{localCase.clientName}</span>
                   <span className="text-slate-400 text-sm md:text-base font-normal">ضد</span>
@@ -264,6 +310,12 @@ export default function SmartCaseFile({
                 <span className="bg-amber-500/10 text-amber-400 text-[10px] md:text-xs font-bold px-2.5 py-0.5 rounded-full border border-amber-500/20">
                   {effStage.degreeLabel}
                 </span>
+                {(isArchivedView || localCase.isArchived) && (
+                  <span className="bg-emerald-500/15 text-emerald-300 text-[10px] md:text-xs font-black px-2.5 py-0.5 rounded-full border border-emerald-400/30 inline-flex items-center gap-1">
+                    <Archive className="w-3 h-3" />
+                    <span>ملف مؤرشف</span>
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>ملف مكتب رقم: <strong className="text-slate-200">{localCase.officeFileNo || 'غير محدد'}</strong></span>
@@ -294,7 +346,7 @@ export default function SmartCaseFile({
           </div>
 
           <div className="flex items-center gap-2 self-end md:self-center">
-            {localCase.isInvestigationActive && (
+            {(localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) && (
               <button
                 onClick={() => setShowDetentionModal(true)}
                 className="p-2 md:px-3 md:py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 hover:text-amber-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
@@ -373,13 +425,20 @@ export default function SmartCaseFile({
         <div className="bg-slate-50 border-b border-slate-200/80 px-4 flex items-center overflow-x-auto gap-2 no-print flex-shrink-0">
           {[
             { id: 'overview', label: 'ملف القضية', icon: FileText },
-            { id: 'sessions', label: 'الجلسات والقرارات', icon: Gavel },
+            { id: 'sessions', label: 'الجلسات والقرارات', icon: Gavel, badge: caseSessions.length },
             ...(isExpertCase ? [{ id: 'experts', label: 'الخبراء', icon: UserCheck }] : []),
-            { id: 'documents', label: 'الأوراق والمرفقات', icon: FilePlus },
+            { id: 'documents', label: 'الأوراق والمرفقات', icon: FilePlus, badge: (localCase.files || []).length },
             { id: 'financials', label: 'الماليات والأرصدة', icon: Coins },
-            { id: 'links', label: 'الطلبات والإعلانات والإنذارات', icon: Link2, badge: linkedCaseRecords.length },
+            {
+              id: 'links',
+              label: (isArchivedView || linkedServiceTickets.length > 0)
+                ? 'الطلبات والإعلانات والإنذارات والتذاكر'
+                : 'الطلبات والإعلانات والإنذارات',
+              icon: Link2,
+              badge: linkedCaseRecords.length + linkedServiceTickets.length
+            },
             { id: 'ai', label: 'المساعد القانوني AI', icon: Sparkles },
-            { id: 'timeline', label: 'سجل النشاط', icon: Activity, badge: caseActivityItems.length }
+            ...(!shouldHideActivityLog ? [{ id: 'timeline', label: 'سجل النشاط', icon: Activity, badge: caseActivityItems.length }] : [])
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -420,11 +479,18 @@ export default function SmartCaseFile({
                   users={users} 
                   currentUser={currentUser}
                   clients={clients}
+                  linkedCaseTasks={linkedCaseTasks}
+                  isArchivedView={isArchivedView}
+                  onEditArchiveMeta={onEditArchiveMeta}
+                  onRestoreArchivedCase={onRestoreArchivedCase}
+                  onDeleteArchivedCase={onDeleteArchivedCase}
                   onUpdate={handleUpdateCaseSynced}
                   onNavigateTab={(t) => setActiveTab(t)}
                   logAction={logAction}
                   onOpenDetentionModal={() => {
-                    if (localCase.isInvestigationActive) setShowDetentionModal(true);
+                    if (localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) {
+                      setShowDetentionModal(true);
+                    }
                   }}
                   onOpenNoteModal={() => setShowNoteModal(true)}
                 />
@@ -432,6 +498,7 @@ export default function SmartCaseFile({
               {activeTab === 'sessions' && (
                 <SessionsTab 
                   localCase={localCase} 
+                  isArchivedView={isArchivedView}
                   setLocalCase={(val) => {
                     if (typeof val === 'function') {
                       setLocalCase(prev => {
@@ -453,7 +520,9 @@ export default function SmartCaseFile({
                   onUpdateCase={handleUpdateCaseSynced}
                   logAction={logAction}
                   onOpenDetentionModal={() => {
-                    if (localCase.isInvestigationActive) setShowDetentionModal(true);
+                    if (localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) {
+                      setShowDetentionModal(true);
+                    }
                   }}
                 />
               )}
@@ -486,6 +555,9 @@ export default function SmartCaseFile({
                 <CaseLinksTab
                   linkedRecords={linkedCaseRecords}
                   agendaTickets={agendaTickets}
+                  serviceTickets={linkedServiceTickets}
+                  currentUser={currentUser}
+                  caseData={localCase}
                   onOpenRecord={(record) => {
                     savedLinksScrollTopRef.current = contentScrollRef.current?.scrollTop ?? 0;
                     setSelectedLinkedRecord({
@@ -498,7 +570,7 @@ export default function SmartCaseFile({
               {activeTab === 'ai' && (
                 <AiAssistantTab localCase={localCase} />
               )}
-              {activeTab === 'timeline' && (
+              {!shouldHideActivityLog && activeTab === 'timeline' && (
                 <TimelineTab
                   localCase={localCase}
                   activityItems={caseActivityItems}
@@ -523,9 +595,9 @@ export default function SmartCaseFile({
       )}
 
       {/* Structured Detention Renewals Modal */}
-      {showDetentionModal && localCase.isInvestigationActive && (
+      {showDetentionModal && (localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) && (
         <DetentionRenewalsModal
-          isOpen={showDetentionModal && !!localCase.isInvestigationActive}
+          isOpen={showDetentionModal && !!(localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0))}
           onClose={() => setShowDetentionModal(false)}
           caseData={localCase}
           onUpdateCase={handleUpdateCaseSynced}
@@ -619,6 +691,11 @@ function OverviewTab({
   users, 
   currentUser,
   clients = [],
+  linkedCaseTasks = [],
+  isArchivedView = false,
+  onEditArchiveMeta,
+  onRestoreArchivedCase,
+  onDeleteArchivedCase,
   onUpdate,
   onNavigateTab,
   logAction,
@@ -629,6 +706,11 @@ function OverviewTab({
   users: AppUser[]; 
   currentUser: AppUser;
   clients?: Client[];
+  linkedCaseTasks?: LegalTask[];
+  isArchivedView?: boolean;
+  onEditArchiveMeta?: () => void;
+  onRestoreArchivedCase?: () => void;
+  onDeleteArchivedCase?: () => void;
   onUpdate: (val: Case) => Promise<void>;
   onNavigateTab?: (tab: string) => void;
   logAction: (act: string, det: string, caseOverride?: Case) => Promise<void>;
@@ -1171,7 +1253,80 @@ function OverviewTab({
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-      
+
+      {/* Archive Metadata & Actions Banner (for archived cases) */}
+      {(isArchivedView || localCase.isArchived) && (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-emerald-200/70 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600/15 border border-emerald-600/30 text-emerald-800 flex items-center justify-center shrink-0">
+                <Archive className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xs sm:text-sm font-black text-emerald-950">بيانات الأرشفة والحفظ النهائي للملف</h3>
+                <p className="text-[11px] text-emerald-700 font-semibold">
+                  ملف محفوظ في الأرشيف مع الاحتفاظ بكافة الإجراءات والجلسات والمستندات دون تغيير
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onEditArchiveMeta && (
+                <button
+                  type="button"
+                  onClick={onEditArchiveMeta}
+                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs transition-all active:scale-95"
+                >
+                  <Edit className="w-3.5 h-3.5" />
+                  <span>تعديل بيانات الأرشفة</span>
+                </button>
+              )}
+              {onRestoreArchivedCase && (
+                <button
+                  type="button"
+                  onClick={onRestoreArchivedCase}
+                  className="px-3 py-1.5 bg-white hover:bg-amber-50 text-amber-800 border border-amber-300 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>استعادة للنشطة</span>
+                </button>
+              )}
+              {onDeleteArchivedCase && (
+                <button
+                  type="button"
+                  onClick={onDeleteArchivedCase}
+                  className="px-3 py-1.5 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف من الأرشيف</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="bg-white/90 border border-emerald-200/70 rounded-xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block">تاريخ الأرشفة</span>
+              <strong className="text-slate-900 font-mono mt-0.5 block">{localCase.archiveDate || 'غير مدون'}</strong>
+            </div>
+            <div className="bg-white/90 border border-emerald-200/70 rounded-xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block">سبب الأرشفة والغلق</span>
+              <strong className="text-emerald-800 mt-0.5 block">{localCase.archiveReason || 'مغلق / مؤرشف'}</strong>
+            </div>
+            <div className="bg-white/90 border border-emerald-200/70 rounded-xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block">رقم ملف المكتب بالأرشيف</span>
+              <strong className="text-amber-800 font-mono mt-0.5 block">{localCase.officeFileNo || 'غير مدون'}</strong>
+            </div>
+          </div>
+
+          {localCase.archiveNotes && (
+            <div className="bg-white/90 border border-emerald-200/70 rounded-xl p-3 text-xs text-slate-700 leading-relaxed">
+              <span className="font-black text-emerald-950 ml-1">ملاحظات وتقرير الحفظ الختامي:</span>
+              <span>{localCase.archiveNotes}</span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Grid of Main Stats cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs flex items-center gap-4">
@@ -1201,7 +1356,7 @@ function OverviewTab({
           <div className="p-3 bg-rose-500/10 text-rose-600 rounded-xl"><DollarSign className="w-5 h-5" /></div>
           <div>
             <h4 className="text-[10px] text-slate-400 font-bold">الرصيد المالي المتبقي</h4>
-            <p className="text-xs font-black text-rose-600 mt-1">{localCase.totalFees - localCase.paidFees} ج.م.</p>
+            <p className="text-xs font-black text-rose-600 mt-1">{(localCase.totalFees || 0) - (localCase.paidFees || 0)} ج.م.</p>
           </div>
         </div>
       </div>
@@ -1211,18 +1366,39 @@ function OverviewTab({
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
             <FileText className="w-4 h-4 text-amber-500" />
-            تفاصيل وموضوع الدعوى القضائية
+            تفاصيل وموضوع الدعوى القضائية والأطراف
           </h3>
         </div>
 
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-3.5 bg-slate-50 p-4 rounded-2xl border border-slate-100">
-              <h4 className="text-xs font-black text-amber-600 border-b border-amber-100 pb-1.5">⚖️ الموقف القضائي والأطراف</h4>
+              <h4 className="text-xs font-black text-amber-600 border-b border-amber-100 pb-1.5">⚖️ الموقف القضائي ودرجات التقاضي</h4>
               <div className="text-xs space-y-2 text-slate-700">
                 <p><strong>موضوع الدعوى:</strong> {localCase.subject || 'لم يدون موضوع الدعوى القضائية بعد.'}</p>
                 <p><strong>درجة التقاضي الحالية:</strong> {effStage.degreeLabel || 'غير محدد'}</p>
                 <p><strong>نوع القضية:</strong> {localCase.type || 'غير محدد'}</p>
+                {localCase.caseNumberFirstInstance && (
+                  <p>
+                    <strong>أول درجة:</strong> {localCase.caseNumberFirstInstance} لسنة {localCase.caseYearFirstInstance}
+                    {localCase.courtFirstInstance ? ` — ${localCase.courtFirstInstance}` : ''}
+                    {localCase.circuitFirstInstance ? ` (${localCase.circuitFirstInstance})` : ''}
+                  </p>
+                )}
+                {localCase.caseNumberSecondInstance && (
+                  <p>
+                    <strong>الاستئناف:</strong> {localCase.caseNumberSecondInstance} لسنة {localCase.caseYearSecondInstance || ''}
+                    {localCase.courtSecondInstance ? ` — ${localCase.courtSecondInstance}` : ''}
+                    {localCase.circuitSecondInstance ? ` (${localCase.circuitSecondInstance})` : ''}
+                  </p>
+                )}
+                {localCase.cassationNumber && (
+                  <p>
+                    <strong>النقض:</strong> {localCase.cassationNumber} لسنة {localCase.cassationYear || ''}
+                    {localCase.courtCassation ? ` — ${localCase.courtCassation}` : ''}
+                    {localCase.circuitCassation ? ` (${localCase.circuitCassation})` : ''}
+                  </p>
+                )}
                 {localCase.type === 'جنايات' && localCase.totalCaseNumber && (
                   <p className="bg-amber-50 text-amber-950 px-2.5 py-1.5 rounded-xl border border-amber-200/80 font-medium">
                     <strong>الرقم الكلي (محكمة الجنايات):</strong>{' '}
@@ -1243,26 +1419,61 @@ function OverviewTab({
                     {localCase.misdemeanorYear && <span className="mr-1">لسنة <span className="font-mono font-black">{localCase.misdemeanorYear}</span></span>}
                   </p>
                 )}
-                <p><strong>الموكل الرئيسي:</strong> {localCase.clientName}</p>
-                <p><strong>الخصم الحالي:</strong> {localCase.opponent?.name || 'غير متوفر'}</p>
-                {localCase.opponent?.lawyer && <p><strong>محامي الخصم:</strong> {localCase.opponent.lawyer}</p>}
-                {localCase.opponent?.phone && <p><strong>هاتف الخصم:</strong> {localCase.opponent.phone}</p>}
+                {localCase.enforcementNumber && (
+                  <p><strong>رقم الحصر / التنفيذ:</strong> <span className="font-mono font-bold">{localCase.enforcementNumber}</span></p>
+                )}
               </div>
             </div>
 
             <div className="space-y-3.5 bg-slate-50 p-4 rounded-2xl border border-slate-100">
-              <h4 className="text-xs font-black text-amber-600 border-b border-amber-100 pb-1.5">🏢 هيئة ومقر المحكمة</h4>
+              <h4 className="text-xs font-black text-amber-600 border-b border-amber-100 pb-1.5">🏢 هيئة ومقر المحكمة وأطراف الدعوى</h4>
               <div className="text-xs space-y-2 text-slate-700">
                 <p><strong>جهة المحكمة:</strong> {localCase.court || 'غير محدد'}</p>
                 <p><strong>الدائرة:</strong> {localCase.circuit || 'غير محدد'}</p>
                 <p><strong>هيئة المحكمة (القضاة):</strong> {(localCase as any).courtBench || 'غير محدد'}</p>
                 <p><strong>المحامي المسؤول بالملف:</strong> {users.find(u => u.id === localCase.assignedLawyerId)?.fullName || 'لم يتم تحديد مسؤول'}</p>
               </div>
+
+              {/* Full Clients & Opponents list */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/80">
+                <div className="bg-white border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                  <span className="text-[10px] font-black text-emerald-700 block">الموكلون ({(localCase.clientsList && localCase.clientsList.length > 0 ? localCase.clientsList : [{ name: localCase.clientName, role: 'موكل' }]).length})</span>
+                  {(localCase.clientsList && localCase.clientsList.length > 0
+                    ? localCase.clientsList
+                    : [{ name: localCase.clientName, role: 'موكل' }]
+                  ).map((cl, idx) => (
+                    <div key={cl.id || idx} className="text-[11px] text-slate-700 border-b last:border-0 border-slate-100 pb-1 last:pb-0">
+                      <span className="font-black text-slate-900">{cl.name}</span>
+                      {cl.role && <span className="text-amber-700 font-bold mr-1">({cl.role})</span>}
+                      {cl.phone && <span className="block text-[10px] text-slate-500 font-mono" dir="ltr">{cl.phone}</span>}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                  <span className="text-[10px] font-black text-rose-700 block">الخصوم ({(localCase.opponentsList && localCase.opponentsList.length > 0 ? localCase.opponentsList : [localCase.opponent]).filter(Boolean).length})</span>
+                  {(localCase.opponentsList && localCase.opponentsList.length > 0
+                    ? localCase.opponentsList
+                    : localCase.opponent ? [localCase.opponent] : []
+                  ).map((op, idx) => (
+                    <div key={op.id || idx} className="text-[11px] text-slate-700 border-b last:border-0 border-slate-100 pb-1 last:pb-0">
+                      <span className="font-black text-slate-900">{op.name}</span>
+                      {op.role && <span className="text-rose-700 font-bold mr-1">({op.role})</span>}
+                      {op.address && <span className="block text-[10px] text-slate-500">{op.address}</span>}
+                      {op.lawyer && <span className="block text-[10px] text-slate-600">محامي الخصم: {op.lawyer}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Investigation Stage Section (مرحلة التحقيق والتجديد لدى النيابة العامة) */}
-          {!!localCase.isInvestigationActive && (
+          {(!!localCase.isInvestigationActive ||
+            (isArchivedView &&
+              ((localCase.detentionRenewals?.length || 0) > 0 ||
+                (localCase.investigationProcedures?.length || 0) > 0 ||
+                !!localCase.investigationNumber))) && (
             <div className="bg-amber-50/40 border border-amber-200/80 rounded-2xl p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200/60 pb-2.5">
                 <h4 className="text-xs font-black text-amber-900 flex items-center gap-1.5">
@@ -1531,6 +1742,101 @@ function OverviewTab({
               </div>
             )}
           </div>
+
+          {/* Linked Tasks & Follow-ups Section (التكليفات والمتابعات المرتبطة بالقضية) */}
+          {(linkedCaseTasks.length > 0 || isArchivedView) && (
+            <div className="p-4 sm:p-5 bg-slate-50 border border-slate-200/80 rounded-2xl shadow-xs space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-200">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-slate-900 text-amber-400 flex items-center justify-center">
+                    <ClipboardList className="w-4 h-4" />
+                  </div>
+                  <h4 className="text-xs sm:text-sm font-black text-slate-900">
+                    التكليفات والمتابعات المرتبطة بالقضية
+                  </h4>
+                  <span className="bg-slate-200 text-slate-800 text-[10px] font-black px-2 py-0.5 rounded-full">
+                    {linkedCaseTasks.length}
+                  </span>
+                </div>
+              </div>
+
+              {linkedCaseTasks.length === 0 ? (
+                <div className="p-4 text-center text-slate-400 text-xs bg-white rounded-xl border border-dashed border-slate-200">
+                  لا توجد تكليفات أو متابعات مسجلة ومرتبطة بهذه القضية.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {linkedCaseTasks.map((task) => (
+                    <div key={task.id} className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2 shadow-2xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-mono font-black bg-slate-900 text-amber-400 px-2 py-0.5 rounded-md">
+                            {task.taskNumber}
+                          </span>
+                          <span className="text-xs font-black text-slate-900">{task.title}</span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                            {task.type}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                            task.status === 'مكتملة'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : task.status === 'ملغاة'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                          }`}>
+                            {task.status}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500">الأولوية: {task.priority}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                        <span>المكلف بالتنفيذ: <strong className="text-slate-800">{task.assignedToName || 'غير محدد'}</strong></span>
+                        {task.executionDate && (
+                          <span>تاريخ التنفيذ: <strong className="font-mono text-slate-800">{task.executionDate}</strong></span>
+                        )}
+                        {task.dueDate && (
+                          <span>الموعد المستهدف: <strong className="font-mono text-slate-800">{task.dueDate}</strong></span>
+                        )}
+                      </div>
+
+                      {task.description && (
+                        <p className="text-xs text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100 leading-relaxed">
+                          {task.description}
+                        </p>
+                      )}
+
+                      {task.notes && (
+                        <p className="text-[11px] text-amber-900 bg-amber-50/60 p-2 rounded-lg border border-amber-100">
+                          <strong>ملاحظات التكليف:</strong> {task.notes}
+                        </p>
+                      )}
+
+                      {Array.isArray(task.followUps) && task.followUps.length > 0 && (
+                        <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                          <span className="text-[10px] font-black text-slate-500 block">سجل المتابعات ({task.followUps.length}):</span>
+                          {task.followUps.map((fu, fIdx) => (
+                            <div key={fu.id || fIdx} className="text-[11px] bg-emerald-50/50 border border-emerald-100 rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2">
+                              <div>
+                                <span className="font-bold text-emerald-900">{fu.username || 'عضو الفريق'}: </span>
+                                {fu.action && <span className="font-semibold text-emerald-800">{fu.action}{fu.notes ? ' — ' : ''}</span>}
+                                {fu.notes && <span className="text-slate-700">{fu.notes}</span>}
+                              </div>
+                              {(fu.date || fu.time) && (
+                                <span className="text-[10px] text-slate-400 font-mono shrink-0">{fu.date}{fu.time ? ` ${fu.time}` : ''}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2966,6 +3272,7 @@ function OverviewTab({
 // ======================== SUB COMPONENT: SESSIONS TAB ========================
 function SessionsTab({ 
   localCase, 
+  isArchivedView = false,
   caseSessions, 
   users, 
   currentUser,
@@ -2978,6 +3285,7 @@ function SessionsTab({
   onOpenDetentionModal
 }: { 
   localCase: Case; 
+  isArchivedView?: boolean;
   setLocalCase?: React.Dispatch<React.SetStateAction<Case>>;
   caseSessions: HearingSession[]; 
   users: AppUser[];
@@ -3138,7 +3446,7 @@ function SessionsTab({
           جلسات ومواعيد المحاكمة ({caseSessions.length})
         </h3>
         <div className="flex items-center gap-2">
-          {localCase.isInvestigationActive && (
+          {(localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) && (
             <button
               type="button"
               onClick={() => onOpenDetentionModal?.()}
@@ -3774,6 +4082,43 @@ function SessionsTab({
           </div>
         )}
       </div>
+
+      {/* Historical Detention Renewals & Expert Sessions fallback if any records exist on case object */}
+      {isArchivedView && Array.isArray(localCase.detentionRenewals) && localCase.detentionRenewals.length > 0 && (
+        <div className="bg-rose-50/40 border border-rose-200 rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 border-b border-rose-200/70 pb-2">
+            <h4 className="text-xs font-black text-rose-950 flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-rose-700" />
+              <span>سجل قرارات جلسات تجديد الحبس الاحتياطي ({localCase.detentionRenewals.length})</span>
+            </h4>
+          </div>
+          <div className="space-y-2">
+            {localCase.detentionRenewals.map((ren, rIdx) => (
+              <div key={ren.id || rIdx} className="bg-white border border-rose-200/70 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-rose-900 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                      📅 {ren.date || ren.renewalDate}
+                    </span>
+                    <span className="font-bold text-slate-700">{ren.authority || 'جهة التجديد'}</span>
+                    {ren.court && <span className="text-slate-500">• {ren.court}{ren.circuit ? ` / ${ren.circuit}` : ''}</span>}
+                  </div>
+                  <p className="font-black text-slate-900">
+                    القرار: <span className="text-rose-800">{ren.decision || 'تجديد حبس'}</span>
+                    {(ren.duration || ren.durationDays) ? ` (${ren.duration || `${ren.durationDays} يوم`})` : ''}
+                  </p>
+                  {ren.notes && <p className="text-[11px] text-slate-600">{ren.notes}</p>}
+                </div>
+                {ren.nextRenewalDate && (
+                  <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-mono shrink-0">
+                    التجديد التالي: {ren.nextRenewalDate}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -3794,6 +4139,7 @@ function DocumentsTab({
 }) {
 
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [previewingFile, setPreviewingFile] = useState<CaseFile | null>(null);
 
   const logSmartCaseDocView = (file: CaseFile) => {
     if (!file || !currentUser) return;
@@ -3813,38 +4159,32 @@ function DocumentsTab({
     ).catch(() => {});
   };
 
-  // Direct access to open file via current Proxy without intermediate modal or download
-  const handleOpenFile = (file: CaseFile) => {
+  const resolveRawStorageUrl = (file: CaseFile): string => {
+    const candidate = file.downloadURL || file.fileUrl || (file as any).storagePath || '';
+    return candidate === '#' ? '' : candidate;
+  };
+
+  const resolveDirectProxyUrl = (file: CaseFile): string => {
+    const rawUrl = resolveRawStorageUrl(file);
+    if (!rawUrl) return '';
+    if (
+      rawUrl.startsWith('http://') ||
+      rawUrl.startsWith('https://') ||
+      rawUrl.startsWith('uploads/') ||
+      rawUrl.startsWith('/uploads/')
+    ) {
+      return getProxiedUrl(rawUrl);
+    }
+    if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
+      return rawUrl;
+    }
+    return '';
+  };
+
+  // Preview directly inside DocumentViewerModal using original cloud storage URLs / IndexedDB
+  const handlePreviewFile = (file: CaseFile) => {
     if (!file) return;
-    logSmartCaseDocView(file);
-    const rawUrl = file.downloadURL || file.fileUrl;
-    if (rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
-      const proxyUrl = getProxiedUrl(rawUrl);
-      window.open(proxyUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (rawUrl && (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:'))) {
-      window.open(rawUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (file.id) {
-      getFileFromIndexedDB(file.id).then(blob => {
-        if (blob) {
-          const blobUrl = URL.createObjectURL(blob);
-          window.open(blobUrl, '_blank', 'noopener,noreferrer');
-        } else if (rawUrl) {
-          window.open(getProxiedUrl(rawUrl), '_blank', 'noopener,noreferrer');
-        }
-      }).catch(() => {
-        if (rawUrl) {
-          window.open(getProxiedUrl(rawUrl), '_blank', 'noopener,noreferrer');
-        }
-      });
-      return;
-    }
-    if (rawUrl) {
-      window.open(getProxiedUrl(rawUrl), '_blank', 'noopener,noreferrer');
-    }
+    setPreviewingFile(file);
   };
 
   // Safe native file download with verified filename
@@ -3913,18 +4253,15 @@ function DocumentsTab({
                 isWord ? { label: 'WORD', bg: 'bg-blue-50 text-blue-700 border-blue-200/60', color: 'bg-blue-500' } :
                 { label: 'IMAGE', bg: 'bg-emerald-50 text-emerald-700 border-emerald-200/60', color: 'bg-emerald-500' };
 
-              const rawUrl = file.downloadURL || file.fileUrl;
-              const directProxyUrl = rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) 
-                ? getProxiedUrl(rawUrl) 
-                : (rawUrl && (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) ? rawUrl : '');
+              const directProxyUrl = resolveDirectProxyUrl(file);
 
               return (
                 <div 
                   key={file.id || fileName} 
-                  onClick={() => handleOpenFile(file)}
+                  onClick={() => handlePreviewFile(file)}
                   className="bg-white border border-slate-200 hover:border-amber-400 hover:shadow-md rounded-2xl p-4 shadow-xs transition-all duration-200 flex flex-col justify-between relative overflow-hidden group text-right cursor-pointer"
                   dir="rtl"
-                  title="اضغط لفتح المستند مباشرة عبر البروكسي"
+                  title="اضغط لمعاينة وفتح المستند"
                 >
                   {/* Left status accent strip matching file type */}
                   <div className={`absolute top-0 bottom-0 right-0 w-1 ${formatConfig.color}`} />
@@ -3933,25 +4270,9 @@ function DocumentsTab({
                     {/* Header: name + format badge */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="truncate flex-1">
-                        {directProxyUrl ? (
-                          <a
-                            href={directProxyUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              logSmartCaseDocView(file);
-                            }}
-                            className="text-[11px] font-black text-slate-950 hover:text-amber-600 truncate block transition-colors"
-                            title={fileName}
-                          >
-                            📄 {fileName}
-                          </a>
-                        ) : (
-                          <h6 className="text-[11px] font-black text-slate-950 hover:text-amber-600 truncate transition-colors" title={fileName}>
-                            📄 {fileName}
-                          </h6>
-                        )}
+                        <h6 className="text-[11px] font-black text-slate-950 hover:text-amber-600 truncate transition-colors" title={fileName}>
+                          📄 {fileName}
+                        </h6>
                       </div>
                       <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border leading-none ${formatConfig.bg}`}>
                         {formatConfig.label}
@@ -3988,8 +4309,20 @@ function DocumentsTab({
                   </div>
 
                   {/* Card Actions */}
-                  <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2.5 mt-3 pr-2">
-                    {directProxyUrl ? (
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2.5 mt-3 pr-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePreviewFile(file);
+                      }}
+                      className="px-2.5 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 hover:text-amber-300 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
+                      title="معاينة المستند داخل النافذة"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>معاينة</span>
+                    </button>
+                    {directProxyUrl && (
                       <a
                         href={directProxyUrl}
                         target="_blank"
@@ -3998,25 +4331,12 @@ function DocumentsTab({
                           e.stopPropagation();
                           logSmartCaseDocView(file);
                         }}
-                        className="px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 hover:text-amber-300 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
-                        title="فتح المستند مباشرة عبر البروكسي دون وسيط"
+                        className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95"
+                        title="فتح المستند عبر رابط التخزين الأصلي"
                       >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>فتح المستند</span>
+                        <ExternalLink className="w-3 h-3" />
+                        <span>فتح</span>
                       </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenFile(file);
-                        }}
-                        className="px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 hover:text-amber-300 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
-                        title="فتح المستند مباشرة عبر البروكسي دون وسيط"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>فتح المستند</span>
-                      </button>
                     )}
                     <button
                       type="button"
@@ -4025,7 +4345,7 @@ function DocumentsTab({
                         handleDownloadFile(file);
                       }}
                       disabled={downloadingId === (file.id || file.name)}
-                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 hover:text-slate-950 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 hover:text-slate-950 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
                       title="تحميل المستند إلى جهازك مباشرة"
                     >
                       {downloadingId === (file.id || file.name) ? (
@@ -4057,6 +4377,22 @@ function DocumentsTab({
           </div>
         )}
       </div>
+
+      {previewingFile && (
+        <DocumentViewerModal
+          file={previewingFile}
+          onClose={() => setPreviewingFile(null)}
+          caseData={localCase}
+          currentUser={currentUser}
+          entityContext={{
+            module: 'المستندات',
+            entityType: 'case_file',
+            entityId: previewingFile.id || localCase.id,
+            entityLabel: `${previewingFile.name} — ${getCaseDisplayLabel(localCase)}`,
+            caseId: localCase.id
+          }}
+        />
+      )}
     </motion.div>
   );
 }
@@ -4274,27 +4610,41 @@ function FinancialsTab({
 function CaseLinksTab({
   linkedRecords,
   agendaTickets,
+  serviceTickets = [],
+  currentUser,
+  caseData,
   onOpenRecord
 }: {
   linkedRecords: RequestNoticeRecord[];
   agendaTickets: AgendaTicket[];
+  serviceTickets?: ServiceTicket[];
+  currentUser?: AppUser;
+  caseData?: Case;
   onOpenRecord: (record: RequestNoticeRecord) => void;
 }) {
-  const [typeFilter, setTypeFilter] = useState<'all' | RequestNoticeProcedureType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | RequestNoticeProcedureType | 'ticket'>('all');
+  const [previewingTicketAttachment, setPreviewingTicketAttachment] = useState<any | null>(null);
 
   const counts = useMemo(() => {
     return {
-      all: linkedRecords.length,
+      all: linkedRecords.length + serviceTickets.length,
       requests: linkedRecords.filter((r) => r.procedureType === 'طلب').length,
       announcements: linkedRecords.filter((r) => r.procedureType === 'إعلان').length,
-      warnings: linkedRecords.filter((r) => r.procedureType === 'إنذار').length
+      warnings: linkedRecords.filter((r) => r.procedureType === 'إنذار').length,
+      tickets: serviceTickets.length
     };
-  }, [linkedRecords]);
+  }, [linkedRecords, serviceTickets]);
 
   const filteredRecords = useMemo(() => {
+    if (typeFilter === 'ticket') return [];
     if (typeFilter === 'all') return linkedRecords;
     return linkedRecords.filter((r) => r.procedureType === typeFilter);
   }, [linkedRecords, typeFilter]);
+
+  const filteredTickets = useMemo(() => {
+    if (typeFilter !== 'all' && typeFilter !== 'ticket') return [];
+    return serviceTickets;
+  }, [serviceTickets, typeFilter]);
 
   const getTypeStyle = (procedureType: RequestNoticeProcedureType) => {
     if (procedureType === 'طلب') {
@@ -4325,13 +4675,13 @@ function CaseLinksTab({
   };
 
   const getStatusBadgeStyle = (status: string) => {
-    if (['تم القبول', 'تم الفصل فيه', 'تم الإعلان'].includes(status)) {
+    if (['تم القبول', 'تم الفصل فيه', 'تم الإعلان', 'تم التنفيذ', 'تم الحجز'].includes(status)) {
       return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     }
-    if (['تم التقديم', 'تم الاستلام'].includes(status)) {
+    if (['تم التقديم', 'تم الاستلام', 'قيد التنفيذ'].includes(status)) {
       return 'bg-sky-50 text-sky-700 border-sky-200';
     }
-    if (['تم الرفض', 'لم يتم الإعلان'].includes(status)) {
+    if (['تم الرفض', 'لم يتم الإعلان', 'ملغاة'].includes(status)) {
       return 'bg-rose-50 text-rose-700 border-rose-200';
     }
     return 'bg-amber-50 text-amber-800 border-amber-200';
@@ -4346,9 +4696,9 @@ function CaseLinksTab({
             <Link2 className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-sm font-black text-slate-900">الطلبات والإعلانات والإنذارات</h3>
+            <h3 className="text-sm font-black text-slate-900">الطلبات والإعلانات والإنذارات والتذاكر</h3>
             <p className="text-[11px] text-slate-500 font-semibold mt-0.5">
-              عرض مباشر لكافة الطلبات والإعلانات والإنذارات المرتبطة بملف هذه القضية
+              عرض مباشر لكافة الطلبات والإعلانات والإنذارات والتذاكر المرتبطة بملف هذه القضية
             </p>
           </div>
         </div>
@@ -4358,7 +4708,8 @@ function CaseLinksTab({
             { key: 'all', label: 'الكل', count: counts.all, activeClass: 'bg-slate-900 text-white border-slate-900' },
             { key: 'طلب', label: 'الطلبات', count: counts.requests, activeClass: 'bg-blue-600 text-white border-blue-600' },
             { key: 'إعلان', label: 'الإعلانات', count: counts.announcements, activeClass: 'bg-amber-600 text-white border-amber-600' },
-            { key: 'إنذار', label: 'الإنذارات', count: counts.warnings, activeClass: 'bg-rose-600 text-white border-rose-600' }
+            { key: 'إنذار', label: 'الإنذارات', count: counts.warnings, activeClass: 'bg-rose-600 text-white border-rose-600' },
+            { key: 'ticket', label: 'التذاكر', count: counts.tickets, activeClass: 'bg-emerald-600 text-white border-emerald-600' }
           ].map((item) => {
             const isSelected = typeFilter === item.key;
             return (
@@ -4384,19 +4735,21 @@ function CaseLinksTab({
         </div>
       </div>
 
-      {/* Linked Records List */}
-      {filteredRecords.length === 0 ? (
+      {/* Linked Records & Service Tickets List */}
+      {filteredRecords.length === 0 && filteredTickets.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
             <Link2 className="w-6 h-6" />
           </div>
           <p className="text-sm font-black text-slate-700">
             {typeFilter === 'all'
-              ? 'لا توجد طلبات أو إعلانات أو إنذارات مرتبطة بهذه القضية حتى الآن'
+              ? 'لا توجد طلبات أو إعلانات أو إنذارات أو تذاكر مرتبطة بهذه القضية حتى الآن'
+              : typeFilter === 'ticket'
+              ? 'لا توجد تذاكر مرتبطة بهذه القضية'
               : `لا توجد سجلات من نوع «${typeFilter}» مرتبطة بهذه القضية`}
           </p>
           <p className="text-xs text-slate-500 font-semibold">
-            عند ربط أي طلب أو إعلان أو إنذار بهذه القضية من قسم «الطلبات والإعلانات والإنذارات»، سيظهر هنا تلقائياً.
+            عند ربط أي طلب أو إعلان أو إنذار أو تذكرة بهذه القضية من قسم «الطلبات والإعلانات والإنذارات»، سيظهر هنا تلقائياً.
           </p>
         </div>
       ) : (
@@ -4543,7 +4896,119 @@ function CaseLinksTab({
               </div>
             );
           })}
+
+          {/* Linked Service Tickets (التذاكر المرتبطة بالقضية) */}
+          {filteredTickets.map((ticket) => (
+            <div
+              key={ticket.id}
+              className="bg-white rounded-2xl border border-emerald-200 hover:border-emerald-300 shadow-xs overflow-hidden transition-all"
+            >
+              <div className="h-1 w-full bg-emerald-600" />
+              <div className="p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-black bg-emerald-50 text-emerald-800 border-emerald-200">
+                      <Ticket className="w-3.5 h-3.5" />
+                      <span>تذكرة ({ticket.ticketType})</span>
+                    </span>
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold font-mono">
+                      رقم: {ticket.ticketNumber}
+                    </span>
+                    <span className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-black ${getStatusBadgeStyle(ticket.status)}`}>
+                      {ticket.status}
+                    </span>
+                  </div>
+                  {(ticket.executionDate || ticket.executionTime) && (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 font-bold shrink-0">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span>موعد التنفيذ:</span>
+                      <span className="text-slate-800 font-mono">
+                        {ticket.executionDate || 'غير محدد'}
+                        {ticket.executionTime ? ` (${ticket.executionTime})` : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <h4 className="text-sm font-black text-slate-900 leading-snug">{ticket.title}</h4>
+                  {ticket.details && (
+                    <p className="text-xs text-slate-600 font-medium leading-relaxed">{ticket.details}</p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 font-semibold">
+                  {ticket.competentAuthority && (
+                    <span>الجهة المختصة: <strong className="text-slate-800">{ticket.competentAuthority}</strong></span>
+                  )}
+                  {ticket.assigneeName && (
+                    <span>المسؤول عن التنفيذ: <strong className="text-slate-800">{ticket.assigneeName}</strong></span>
+                  )}
+                </div>
+
+                {ticket.notes && (
+                  <div className="bg-amber-50/50 border border-amber-200/70 rounded-xl p-3 space-y-1">
+                    <span className="text-[11px] font-black text-amber-900 flex items-center gap-1.5">
+                      <MessageSquare className="w-3.5 h-3.5 text-amber-600" />
+                      <span>ملاحظات التذكرة</span>
+                    </span>
+                    <p className="text-xs text-slate-700 font-medium leading-relaxed">{ticket.notes}</p>
+                  </div>
+                )}
+
+                {Array.isArray(ticket.attachments) && ticket.attachments.length > 0 && (
+                  <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-2">
+                    <span className="text-[11px] font-black text-slate-700 flex items-center gap-1.5">
+                      <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+                      <span>مرفقات التذكرة ({ticket.attachments.length})</span>
+                    </span>
+                    <div className="space-y-1.5">
+                      {ticket.attachments.map((att) => (
+                        <div key={att.id} className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-slate-800 truncate">{att.name}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewingTicketAttachment(att)}
+                              className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-amber-400 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>معاينة</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadFile(att)}
+                              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>تنزيل</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
+      )}
+
+      {previewingTicketAttachment && (
+        <DocumentViewerModal
+          file={previewingTicketAttachment}
+          onClose={() => setPreviewingTicketAttachment(null)}
+          caseData={caseData}
+          currentUser={currentUser}
+          entityContext={{
+            module: 'الطلبات والإعلانات والإنذارات',
+            entityType: 'service_ticket_attachment',
+            entityId: previewingTicketAttachment.id,
+            entityLabel: previewingTicketAttachment.name,
+            caseId: caseData?.id
+          }}
+        />
       )}
     </motion.div>
   );

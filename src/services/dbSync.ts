@@ -20,6 +20,7 @@ import type {
   AgendaTicket,
   AgendaTicketStatus,
   AuditLog,
+  Client,
   RequestNoticeAttachment,
   RequestNoticeProcedureType,
   RequestNoticeRecord,
@@ -254,6 +255,49 @@ export async function updateFirestoreDoc(collectionName: string, docId: string, 
   } catch (error) {
     console.error(`Firestore update error for ${path}:`, error);
     handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export function buildClearClientDocumentPatch(docKind: 'idCard' | 'powerOfAttorney'): Partial<Client> {
+  if (docKind === 'idCard') {
+    return { idCardUrl: '', idCardName: '' };
+  }
+  return { powerOfAttorneyUrl: '', powerOfAttorneyName: '' };
+}
+
+// Targeted document removal for a client: clears ONLY idCard OR powerOfAttorney fields in Firestore
+export async function deleteClientDocumentDoc(params: {
+  clientId: string;
+  docKind: 'idCard' | 'powerOfAttorney';
+}): Promise<Partial<Client>> {
+  const { clientId, docKind } = params;
+  if (!clientId) {
+    throw new Error('معرّف الموكل مطلوب لحذف المستند.');
+  }
+
+  const docRef = doc(db, 'clients', clientId);
+  const clearPatch = buildClearClientDocumentPatch(docKind);
+  const urlField = docKind === 'idCard' ? 'idCardUrl' : 'powerOfAttorneyUrl';
+  const nameField = docKind === 'idCard' ? 'idCardName' : 'powerOfAttorneyName';
+
+  try {
+    await setDoc(docRef, clearPatch, { merge: true });
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const serverSnap = await getDocFromServer(docRef);
+      if (serverSnap.exists()) {
+        const data = serverSnap.data() as Record<string, any>;
+        if (String(data?.[urlField] || '').trim() || String(data?.[nameField] || '').trim()) {
+          await updateDoc(docRef, clearPatch);
+        }
+      }
+    }
+
+    return clearPatch;
+  } catch (error) {
+    console.error(`Firestore client document delete error for clients/${clientId}:`, error);
+    handleFirestoreError(error, OperationType.UPDATE, `clients/${clientId}`);
     throw error;
   }
 }
@@ -1240,6 +1284,95 @@ export async function saveRequestNoticeAttachmentsDoc(params: {
     return verifiedData;
   } catch (error: any) {
     handleFirestoreError(error, OperationType.UPDATE, `requests_notices/${params.recordId}`);
+    throw error;
+  }
+}
+
+export interface DeleteRequestNoticeResult {
+  deletedRecordId: string;
+  deletedAgendaTicketIds: string[];
+  deletedRecord: RequestNoticeRecord;
+}
+
+export async function deleteRequestNoticeDoc(params: {
+  recordId: string;
+  expectedProcedureType?: RequestNoticeProcedureType;
+}): Promise<DeleteRequestNoticeResult> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('تعذر حذف السجل: لا يوجد اتصال بالإنترنت حالياً.');
+  }
+
+  const trimmedId = String(params.recordId || '').trim();
+  if (!trimmedId) {
+    throw new Error('معرّف السجل غير مكتمل أو غير صالح.');
+  }
+
+  const docRef = doc(db, 'requests_notices', trimmedId);
+  let serverSnap;
+  try {
+    serverSnap = await getDocFromServer(docRef);
+  } catch (readErr: any) {
+    const msg = String(readErr?.message || '');
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('Failed to get')) {
+      throw new Error('تعذر التحقق من السجل في قاعدة البيانات السحابية. يرجى التأكد من الاتصال بالإنترنت.');
+    }
+    throw readErr;
+  }
+
+  if (!serverSnap.exists()) {
+    throw new Error('السجل غير موجود أو تم حذفه مسبقاً.');
+  }
+
+  const existingRecord = { id: serverSnap.id, ...(serverSnap.data() as any) } as RequestNoticeRecord;
+  if (params.expectedProcedureType && existingRecord.procedureType !== params.expectedProcedureType) {
+    throw new Error('تعذر حذف السجل لعدم تطابق نوع الإجراء مع السجل المحدد.');
+  }
+
+  // Strictly locate only agenda_tickets whose recordId equals this exact deleted recordId
+  const deletedAgendaTicketIds: string[] = [];
+  let childTicketDocs: Array<{ id: string; ref: ReturnType<typeof doc> }> = [];
+  try {
+    const linkedTicketsQuery = query(
+      collection(db, 'agenda_tickets'),
+      where('recordId', '==', trimmedId)
+    );
+    const ticketsSnap = await getDocsFromServer(linkedTicketsQuery);
+    ticketsSnap.forEach((d) => {
+      const data = d.data() as any;
+      if (data && data.recordId === trimmedId) {
+        childTicketDocs.push({ id: d.id, ref: d.ref });
+      }
+    });
+  } catch (ticketsErr: any) {
+    handleFirestoreError(ticketsErr, OperationType.LIST, `agenda_tickets?recordId=${trimmedId}`);
+    throw ticketsErr;
+  }
+
+  // Delete strictly scoped child agenda_tickets first so no orphaned agenda entries remain
+  for (const childTicket of childTicketDocs) {
+    try {
+      await deleteDoc(childTicket.ref);
+      deletedAgendaTicketIds.push(childTicket.id);
+    } catch (childErr: any) {
+      handleFirestoreError(childErr, OperationType.DELETE, `agenda_tickets/${childTicket.id}`);
+      throw childErr;
+    }
+  }
+
+  // Delete the specific RequestNoticeRecord document itself (without touching any other records/files)
+  try {
+    await deleteDoc(docRef);
+    const verifySnap = await getDocFromServer(docRef);
+    if (verifySnap.exists()) {
+      throw new Error('لم يتم تأكيد حذف السجل من قاعدة البيانات.');
+    }
+    return {
+      deletedRecordId: trimmedId,
+      deletedAgendaTicketIds,
+      deletedRecord: existingRecord
+    };
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.DELETE, `requests_notices/${trimmedId}`);
     throw error;
   }
 }
