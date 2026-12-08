@@ -199,18 +199,18 @@ export default function SearchableClientDropdown({
 
       {/* Floating Dropdown Results */}
       {isOpen && (
-        <div className="absolute z-50 w-full min-w-[320px] sm:min-w-[420px] mt-1 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden max-h-72 flex flex-col animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute z-50 right-0 left-0 sm:left-auto sm:min-w-[380px] w-full max-w-[calc(100vw-2rem)] mt-1 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden max-h-72 flex flex-col animate-in fade-in zoom-in-95 duration-150">
           {/* Header Info */}
           <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-150 flex items-center justify-between text-xs font-bold text-slate-600">
-            <span>
+            <span className="truncate">
               {searchTerm ? `نتائج البحث المطابقة لـ "${searchTerm}":` : 'اختر موكل مسجل بالنظام:'}
             </span>
-            <span className="text-[11px] bg-slate-200/80 px-2.5 py-0.5 rounded-full font-mono text-slate-700">
+            <span className="text-[11px] bg-slate-200/80 px-2 py-0.5 rounded-md font-mono text-slate-700 shrink-0">
               {filteredClients.length} موكل
             </span>
           </div>
 
-          {/* Results List */}
+          {/* Results List (capped at 60 rows for instant rendering on large databases) */}
           <div className="overflow-y-auto max-h-60 divide-y divide-slate-100">
             {filteredClients.length === 0 ? (
               <div className="p-4 text-center">
@@ -235,43 +235,50 @@ export default function SearchableClientDropdown({
                 )}
               </div>
             ) : (
-              filteredClients.map((client) => {
-                if (!client) return null;
-                const isSelected = selectedClient?.id === client.id || selectedName === client.name;
-                return (
-                  <div
-                    key={client.id || client.name}
-                    onClick={() => handleSelect(client)}
-                    className={`px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-amber-50/80 cursor-pointer transition-colors ${
-                      isSelected ? 'bg-amber-50/90 font-black text-amber-950 border-r-4 border-amber-500' : 'text-slate-800'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <User className={`w-4 h-4 shrink-0 ${isSelected ? 'text-amber-600' : 'text-slate-400'}`} />
-                        <span className="text-xs sm:text-sm font-bold text-slate-900 whitespace-normal">
-                          {client.name}
-                        </span>
-                        {client.job && (
-                          <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md font-medium shrink-0">
-                            {client.job}
+              <>
+                {filteredClients.slice(0, 60).map((client) => {
+                  if (!client) return null;
+                  const isSelected = selectedClient?.id === client.id || selectedName === client.name;
+                  return (
+                    <div
+                      key={client.id || client.name}
+                      onClick={() => handleSelect(client)}
+                      className={`px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-amber-50/80 cursor-pointer transition-colors ${
+                        isSelected ? 'bg-amber-50/90 font-black text-amber-950 border-r-4 border-amber-500' : 'text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <User className={`w-4 h-4 shrink-0 ${isSelected ? 'text-amber-600' : 'text-slate-400'}`} />
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 whitespace-normal">
+                            {client.name}
                           </span>
+                          {client.job && (
+                            <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md font-medium shrink-0">
+                              {client.job}
+                            </span>
+                          )}
+                        </div>
+                        {client.phone && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono mt-1 pr-6">
+                            <Phone className="w-3 h-3 text-slate-400" />
+                            <span>{client.phone}</span>
+                          </div>
                         )}
                       </div>
-                      {client.phone && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono mt-1 pr-6">
-                          <Phone className="w-3 h-3 text-slate-400" />
-                          <span>{client.phone}</span>
-                        </div>
+
+                      {isSelected && (
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
                       )}
                     </div>
-
-                    {isSelected && (
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                    )}
+                  );
+                })}
+                {filteredClients.length > 60 && (
+                  <div className="px-3.5 py-2 bg-amber-50/60 text-center text-[11px] font-bold text-amber-800">
+                    يتم عرض أول ٦٠ نتيجة من أصل {filteredClients.length} — اكتب بالبحث لتضييق النتائج
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
 

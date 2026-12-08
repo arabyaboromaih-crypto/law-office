@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Case, Client, CaseType, LitigationDegree, User, CaseFile, Company, CompanyPartner, CompanyDoc, HearingSession, LegalTask, CaseClient, Opponent, DetentionRenewalRecord, CaseNote, RequestNoticeRecord, RequestNoticeAttachment, AgendaTicket, AgendaTicketStatus, RequestNoticeProcedureType, AuditLog } from '../types';
 import CaseNoteModal from './CaseNoteModal';
 import { 
-  Search, Plus, Gavel, FileText, UserCheck, Calendar, Archive, Eye, Printer, Download,
+  Search, Plus, FilePlus2, RotateCcw, Gavel, FileText, UserCheck, Calendar, Archive, Eye, Printer, Download,
   Trash2, PlusCircle, Paperclip, CheckCircle, HelpCircle, X, ShieldAlert, Coins, Scale,
   Building2, Phone, Mail, MapPin, UserPlus, Users, FileUp, AlertTriangle, AlertCircle, MessageSquare, Upload, RefreshCw,
   ZoomIn, ZoomOut, RotateCw, Maximize2, Minimize2, ChevronRight, ChevronLeft, ChevronDown, ChevronUp,
@@ -323,6 +323,9 @@ export default function CasesPanel({
 
   // Back button handlers for modals and viewers
   useBackHandler(showFormModal, () => {
+    if (!editingCase) {
+      saveNewCaseDraftNow();
+    }
     setShowFormModal(false);
     setEditingCase(null);
   });
@@ -490,15 +493,15 @@ export default function CasesPanel({
   };
   useBackHandler(showManualClientModal, () => setShowManualClientModal(false));
 
-  // Filter out archived ones
-  const activeCases = cases.filter(c => !c.isArchived);
+  // Filter out archived ones (memoized to prevent lag during modal typing)
+  const activeCases = useMemo(() => cases.filter(c => !c.isArchived), [cases]);
 
   // Get distinct values for filter selectors
-  const allCaseTypes = Array.from(new Set(activeCases.map(c => c.type)));
-  const allCourts = Array.from(new Set(activeCases.map(c => c.court)));
+  const allCaseTypes = useMemo(() => Array.from(new Set(activeCases.map(c => c.type))), [activeCases]);
+  const allCourts = useMemo(() => Array.from(new Set(activeCases.map(c => c.court))), [activeCases]);
 
-  // Filter Logic
-  const filteredCases = activeCases.filter(c => {
+  // Filter Logic (memoized so keystrokes inside the Case Modal do not re-filter/re-render all cards)
+  const filteredCases = useMemo(() => activeCases.filter(c => {
     const matchesSearch = 
       (c.clientName || '').includes(searchQuery) ||
       (c.officeFileNo && c.officeFileNo.includes(searchQuery)) ||
@@ -531,13 +534,13 @@ export default function CasesPanel({
     const matchesInvestigation = !onlyInvestigationFilter || !!c.isInvestigationActive;
 
     return matchesSearch && matchesType && matchesDegree && matchesCourt && matchesInvestigation;
-  });
+  }), [activeCases, searchQuery, selectedTypeFilter, selectedDegreeFilter, selectedCourtFilter, onlyInvestigationFilter]);
 
   // Filter Active Companies
-  const activeCompanies = companies.filter(c => !c.isArchived);
+  const activeCompanies = useMemo(() => companies.filter(c => !c.isArchived), [companies]);
 
   // Filter companies based on searchQuery
-  const filteredCompanies = activeCompanies.filter(co => {
+  const filteredCompanies = useMemo(() => activeCompanies.filter(co => {
     if (!co) return false;
     const q = (searchQuery || '').trim();
     if (!q) return true;
@@ -547,7 +550,7 @@ export default function CasesPanel({
       (co.taxCard || '').includes(q) ||
       (co.activityType || '').includes(q);
     return matchesSearch;
-  });
+  }), [activeCompanies, searchQuery]);
 
   const handleDeleteCompanySubmit = () => {
     if (!deleteCompanyTarget) return;
@@ -1083,8 +1086,146 @@ export default function CasesPanel({
     }
   };
 
-  // Open Form for Adding
-  const handleOpenAdd = () => {
+  // Auto-save draft protection for new case creation (prevents accidental data loss)
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const newCaseDraftKey = `romaih_new_case_draft_v1_${currentUser?.id || 'default'}`;
+
+  const buildNewCaseDraftSnapshot = () => ({
+    officeFileNo,
+    caseNo1st,
+    caseYear1st,
+    totalCaseNumber,
+    administrativeNumber,
+    administrativeYear,
+    misdemeanorNumber,
+    misdemeanorYear,
+    caseNo2nd,
+    caseYear2nd,
+    cassationNumber,
+    cassationYear,
+    court1st,
+    venue1st,
+    circuit1st,
+    court2nd,
+    venue2nd,
+    circuit2nd,
+    courtCass,
+    venueCass,
+    circuitCass,
+    showAppealSection,
+    showCassationSection,
+    caseType,
+    customCaseType,
+    noHearingSpecified1st,
+    nextHearing1st,
+    nextHearingTime1st,
+    status1st,
+    enforcementNo1st,
+    noHearingSpecified2nd,
+    nextHearing2nd,
+    nextHearingTime2nd,
+    status2nd,
+    enforcementNo2nd,
+    noHearingSpecifiedCass,
+    nextHearingCass,
+    nextHearingTimeCass,
+    statusCass,
+    enforcementNoCass,
+    formClients,
+    formOpponents,
+    notes,
+    caseSubject,
+    prosecutor,
+    totalFees,
+    paidFees,
+    assignedLawyer,
+    uploadedFiles,
+    currentCaseId,
+    isReferredToExperts,
+    isInvestigationActive,
+    investigationNumber,
+    investigationYear,
+    investigationAuthority,
+    investigationStartDate,
+    investigationDefendantStatus,
+    detentionRenewals,
+    investigationNotes,
+    expertReferralDate,
+    expertCourtOrCircuit,
+    expertReferralReason,
+    expertOffice,
+    expertFileNumber,
+    expertName,
+    expertFirstSessionDate,
+    expertNotes,
+    activeFormTab,
+  });
+
+  const hasMeaningfulDraftContent = (d: ReturnType<typeof buildNewCaseDraftSnapshot>): boolean => {
+    return Boolean(
+      (d.officeFileNo || '').trim() ||
+      (d.caseNo1st || '').trim() ||
+      (d.totalCaseNumber || '').trim() ||
+      (d.administrativeNumber || '').trim() ||
+      (d.misdemeanorNumber || '').trim() ||
+      (d.caseNo2nd || '').trim() ||
+      (d.cassationNumber || '').trim() ||
+      (d.court1st || '').trim() ||
+      (d.venue1st || '').trim() ||
+      (d.circuit1st || '').trim() ||
+      (d.court2nd || '').trim() ||
+      (d.courtCass || '').trim() ||
+      (d.nextHearing1st || '').trim() ||
+      (d.nextHearing2nd || '').trim() ||
+      (d.nextHearingCass || '').trim() ||
+      (d.notes || '').trim() ||
+      (d.caseSubject || '').trim() ||
+      (d.prosecutor || '').trim() ||
+      (d.enforcementNo1st || '').trim() ||
+      (d.customCaseType || '').trim() ||
+      d.showAppealSection ||
+      d.showCassationSection ||
+      d.isInvestigationActive ||
+      (d.investigationNumber || '').trim() ||
+      d.isReferredToExperts ||
+      (d.formClients || []).some(cl => (cl?.name || '').trim() !== '') ||
+      (d.formOpponents || []).some(opp => (opp?.name || '').trim() !== '') ||
+      (d.uploadedFiles || []).length > 0
+    );
+  };
+
+  const clearNewCaseDraftStorage = () => {
+    try {
+      localStorage.removeItem(newCaseDraftKey);
+    } catch {
+      // ignore storage quota / privacy errors
+    }
+    setHasRestoredDraft(false);
+  };
+
+  const saveNewCaseDraftNow = () => {
+    if (editingCase) return;
+    try {
+      const snapshot = buildNewCaseDraftSnapshot();
+      if (hasMeaningfulDraftContent(snapshot)) {
+        localStorage.setItem(newCaseDraftKey, JSON.stringify(snapshot));
+      } else {
+        localStorage.removeItem(newCaseDraftKey);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!showFormModal || editingCase) return;
+    const timer = window.setTimeout(() => {
+      saveNewCaseDraftNow();
+    }, 350);
+    return () => window.clearTimeout(timer);
+  });
+
+  const resetNewCaseFields = () => {
     setEditingCase(null);
     setOfficeFileNo('');
     setCaseNo1st('');
@@ -1193,11 +1334,103 @@ export default function CasesPanel({
     setExpertFirstSessionDate('');
     setExpertNotes('');
     setActiveFormTab('judicial');
+    setHasRestoredDraft(false);
+  };
+
+  // Open Form for Adding (restoring any unsaved draft automatically so user work is never lost)
+  const handleOpenAdd = () => {
+    resetNewCaseFields();
+    try {
+      const savedRaw = localStorage.getItem(newCaseDraftKey);
+      if (savedRaw) {
+        const d = JSON.parse(savedRaw);
+        if (d && typeof d === 'object' && hasMeaningfulDraftContent(d)) {
+          setOfficeFileNo(d.officeFileNo || '');
+          setCaseNo1st(d.caseNo1st || '');
+          setCaseYear1st(d.caseYear1st || '2026');
+          setTotalCaseNumber(d.totalCaseNumber || '');
+          setAdministrativeNumber(d.administrativeNumber || '');
+          setAdministrativeYear(d.administrativeYear || '');
+          setMisdemeanorNumber(d.misdemeanorNumber || '');
+          setMisdemeanorYear(d.misdemeanorYear || '');
+          setCaseNo2nd(d.caseNo2nd || '');
+          setCaseYear2nd(d.caseYear2nd || '');
+          setCassationNumber(d.cassationNumber || '');
+          setCassationYear(d.cassationYear || '');
+          setCourt1st(d.court1st || '');
+          setVenue1st(d.venue1st || '');
+          setCircuit1st(d.circuit1st || '');
+          setCourt2nd(d.court2nd || '');
+          setVenue2nd(d.venue2nd || '');
+          setCircuit2nd(d.circuit2nd || '');
+          setCourtCass(d.courtCass || '');
+          setVenueCass(d.venueCass || '');
+          setCircuitCass(d.circuitCass || '');
+          setShowAppealSection(Boolean(d.showAppealSection));
+          setShowCassationSection(Boolean(d.showCassationSection));
+          setCaseType((d.caseType || 'جنح') as CaseType);
+          setCustomCaseType(d.customCaseType || '');
+          setNoHearingSpecified1st(Boolean(d.noHearingSpecified1st));
+          setNextHearing1st(d.nextHearing1st || '');
+          setNextHearingTime1st(d.nextHearingTime1st || '09:00');
+          setStatus1st(d.status1st || 'متداولة بجلسات المحكمة');
+          setEnforcementNo1st(d.enforcementNo1st || '');
+          setNoHearingSpecified2nd(Boolean(d.noHearingSpecified2nd));
+          setNextHearing2nd(d.nextHearing2nd || '');
+          setNextHearingTime2nd(d.nextHearingTime2nd || '09:00');
+          setStatus2nd(d.status2nd || 'متداولة بجلسات المحكمة');
+          setEnforcementNo2nd(d.enforcementNo2nd || '');
+          setNoHearingSpecifiedCass(Boolean(d.noHearingSpecifiedCass));
+          setNextHearingCass(d.nextHearingCass || '');
+          setNextHearingTimeCass(d.nextHearingTimeCass || '09:00');
+          setStatusCass(d.statusCass || 'متداولة بجلسات المحكمة');
+          setEnforcementNoCass(d.enforcementNoCass || '');
+          if (Array.isArray(d.formClients) && d.formClients.length > 0) {
+            setFormClients(d.formClients);
+          }
+          if (Array.isArray(d.formOpponents) && d.formOpponents.length > 0) {
+            setFormOpponents(d.formOpponents);
+          }
+          setNotes(d.notes || '');
+          setCaseSubject(d.caseSubject || '');
+          setProsecutor(d.prosecutor || '');
+          if (typeof d.totalFees === 'number') setTotalFees(d.totalFees);
+          if (typeof d.paidFees === 'number') setPaidFees(d.paidFees);
+          if (d.assignedLawyer !== undefined) setAssignedLawyer(d.assignedLawyer);
+          if (Array.isArray(d.uploadedFiles)) setUploadedFiles(d.uploadedFiles);
+          if (d.currentCaseId) setCurrentCaseId(d.currentCaseId);
+          setIsReferredToExperts(Boolean(d.isReferredToExperts));
+          setIsInvestigationActive(Boolean(d.isInvestigationActive));
+          setInvestigationNumber(d.investigationNumber || '');
+          setInvestigationYear(d.investigationYear || '2025');
+          setInvestigationAuthority(d.investigationAuthority || '');
+          setInvestigationStartDate(d.investigationStartDate || '');
+          setInvestigationDefendantStatus(d.investigationDefendantStatus || 'محبوس احتياطياً');
+          if (Array.isArray(d.detentionRenewals)) setDetentionRenewals(d.detentionRenewals);
+          setInvestigationNotes(d.investigationNotes || '');
+          setExpertReferralDate(d.expertReferralDate || '');
+          setExpertCourtOrCircuit(d.expertCourtOrCircuit || '');
+          setExpertReferralReason(d.expertReferralReason || '');
+          setExpertOffice(d.expertOffice || '');
+          setExpertFileNumber(d.expertFileNumber || '');
+          setExpertName(d.expertName || '');
+          setExpertFirstSessionDate(d.expertFirstSessionDate || '');
+          setExpertNotes(d.expertNotes || '');
+          if (d.activeFormTab && (d.activeFormTab !== 'investigation' || d.isInvestigationActive)) {
+            setActiveFormTab(d.activeFormTab);
+          }
+          setHasRestoredDraft(true);
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
     setShowFormModal(true);
   };
 
   // Open Form for Editing
   const handleOpenEdit = (c: Case) => {
+    setHasRestoredDraft(false);
     setEditingCase(c);
     setOfficeFileNo(c.officeFileNo || '');
     setCaseNo1st(c.caseNumberFirstInstance);
@@ -1799,6 +2032,7 @@ export default function CasesPanel({
         await onUpdateCase(caseData);
       } else {
         await onAddCase(caseData);
+        clearNewCaseDraftStorage();
       }
 
       // ONLY after confirmed database execution: show exact success notification
@@ -2589,7 +2823,529 @@ export default function CasesPanel({
     alert(`📱 تم إعداد الرسالة المخصصة بنجاح!
 سيتم الآن فتح تطبيق WhatsApp Web أو تطبيق الواتساب لإرسال التقرير والرسالة التعريفية تلقائياً للموكل (${matchedClient?.name || c.clientName || 'الموكل'}) على الرقم: ${matchedClient?.phone || cleanPhone || 'المسجل'}`);
   };
-  
+  const handleOpenEditRef = useRef(handleOpenEdit);
+  handleOpenEditRef.current = handleOpenEdit;
+
+  const caseFormTabsSequence: ('judicial' | 'investigation' | 'litigants' | 'financials' | 'attachments')[] = useMemo(() => [
+    'judicial',
+    ...(isInvestigationActive ? ['investigation' as const] : []),
+    'litigants',
+    'financials',
+    'attachments'
+  ], [isInvestigationActive]);
+
+  const caseModalBodyRef = useRef<HTMLDivElement | null>(null);
+  const scrollCaseModalToTop = () => {
+    const scrollable = caseModalBodyRef.current?.closest('.overflow-y-auto');
+    if (scrollable) {
+      scrollable.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleRequestCloseFormModal = () => {
+    if (!editingCase) {
+      saveNewCaseDraftNow();
+      try {
+        const snapshot = buildNewCaseDraftSnapshot();
+        if (hasMeaningfulDraftContent(snapshot)) {
+          showToast('تم حفظ بياناتك كمسودة مؤقتة — لن تُفقد عند العودة', 'info');
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setShowFormModal(false);
+  };
+
+  const handleFormNextStep = () => {
+    if (activeFormTab === 'litigants') {
+      const activeClients = formClients.filter(cl => cl && cl.name && cl.name.trim() !== '');
+      if (activeClients.length === 0) {
+        alert('⚠️ تنبيه هام: لم يتم تحديد الموكل! يرجى اختيار موكل من القائمة أو كتابة اسمه بالكامل قبل المتابعة.');
+        return;
+      }
+      for (let idx = 0; idx < formClients.length; idx++) {
+        if (!formClients[idx]?.name || !formClients[idx].name.trim()) {
+          alert(`⚠️ تنبيه هام: لم يتم تحديد الموكل رقم ${idx + 1}! يرجى اختيار موكل مسجل بالنظام أو كتابة اسمه بالكامل.`);
+          return;
+        }
+      }
+      if (formClients.some(cl => !cl.role || !cl.role.trim())) {
+        setFormClients(prev => prev.map(cl => (!cl.role || !cl.role.trim()) ? { ...cl, role: 'مدعي' } : cl));
+      }
+
+      const activeOpponents = formOpponents.filter(opp => opp && opp.name && opp.name.trim() !== '');
+      if (activeOpponents.length === 0) {
+        alert('⚠️ تنبيه: يرجى إضافة اسم خصم واحد على الأقل للمتابعة.');
+        return;
+      }
+      for (let idx = 0; idx < formOpponents.length; idx++) {
+        if (!formOpponents[idx]?.name || !formOpponents[idx].name.trim()) {
+          alert(`يرجى كتابة اسم الخصم رقم ${idx + 1}.`);
+          return;
+        }
+      }
+      if (formOpponents.some(opp => !opp.role || !opp.role.trim())) {
+        setFormOpponents(prev => prev.map(opp => (!opp.role || !opp.role.trim()) ? { ...opp, role: 'مدعى عليه' } : opp));
+      }
+    }
+
+    const currentIdx = caseFormTabsSequence.indexOf(activeFormTab);
+    if (currentIdx >= 0 && currentIdx < caseFormTabsSequence.length - 1) {
+      setActiveFormTab(caseFormTabsSequence[currentIdx + 1]);
+      scrollCaseModalToTop();
+    }
+  };
+
+  const renderedCasesGrid = useMemo(() => {
+    if (filteredCases.length === 0) {
+      return (
+        <div className="bg-white border border-slate-200 rounded-2xl p-16 text-center space-y-4 shadow-3xs">
+          <div className="w-16 h-16 bg-slate-50 border border-slate-100 rounded-full flex items-center justify-center mx-auto text-slate-400 shadow-inner">
+            <Gavel className="w-8 h-8" />
+          </div>
+          <h3 className="text-sm font-extrabold text-slate-800">لا توجد نتائج بحث مطابقة</h3>
+          <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">يمكنك إعادة تعديل الكلمات البحثية الذكية أو تصفير الفلاتر الجانبية للوصول لملف النزاع المطلق.</p>
+        </div>
+      );
+    }
+
+    const nowForHearing = new Date();
+    const todayStrForHearing = `${nowForHearing.getFullYear()}-${String(nowForHearing.getMonth() + 1).padStart(2, '0')}-${String(nowForHearing.getDate()).padStart(2, '0')}`;
+
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
+        {filteredCases.map((c) => {
+          const eff = getEffectiveStageInfo(c);
+
+          let cardAccentBorder = 'border-r-4 border-r-amber-500';
+          if (eff.degreeLabel === 'استئناف') {
+            cardAccentBorder = 'border-r-4 border-r-sky-600';
+          } else if (eff.degreeLabel === 'نقض') {
+            cardAccentBorder = 'border-r-4 border-r-indigo-700';
+          } else if (eff.degreeLabel === 'تحقيق') {
+            cardAccentBorder = 'border-r-4 border-r-rose-600';
+          }
+
+          let typeBadgeStyle = 'bg-slate-50 text-slate-700 border-slate-200';
+          if (c.type === 'جنايات' || c.type === 'جنائي' || c.type === 'جنح' || c.type === 'جنح طفل' || c.type === 'جنح مرور' || c.type === 'جنح مالية' || c.type === 'جنح اقتصادية' || c.type === 'تهرب ضريبي' || c.type === 'ادارى') {
+            typeBadgeStyle = 'bg-rose-50 text-rose-700 border-rose-200/50';
+          } else if (c.type === 'إيجارات') {
+            typeBadgeStyle = 'bg-amber-50 text-amber-850 border-amber-200/50';
+          } else if (c.type === 'أحوال شخصية') {
+            typeBadgeStyle = 'bg-emerald-50 text-emerald-700 border-emerald-200/50';
+          } else if (c.type === 'تجاري' || c.type === 'تجارى' || c.type === 'عمال') {
+            typeBadgeStyle = 'bg-indigo-50 text-indigo-700 border-indigo-200/50';
+          } else if (c.type === 'مدني' || c.type === 'تعويضات' || c.type === 'صحة توقيع') {
+            typeBadgeStyle = 'bg-blue-50 text-blue-700 border-blue-200/50';
+          }
+
+          const upcomingInfo = getClosestUpcomingSession(c, sessions);
+          const hasNextHearing = upcomingInfo.hasUpcoming;
+          const nextHearingDate = upcomingInfo.date;
+          const nextHearingTime = upcomingInfo.time;
+          const linkedSessionId = upcomingInfo.sessionId || upcomingInfo.session?.id;
+          const linkedSession = linkedSessionId
+            ? sessions.find(s => s.caseId === c.id && s.id === linkedSessionId)
+            : undefined;
+          const actualSessionType = linkedSession
+            ? resolveSessionActualType(linkedSession, c)
+            : hasNextHearing
+              ? {
+                  kind: (upcomingInfo.isExpert ? 'expert' : upcomingInfo.isDetention ? 'detention' : 'court') as 'detention' | 'expert' | 'court',
+                  label: upcomingInfo.sessionType || (upcomingInfo.isExpert ? 'جلسة خبراء' : upcomingInfo.isDetention ? 'جلسة تجديد حبس' : 'جلسة محكمة')
+                }
+              : null;
+          const isPastHearing = nextHearingDate ? nextHearingDate < todayStrForHearing : false;
+
+          const isDecided = c.status?.includes('حكم') || c.status?.includes('منتهية');
+          const statusColor = isDecided ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse';
+
+          return (
+            <div 
+              key={c.id} 
+              className={`bg-white border border-slate-150 hover:border-slate-300 rounded-2xl p-5 shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col justify-between space-y-4 relative group ${cardAccentBorder}`}
+            >
+              {(currentUser.role === 'admin' || currentUser.role === 'lawyer' || currentUser.permissions.deleteCase) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTarget(c);
+                    setDeleteReason('');
+                    setAdminPassword('');
+                    setDeleteError('');
+                  }}
+                  className="absolute top-4 left-4 w-7 h-7 flex items-center justify-center text-red-500 hover:text-red-700 bg-red-50/80 hover:bg-red-100 border border-red-200/60 rounded-full transition-all cursor-pointer z-10 shadow-3xs"
+                  title="حذف نهائي للقضية"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`text-[10px] px-2.5 py-1 rounded-lg font-black border uppercase tracking-wider ${typeBadgeStyle}`}>
+                      {c.type}
+                    </span>
+                    <span className="bg-slate-100 text-slate-800 text-[10px] px-2.5 py-1 rounded-lg font-extrabold border border-slate-200">
+                      {eff.degreeLabel}
+                    </span>
+                    {c.officeFileNo && (
+                      <span className="bg-amber-500/10 text-amber-900 text-[10px] px-2 py-0.5 rounded-lg font-black flex items-center gap-1.5 border border-amber-500/20 shadow-3xs">
+                        <span className="w-4 h-4 rounded-full bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0">
+                          <FolderOpen className="w-2.5 h-2.5 text-amber-700" />
+                        </span>
+                        {c.officeFileNo}
+                      </span>
+                    )}
+                    {c.isInvestigationActive && (
+                      <span className="bg-amber-500/15 text-amber-950 text-[10px] px-2 py-0.5 rounded-lg font-black flex items-center gap-1.5 border border-amber-500/30 animate-pulse">
+                        <span className="w-4 h-4 rounded-full bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0">
+                          <ShieldAlert className="w-2.5 h-2.5 text-amber-800" />
+                        </span>
+                        مرحلة التحقيق
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-slate-400 font-mono font-bold">
+                    #{c.id.substring(5, 11).toUpperCase()}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-6 h-6 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-700 flex items-center justify-center shrink-0 mt-0.5 shadow-3xs">
+                      <Scale className="w-3 h-3" />
+                    </div>
+                    <div className="flex-1">
+                      <h4 className="font-extrabold text-slate-900 text-sm leading-tight">
+                        رقم أول درجة: <span className="font-mono text-amber-800 font-black">{toAr(c.caseNumberFirstInstance)}</span> لسنة <span className="font-mono text-amber-800 font-black">{toAr(c.caseYearFirstInstance)}</span>
+                      </h4>
+
+                      {c.type === 'جنايات' && c.totalCaseNumber && (
+                        <div className="mt-1.5 text-xs text-amber-900 font-bold flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded-lg">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
+                          <span>الرقم الكلي: <span className="font-mono font-black text-amber-950">{toAr(c.totalCaseNumber)}</span></span>
+                        </div>
+                      )}
+
+                      {c.administrativeNumber && (
+                        <div className="mt-1.5 text-xs text-amber-900 font-bold flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded-lg">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
+                          <span>الرقم الإداري: <span className="font-mono font-black text-amber-950">{toAr(c.administrativeNumber)}</span>{c.administrativeYear ? ` لسنة ${toAr(c.administrativeYear)}` : ''}</span>
+                        </div>
+                      )}
+
+                      {c.misdemeanorNumber && (
+                        <div className="mt-1.5 text-xs text-rose-900 font-bold flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/25 px-2.5 py-1 rounded-lg">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                          <span>رقم الجنح: <span className="font-mono font-black text-rose-950">{toAr(c.misdemeanorNumber)}</span>{c.misdemeanorYear ? ` لسنة ${toAr(c.misdemeanorYear)}` : ''}</span>
+                        </div>
+                      )}
+
+                      {c.caseNumberSecondInstance && (
+                        <div className="mt-2 text-xs text-slate-600 font-bold flex items-center gap-1.5 border-t border-slate-100 pt-1.5 border-dashed">
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                          <span>الاستئناف: <span className="font-mono font-bold text-slate-700">{toAr(c.caseNumberSecondInstance)}</span> لسنة <span className="font-mono font-bold text-slate-700">{toAr(c.caseYearSecondInstance)}</span></span>
+                        </div>
+                      )}
+
+                      {c.cassationNumber && (
+                        <div className="mt-1 text-xs text-indigo-700 font-bold flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                          <span>طعن النقض: <span className="font-mono font-black text-indigo-850">{toAr(c.cassationNumber)}</span> لسنة <span className="font-mono font-black text-indigo-850">{toAr(c.cassationYear)}</span></span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-50 border border-slate-150 p-3 rounded-xl text-xs space-y-2">
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <span className="w-5 h-5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-800 flex items-center justify-center shrink-0 text-[10px]">🏛️</span>
+                      <span className="font-black text-slate-800">{eff.court}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-slate-500 text-[11px]">
+                      <span className="w-5 h-5 rounded-full bg-slate-200/70 border border-slate-300/60 text-slate-700 flex items-center justify-center shrink-0 text-[10px]">⚖️</span>
+                      <span>الدائرة المختصة: <strong className="text-slate-700 font-extrabold">{eff.circuit}</strong></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-slate-100/40 border border-slate-200/60 rounded-xl p-3.5 space-y-3.5 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-emerald-800 font-black">
+                      <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-300 flex items-center justify-center shrink-0 text-emerald-700">
+                        <Users className="w-2.5 h-2.5" />
+                      </span>
+                      <span>الموكلين (الطرف الأول):</span>
+                    </div>
+                    <div className="mr-3.5 space-y-1.5">
+                      {c.clientsList && c.clientsList.length > 0 ? (
+                        c.clientsList.map((cl, idx) => {
+                          if (!cl) return null;
+                          const cleanPhone = cl?.phone ? cl.phone.trim() : '';
+                          return (
+                            <div key={idx} className="text-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/40 pb-1.5 last:border-0 last:pb-0">
+                              <span className="font-extrabold">• {cl?.name || 'موكل'} <span className="text-slate-400 font-medium text-[10px]">{cl?.role ? `(${cl.role})` : ''}</span></span>
+                              {cleanPhone && (
+                                <div className="flex items-center gap-1.5">
+                                  <a href={`tel:${cleanPhone}`} className="bg-white border border-slate-200 hover:border-amber-500/50 hover:bg-amber-50 text-slate-700 px-2 py-0.5 rounded-lg font-mono text-[10px] flex items-center gap-1 transition-all shadow-3xs" title="اتصال هاتفي مباشر">
+                                    <span className="w-4 h-4 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-700 flex items-center justify-center shrink-0">
+                                      <Phone className="w-2.5 h-2.5" />
+                                    </span>
+                                    <span>{cleanPhone}</span>
+                                  </a>
+                                  <a href={`https://wa.me/${cleanPhone.replace(/[^0-9]/g, '')}`} target="_blank" rel="noreferrer" className="bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 px-1.5 py-0.5 rounded-lg text-[10px] transition-all flex items-center justify-center" title="إرسال رسالة واتساب الفورية">
+                                    <span className="w-4 h-4 rounded-full bg-emerald-500/20 border border-emerald-300 flex items-center justify-center shrink-0">
+                                      <MessageSquare className="w-2.5 h-2.5 text-emerald-800" />
+                                    </span>
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="text-slate-850 font-extrabold">• {c.clientName || 'غير محدد'}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 border-t border-slate-200/60 pt-3">
+                    <div className="flex items-center gap-2 text-rose-800 font-black">
+                      <span className="w-5 h-5 rounded-full bg-rose-500/15 border border-rose-300 flex items-center justify-center shrink-0 text-rose-700">
+                        <UserCheck className="w-2.5 h-2.5" />
+                      </span>
+                      <span>الخصوم والنزاع (الطرف الثاني):</span>
+                    </div>
+                    <div className="mr-3.5 space-y-1.5">
+                      {c.opponentsList && c.opponentsList.length > 0 ? (
+                        c.opponentsList.map((opp, idx) => {
+                          if (!opp) return null;
+                          const cleanPhone = opp?.phone ? opp.phone.trim() : '';
+                          return (
+                            <div key={idx} className="text-slate-700 text-[11px] flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/40 pb-1.5 last:border-0 last:pb-0">
+                              <span className="font-bold">• {opp?.name || 'خصم'} <span className="text-slate-400 font-medium text-[10px]">{opp?.role ? `(${opp.role})` : ''}</span></span>
+                              <div className="flex items-center gap-1.5">
+                                {cleanPhone && (
+                                  <a href={`tel:${cleanPhone}`} className="bg-white border border-slate-200 hover:border-rose-500/30 text-slate-600 px-2 py-0.5 rounded-lg font-mono text-[10px] flex items-center gap-1" title="اتصال هاتفي بالخصم">
+                                    <span className="w-4 h-4 rounded-full bg-slate-100 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0">
+                                      <Phone className="w-2.5 h-2.5" />
+                                    </span>
+                                    <span>{cleanPhone}</span>
+                                  </a>
+                                )}
+                                {opp?.lawyer && (
+                                  <span className="text-slate-400 text-[10px] font-medium mr-1 border-r border-slate-200 pr-1.5 block leading-none">محاميه: {opp.lawyer}</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="text-slate-700 font-bold">
+                          • {c.opponent?.name || 'غير محدد'} <span className="text-slate-400 font-medium text-[10px]">{c.opponent?.role ? `(${c.opponent.role})` : ''}</span>
+                          {c.opponent?.lawyer && <span className="block text-[10px] text-slate-400 font-medium mr-3.5 mt-0.5">محامي الخصم: {c.opponent.lawyer}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {hasNextHearing && actualSessionType ? (
+                    actualSessionType.kind === 'expert' ? (
+                      <div className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
+                        <span className="font-black flex items-center gap-2">
+                          <span className="w-5 h-5 rounded-full bg-indigo-500/20 border border-indigo-500/35 flex items-center justify-center shrink-0 text-indigo-800">
+                            <Scale className="w-2.5 h-2.5 text-indigo-800" />
+                          </span>
+                          <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
+                        </span>
+                        <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
+                      </div>
+                    ) : actualSessionType.kind === 'detention' ? (
+                      <div className="bg-rose-500/10 border border-rose-500/20 text-rose-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
+                        <span className="font-black flex items-center gap-2">
+                          <span className="w-5 h-5 rounded-full bg-rose-500/20 border border-rose-500/35 flex items-center justify-center shrink-0 text-rose-800">
+                            <ShieldAlert className="w-2.5 h-2.5 text-rose-800" />
+                          </span>
+                          <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
+                        </span>
+                        <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
+                      </div>
+                    ) : isPastHearing ? (
+                      <div className="bg-amber-500/10 border border-amber-500/30 text-amber-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
+                        <span className="font-black flex items-center gap-2">
+                          <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
+                            <Calendar className="w-2.5 h-2.5 text-amber-800" />
+                          </span>
+                          <span>{actualSessionType.label} (بانتظار القرار):</span>
+                        </span>
+                        <span className="font-mono font-black text-amber-950">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
+                      </div>
+                    ) : (
+                      <div className="bg-amber-500/10 border border-amber-500/20 text-amber-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs animate-pulse">
+                        <span className="font-black flex items-center gap-2">
+                          <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
+                            <Calendar className="w-2.5 h-2.5 text-amber-800" />
+                          </span>
+                          <span>{actualSessionType.label}:</span>
+                        </span>
+                        <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
+                      </div>
+                    )
+                  ) : (
+                    <div className="bg-slate-50 border border-slate-200 text-slate-500 p-2.5 rounded-xl text-xs flex items-center justify-between">
+                      <span className="font-bold flex items-center gap-2 text-slate-400">
+                        <span className="w-5 h-5 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-slate-400">
+                          <Calendar className="w-2.5 h-2.5 text-slate-400" />
+                        </span>
+                        <span>الجلسة القادمة:</span>
+                      </span>
+                      <span className="font-bold text-slate-400 italic">غير مجدولة بعد</span>
+                    </div>
+                  )}
+
+                  <div className="bg-slate-50 border border-slate-150 p-2.5 rounded-xl flex items-center justify-between text-xs">
+                    <span className="text-slate-500 font-semibold">حالة رول القضية:</span>
+                    <span className="flex items-center gap-1.5 font-black text-slate-800">
+                      <span className={`w-2 h-2 rounded-full ${statusColor} inline-block`} />
+                      {c.status}
+                    </span>
+                  </div>
+
+                  {c.isInvestigationActive && c.prosecutorName && (
+                    <p className="text-[10px] text-slate-400 font-bold pr-1.5 flex items-center gap-1.5">
+                      <span className="w-4 h-4 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-[9px]">💼</span>
+                      <span>عضو النيابة المختص بالملف: <strong className="text-slate-600 font-black">{c.prosecutorName}</strong></span>
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="border-t border-slate-150 pt-4 flex flex-col gap-2.5">
+                {c.isInvestigationActive && (
+                  <button
+                    onClick={() => setDetentionModalCase(c)}
+                    className="w-full py-2 px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-950 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-3xs hover:scale-[1.005] active:scale-98"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0 text-amber-900">
+                      <Lock className="w-2.5 h-2.5 text-amber-800" />
+                    </span>
+                    <span>جلسات تجديد الحبس الاحتياطي {c.detentionRenewals && c.detentionRenewals.length > 0 ? `(${c.detentionRenewals.length})` : ''}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setDocumentsModalCase(c)}
+                  className="w-full py-2.5 px-3 bg-amber-50 hover:bg-amber-100/90 border border-amber-300/80 text-amber-950 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-3xs hover:scale-[1.005] active:scale-98"
+                  title="إرفاق وإدارة مستندات القضية"
+                >
+                  <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-900">
+                    <Paperclip className="w-2.5 h-2.5 text-amber-800" />
+                  </span>
+                  <span>إرفاق المستندات</span>
+                  {(c.files || []).length > 0 && (
+                    <span className="bg-amber-200 text-amber-900 text-[10px] font-black px-1.5 py-0.5 rounded-full mr-1">
+                      {(c.files || []).length}
+                    </span>
+                  )}
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {currentUser.permissions.printCase && (
+                    <button
+                      onClick={() => { setShowDocViewer(c); setDocViewerTab('docs'); }}
+                      className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-amber-400 hover:text-amber-300 text-xs font-black rounded-xl shadow-xs transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-amber-400/20 border border-amber-400/30 flex items-center justify-center shrink-0 text-amber-300">
+                        <Eye className="w-2.5 h-2.5" />
+                      </span>
+                      <span>ملف القضية الشامل ({(c.files || []).length})</span>
+                    </button>
+                  )}
+                  {currentUser.permissions.printCase && (
+                    <button
+                      onClick={() => setShowReportViewer(c)}
+                      className="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95 shadow-3xs"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-300 flex items-center justify-center shrink-0 text-emerald-700">
+                        <FileText className="w-2.5 h-2.5" />
+                      </span>
+                      <span>عرض التقرير القضائي</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-3 text-xs border-t border-slate-100/60 pt-3">
+                  {c.isInvestigationActive && (
+                    <button
+                      onClick={() => setDetentionModalCase(c)}
+                      className="text-amber-800 hover:text-amber-950 font-extrabold flex items-center gap-1 cursor-pointer transition-colors"
+                      title="جلسات وقرارات تجديد الحبس الاحتياطي"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-300 flex items-center justify-center shrink-0 text-amber-900 text-[10px]">🔒</span>
+                      <span>تجديد الحبس {c.detentionRenewals && c.detentionRenewals.length > 0 ? `(${c.detentionRenewals.length})` : ''}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteModalCase(c)}
+                    className="text-amber-800 hover:text-amber-950 font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    title="إضافة ملاحظة على ملف القضية"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-300 flex items-center justify-center shrink-0 text-amber-900 text-[10px]">
+                      <MessageSquare className="w-2.5 h-2.5" />
+                    </span>
+                    <span>إضافة ملاحظة {c.caseNotes && c.caseNotes.length > 0 ? `(${c.caseNotes.length})` : ''}</span>
+                  </button>
+
+                  {currentUser.permissions.editCase && (
+                    <button
+                      onClick={() => handleOpenEditRef.current(c)}
+                      className="text-blue-600 hover:text-blue-800 hover:underline font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-blue-500/10 border border-blue-200 flex items-center justify-center shrink-0 text-blue-600 text-[10px]">✏️</span>
+                      <span>تعديل البيانات</span>
+                    </button>
+                  )}
+
+                  {currentUser.permissions.archiveCase && (
+                    <button
+                      onClick={() => {
+                        setArchiveTarget(c);
+                        setArchiveReason('صدر حكم نهائي');
+                        setCustomArchiveReason('');
+                        setArchiveNotes('');
+                      }}
+                      className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-emerald-500/10 border border-emerald-200 flex items-center justify-center shrink-0 text-emerald-700">
+                        <Archive className="w-2.5 h-2.5" />
+                      </span>
+                      <span>نقل للأرشيف</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }, [
+    filteredCases,
+    sessions,
+    currentUser.role,
+    currentUser.permissions?.deleteCase,
+    currentUser.permissions?.printCase,
+    currentUser.permissions?.editCase,
+    currentUser.permissions?.archiveCase,
+  ]);
 
   return (
     <div className="space-y-3.5">
@@ -2766,11 +3522,18 @@ export default function CasesPanel({
 
                 {currentUser.permissions.addCase && (
                   <button
+                    type="button"
                     onClick={handleOpenAdd}
-                    className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black text-xs py-2.5 px-5 rounded-xl shadow-md hover:shadow-lg transition-all flex items-center gap-2 active:scale-95 cursor-pointer"
+                    className="cases-create-cta cases-preserve-gap min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl font-black text-xs sm:text-[13px] flex items-center justify-center gap-3 cursor-pointer shrink-0 group"
+                    title="إنشاء وفتح ملف قضية جديد"
                   >
-                    <Plus className="w-4 h-4 stroke-[3]" />
-                    ملف قضية جديد
+                    <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 flex items-center justify-center shrink-0 shadow-sm ring-1 ring-amber-300/60 group-hover:scale-105 transition-transform">
+                      <FilePlus2 className="w-4 h-4 stroke-[2.4]" />
+                    </span>
+                    <span className="flex flex-col items-start text-right leading-tight">
+                      <span className="text-amber-200 font-black tracking-wide whitespace-nowrap">إنشاء قضية جديدة</span>
+                      <span className="text-[10px] text-slate-300/90 font-semibold whitespace-nowrap">فتح وتقييد ملف نزاع</span>
+                    </span>
                   </button>
                 )}
               </div>
@@ -2778,461 +3541,8 @@ export default function CasesPanel({
             </div>
           </div>
 
-          {/* Litigations Grid / Table */}
-          {filteredCases.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-16 text-center space-y-4 shadow-3xs">
-              <div className="w-16 h-16 bg-slate-50 border border-slate-100 rounded-full flex items-center justify-center mx-auto text-slate-400 shadow-inner">
-                <Gavel className="w-8 h-8" />
-              </div>
-              <h3 className="text-sm font-extrabold text-slate-800">لا توجد نتائج بحث مطابقة</h3>
-              <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">يمكنك إعادة تعديل الكلمات البحثية الذكية أو تصفير الفلاتر الجانبية للوصول لملف النزاع المطلق.</p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
-              {filteredCases.map((c) => {
-                const eff = getEffectiveStageInfo(c);
-                
-                // Determine right-side accent border depending on the Litigation Degree
-                let cardAccentBorder = 'border-r-4 border-r-amber-500';
-                if (eff.degreeLabel === 'استئناف') {
-                  cardAccentBorder = 'border-r-4 border-r-sky-600';
-                } else if (eff.degreeLabel === 'نقض') {
-                  cardAccentBorder = 'border-r-4 border-r-indigo-700';
-                } else if (eff.degreeLabel === 'تحقيق') {
-                  cardAccentBorder = 'border-r-4 border-r-rose-600';
-                }
-
-                // Determine tag styling for Case Type
-                let typeBadgeStyle = 'bg-slate-50 text-slate-700 border-slate-200';
-                if (c.type === 'جنايات' || c.type === 'جنائي' || c.type === 'جنح' || c.type === 'جنح طفل' || c.type === 'جنح مرور' || c.type === 'جنح مالية' || c.type === 'جنح اقتصادية' || c.type === 'تهرب ضريبي' || c.type === 'ادارى') {
-                  typeBadgeStyle = 'bg-rose-50 text-rose-700 border-rose-200/50';
-                } else if (c.type === 'إيجارات') {
-                  typeBadgeStyle = 'bg-amber-50 text-amber-850 border-amber-200/50';
-                } else if (c.type === 'أحوال شخصية') {
-                  typeBadgeStyle = 'bg-emerald-50 text-emerald-700 border-emerald-200/50';
-                } else if (c.type === 'تجاري' || c.type === 'تجارى' || c.type === 'عمال') {
-                  typeBadgeStyle = 'bg-indigo-50 text-indigo-700 border-indigo-200/50';
-                } else if (c.type === 'مدني' || c.type === 'تعويضات' || c.type === 'صحة توقيع') {
-                  typeBadgeStyle = 'bg-blue-50 text-blue-700 border-blue-200/50';
-                }
-
-                // Dynamically resolve closest actual upcoming session directly from the Sessions Agenda (single source of truth)
-                const upcomingInfo = getClosestUpcomingSession(c, sessions);
-                const hasNextHearing = upcomingInfo.hasUpcoming;
-                const nextHearingDate = upcomingInfo.date;
-                const nextHearingTime = upcomingInfo.time;
-                const linkedSessionId = upcomingInfo.sessionId || upcomingInfo.session?.id;
-                const linkedSession = linkedSessionId
-                  ? sessions.find(s => s.caseId === c.id && s.id === linkedSessionId)
-                  : undefined;
-                const actualSessionType = linkedSession
-                  ? resolveSessionActualType(linkedSession, c)
-                  : hasNextHearing
-                    ? {
-                        kind: (upcomingInfo.isExpert ? 'expert' : upcomingInfo.isDetention ? 'detention' : 'court') as 'detention' | 'expert' | 'court',
-                        label: upcomingInfo.sessionType || (upcomingInfo.isExpert ? 'جلسة خبراء' : upcomingInfo.isDetention ? 'جلسة تجديد حبس' : 'جلسة محكمة')
-                      }
-                    : null;
-                const nowForHearing = new Date();
-                const todayStrForHearing = `${nowForHearing.getFullYear()}-${String(nowForHearing.getMonth() + 1).padStart(2, '0')}-${String(nowForHearing.getDate()).padStart(2, '0')}`;
-                const isPastHearing = nextHearingDate ? nextHearingDate < todayStrForHearing : false;
-
-                const isDecided = c.status?.includes('حكم') || c.status?.includes('منتهية');
-                const statusColor = isDecided ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse';
-
-                return (
-                  <div 
-                    key={c.id} 
-                    className={`bg-white border border-slate-150 hover:border-slate-300 rounded-2xl p-5 shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col justify-between space-y-4 relative group ${cardAccentBorder}`}
-                  >
-                    
-                    {(currentUser.role === 'admin' || currentUser.role === 'lawyer' || currentUser.permissions.deleteCase) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteTarget(c);
-                          setDeleteReason('');
-                          setAdminPassword('');
-                          setDeleteError('');
-                        }}
-                        className="absolute top-4 left-4 w-7 h-7 flex items-center justify-center text-red-500 hover:text-red-700 bg-red-50/80 hover:bg-red-100 border border-red-200/60 rounded-full transition-all cursor-pointer z-10 shadow-3xs"
-                        title="حذف نهائي للقضية"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    )}
-
-                    <div className="space-y-4">
-                      
-                      {/* Card Header: Type tags and Folder index */}
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className={`text-[10px] px-2.5 py-1 rounded-lg font-black border uppercase tracking-wider ${typeBadgeStyle}`}>
-                            {c.type}
-                          </span>
-                          <span className="bg-slate-100 text-slate-800 text-[10px] px-2.5 py-1 rounded-lg font-extrabold border border-slate-200">
-                            {eff.degreeLabel}
-                          </span>
-                          {c.officeFileNo && (
-                            <span className="bg-amber-500/10 text-amber-900 text-[10px] px-2 py-0.5 rounded-lg font-black flex items-center gap-1.5 border border-amber-500/20 shadow-3xs">
-                              <span className="w-4 h-4 rounded-full bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0">
-                                <FolderOpen className="w-2.5 h-2.5 text-amber-700" />
-                              </span>
-                              {c.officeFileNo}
-                            </span>
-                          )}
-                          {c.isInvestigationActive && (
-                            <span className="bg-amber-500/15 text-amber-950 text-[10px] px-2 py-0.5 rounded-lg font-black flex items-center gap-1.5 border border-amber-500/30 animate-pulse">
-                              <span className="w-4 h-4 rounded-full bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0">
-                                <ShieldAlert className="w-2.5 h-2.5 text-amber-800" />
-                              </span>
-                              مرحلة التحقيق
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[10px] text-slate-400 font-mono font-bold">
-                          #{c.id.substring(5, 11).toUpperCase()}
-                        </span>
-                      </div>
-
-                      {/* Case Numbers & Litigation Docket */}
-                      <div className="space-y-2">
-                        <div className="flex items-start gap-2.5">
-                          <div className="w-6 h-6 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-700 flex items-center justify-center shrink-0 mt-0.5 shadow-3xs">
-                            <Scale className="w-3 h-3" />
-                          </div>
-                          <div className="flex-1">
-                            <h4 className="font-extrabold text-slate-900 text-sm leading-tight">
-                              رقم أول درجة: <span className="font-mono text-amber-800 font-black">{toAr(c.caseNumberFirstInstance)}</span> لسنة <span className="font-mono text-amber-800 font-black">{toAr(c.caseYearFirstInstance)}</span>
-                            </h4>
-
-                            {c.type === 'جنايات' && c.totalCaseNumber && (
-                              <div className="mt-1.5 text-xs text-amber-900 font-bold flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded-lg">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-                                <span>الرقم الكلي: <span className="font-mono font-black text-amber-950">{toAr(c.totalCaseNumber)}</span></span>
-                              </div>
-                            )}
-
-                            {c.administrativeNumber && (
-                              <div className="mt-1.5 text-xs text-amber-900 font-bold flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded-lg">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-                                <span>الرقم الإداري: <span className="font-mono font-black text-amber-950">{toAr(c.administrativeNumber)}</span>{c.administrativeYear ? ` لسنة ${toAr(c.administrativeYear)}` : ''}</span>
-                              </div>
-                            )}
-
-                            {c.misdemeanorNumber && (
-                              <div className="mt-1.5 text-xs text-rose-900 font-bold flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/25 px-2.5 py-1 rounded-lg">
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
-                                <span>رقم الجنح: <span className="font-mono font-black text-rose-950">{toAr(c.misdemeanorNumber)}</span>{c.misdemeanorYear ? ` لسنة ${toAr(c.misdemeanorYear)}` : ''}</span>
-                              </div>
-                            )}
-                            
-                            {c.caseNumberSecondInstance && (
-                              <div className="mt-2 text-xs text-slate-600 font-bold flex items-center gap-1.5 border-t border-slate-100 pt-1.5 border-dashed">
-                                <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                                <span>الاستئناف: <span className="font-mono font-bold text-slate-700">{toAr(c.caseNumberSecondInstance)}</span> لسنة <span className="font-mono font-bold text-slate-700">{toAr(c.caseYearSecondInstance)}</span></span>
-                              </div>
-                            )}
-                            
-                            {c.cassationNumber && (
-                              <div className="mt-1 text-xs text-indigo-700 font-bold flex items-center gap-1.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                                <span>طعن النقض: <span className="font-mono font-black text-indigo-850">{toAr(c.cassationNumber)}</span> لسنة <span className="font-mono font-black text-indigo-850">{toAr(c.cassationYear)}</span></span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Court Name and Circuit details */}
-                        <div className="bg-slate-50 border border-slate-150 p-3 rounded-xl text-xs space-y-2">
-                          <div className="flex items-center gap-2 text-slate-700">
-                            <span className="w-5 h-5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-800 flex items-center justify-center shrink-0 text-[10px]">🏛️</span>
-                            <span className="font-black text-slate-800">{eff.court}</span>
-                          </div>
-                          <div className="flex items-center gap-2 text-slate-500 text-[11px]">
-                            <span className="w-5 h-5 rounded-full bg-slate-200/70 border border-slate-300/60 text-slate-700 flex items-center justify-center shrink-0 text-[10px]">⚖️</span>
-                            <span>الدائرة المختصة: <strong className="text-slate-700 font-extrabold">{eff.circuit}</strong></span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Clients (represented party) and Opponent (adverse party) lists */}
-                      <div className="bg-slate-100/40 border border-slate-200/60 rounded-xl p-3.5 space-y-3.5 text-xs">
-                        
-                        {/* Represented Clients */}
-                        <div className="space-y-1.5">
-                          <div className="flex items-center gap-2 text-emerald-800 font-black">
-                            <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-300 flex items-center justify-center shrink-0 text-emerald-700">
-                              <Users className="w-2.5 h-2.5" />
-                            </span>
-                            <span>الموكلين (الطرف الأول):</span>
-                          </div>
-                          <div className="mr-3.5 space-y-1.5">
-                            {c.clientsList && c.clientsList.length > 0 ? (
-                              c.clientsList.map((cl, idx) => {
-                                if (!cl) return null;
-                                const cleanPhone = cl?.phone ? cl.phone.trim() : '';
-                                return (
-                                  <div key={idx} className="text-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/40 pb-1.5 last:border-0 last:pb-0">
-                                    <span className="font-extrabold">• {cl?.name || 'موكل'} <span className="text-slate-400 font-medium text-[10px]">{cl?.role ? `(${cl.role})` : ''}</span></span>
-                                    {cleanPhone && (
-                                      <div className="flex items-center gap-1.5">
-                                        <a href={`tel:${cleanPhone}`} className="bg-white border border-slate-200 hover:border-amber-500/50 hover:bg-amber-50 text-slate-700 px-2 py-0.5 rounded-lg font-mono text-[10px] flex items-center gap-1 transition-all shadow-3xs" title="اتصال هاتفي مباشر">
-                                          <span className="w-4 h-4 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-700 flex items-center justify-center shrink-0">
-                                            <Phone className="w-2.5 h-2.5" />
-                                          </span>
-                                          <span>{cleanPhone}</span>
-                                        </a>
-                                        <a href={`https://wa.me/${cleanPhone.replace(/[^0-9]/g, '')}`} target="_blank" rel="noreferrer" className="bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 px-1.5 py-0.5 rounded-lg text-[10px] transition-all flex items-center justify-center" title="إرسال رسالة واتساب الفورية">
-                                          <span className="w-4 h-4 rounded-full bg-emerald-500/20 border border-emerald-300 flex items-center justify-center shrink-0">
-                                            <MessageSquare className="w-2.5 h-2.5 text-emerald-800" />
-                                          </span>
-                                        </a>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <div className="text-slate-850 font-extrabold">• {c.clientName || 'غير محدد'}</div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Adverse Opponents */}
-                        <div className="space-y-1.5 border-t border-slate-200/60 pt-3">
-                          <div className="flex items-center gap-2 text-rose-800 font-black">
-                            <span className="w-5 h-5 rounded-full bg-rose-500/15 border border-rose-300 flex items-center justify-center shrink-0 text-rose-700">
-                              <UserCheck className="w-2.5 h-2.5" />
-                            </span>
-                            <span>الخصوم والنزاع (الطرف الثاني):</span>
-                          </div>
-                          <div className="mr-3.5 space-y-1.5">
-                            {c.opponentsList && c.opponentsList.length > 0 ? (
-                              c.opponentsList.map((opp, idx) => {
-                                if (!opp) return null;
-                                const cleanPhone = opp?.phone ? opp.phone.trim() : '';
-                                return (
-                                  <div key={idx} className="text-slate-700 text-[11px] flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/40 pb-1.5 last:border-0 last:pb-0">
-                                    <span className="font-bold">• {opp?.name || 'خصم'} <span className="text-slate-400 font-medium text-[10px]">{opp?.role ? `(${opp.role})` : ''}</span></span>
-                                    <div className="flex items-center gap-1.5">
-                                      {cleanPhone && (
-                                        <a href={`tel:${cleanPhone}`} className="bg-white border border-slate-200 hover:border-rose-500/30 text-slate-600 px-2 py-0.5 rounded-lg font-mono text-[10px] flex items-center gap-1" title="اتصال هاتفي بالخصم">
-                                          <span className="w-4 h-4 rounded-full bg-slate-100 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0">
-                                            <Phone className="w-2.5 h-2.5" />
-                                          </span>
-                                          <span>{cleanPhone}</span>
-                                        </a>
-                                      )}
-                                      {opp?.lawyer && (
-                                        <span className="text-slate-400 text-[10px] font-medium mr-1 border-r border-slate-200 pr-1.5 block leading-none">محاميه: {opp.lawyer}</span>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <div className="text-slate-700 font-bold">
-                                • {c.opponent?.name || 'غير محدد'} <span className="text-slate-400 font-medium text-[10px]">{c.opponent?.role ? `(${c.opponent.role})` : ''}</span>
-                                {c.opponent?.lawyer && <span className="block text-[10px] text-slate-400 font-medium mr-3.5 mt-0.5">محامي الخصم: {c.opponent.lawyer}</span>}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                      </div>
-
-                      {/* Next Session and Status Badges */}
-                      <div className="space-y-2">
-                        {/* Next session alert card */}
-                        {hasNextHearing && actualSessionType ? (
-                          actualSessionType.kind === 'expert' ? (
-                            <div className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
-                              <span className="font-black flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-full bg-indigo-500/20 border border-indigo-500/35 flex items-center justify-center shrink-0 text-indigo-800">
-                                  <Scale className="w-2.5 h-2.5 text-indigo-800" />
-                                </span>
-                                <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
-                              </span>
-                              <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
-                            </div>
-                          ) : actualSessionType.kind === 'detention' ? (
-                            <div className="bg-rose-500/10 border border-rose-500/20 text-rose-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
-                              <span className="font-black flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-full bg-rose-500/20 border border-rose-500/35 flex items-center justify-center shrink-0 text-rose-800">
-                                  <ShieldAlert className="w-2.5 h-2.5 text-rose-800" />
-                                </span>
-                                <span>{actualSessionType.label}{isPastHearing ? ' (بانتظار القرار)' : ''}:</span>
-                              </span>
-                              <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
-                            </div>
-                          ) : isPastHearing ? (
-                            <div className="bg-amber-500/10 border border-amber-500/30 text-amber-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs">
-                              <span className="font-black flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
-                                  <Calendar className="w-2.5 h-2.5 text-amber-800" />
-                                </span>
-                                <span>{actualSessionType.label} (بانتظار القرار):</span>
-                              </span>
-                              <span className="font-mono font-black text-amber-950">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
-                            </div>
-                          ) : (
-                            <div className="bg-amber-500/10 border border-amber-500/20 text-amber-950 p-2.5 rounded-xl text-xs flex items-center justify-between shadow-3xs animate-pulse">
-                              <span className="font-black flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/35 flex items-center justify-center shrink-0 text-amber-800">
-                                  <Calendar className="w-2.5 h-2.5 text-amber-800" />
-                                </span>
-                                <span>{actualSessionType.label}:</span>
-                              </span>
-                              <span className="font-mono font-black">{toAr(nextHearingDate)} {nextHearingTime ? `@ ${nextHearingTime}` : ''}</span>
-                            </div>
-                          )
-                        ) : (
-                          <div className="bg-slate-50 border border-slate-200 text-slate-500 p-2.5 rounded-xl text-xs flex items-center justify-between">
-                            <span className="font-bold flex items-center gap-2 text-slate-400">
-                              <span className="w-5 h-5 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-slate-400">
-                                <Calendar className="w-2.5 h-2.5 text-slate-400" />
-                              </span>
-                              <span>الجلسة القادمة:</span>
-                            </span>
-                            <span className="font-bold text-slate-400 italic">غير مجدولة بعد</span>
-                          </div>
-                        )}
-
-                        {/* Roll Status Bar */}
-                        <div className="bg-slate-50 border border-slate-150 p-2.5 rounded-xl flex items-center justify-between text-xs">
-                          <span className="text-slate-500 font-semibold">حالة رول القضية:</span>
-                          <span className="flex items-center gap-1.5 font-black text-slate-800">
-                            <span className={`w-2 h-2 rounded-full ${statusColor} inline-block`} />
-                            {c.status}
-                          </span>
-                        </div>
-
-                        {c.isInvestigationActive && c.prosecutorName && (
-                          <p className="text-[10px] text-slate-400 font-bold pr-1.5 flex items-center gap-1.5">
-                            <span className="w-4 h-4 rounded-full bg-slate-200/70 border border-slate-300/50 flex items-center justify-center shrink-0 text-[9px]">💼</span>
-                            <span>عضو النيابة المختص بالملف: <strong className="text-slate-600 font-black">{c.prosecutorName}</strong></span>
-                          </p>
-                        )}
-                      </div>
-
-                    </div>
-
-                    {/* Exquisite Action Buttons */}
-                    <div className="border-t border-slate-150 pt-4 flex flex-col gap-2.5">
-                      {c.isInvestigationActive && (
-                        <button
-                          onClick={() => setDetentionModalCase(c)}
-                          className="w-full py-2 px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-950 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-3xs hover:scale-[1.005] active:scale-98"
-                        >
-                          <span className="w-5 h-5 rounded-full bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0 text-amber-900">
-                            <Lock className="w-2.5 h-2.5 text-amber-800" />
-                          </span>
-                          <span>جلسات تجديد الحبس الاحتياطي {c.detentionRenewals && c.detentionRenewals.length > 0 ? `(${c.detentionRenewals.length})` : ''}</span>
-                        </button>
-                      )}
-
-                      {/* Attach Case Documents Button */}
-                      <button
-                        type="button"
-                        onClick={() => setDocumentsModalCase(c)}
-                        className="w-full py-2.5 px-3 bg-amber-50 hover:bg-amber-100/90 border border-amber-300/80 text-amber-950 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-3xs hover:scale-[1.005] active:scale-98"
-                        title="إرفاق وإدارة مستندات القضية"
-                      >
-                        <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-900">
-                          <Paperclip className="w-2.5 h-2.5 text-amber-800" />
-                        </span>
-                        <span>إرفاق المستندات</span>
-                        {(c.files || []).length > 0 && (
-                          <span className="bg-amber-200 text-amber-900 text-[10px] font-black px-1.5 py-0.5 rounded-full mr-1">
-                            {(c.files || []).length}
-                          </span>
-                        )}
-                      </button>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        {currentUser.permissions.printCase && (
-                          <button
-                            onClick={() => { setShowDocViewer(c); setDocViewerTab('docs'); }}
-                            className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-amber-400 hover:text-amber-300 text-xs font-black rounded-xl shadow-xs transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-amber-400/20 border border-amber-400/30 flex items-center justify-center shrink-0 text-amber-300">
-                              <Eye className="w-2.5 h-2.5" />
-                            </span>
-                            <span>ملف القضية الشامل ({(c.files || []).length})</span>
-                          </button>
-                        )}
-                        {currentUser.permissions.printCase && (
-                          <button
-                            onClick={() => setShowReportViewer(c)}
-                            className="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-black rounded-xl transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95 shadow-3xs"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-300 flex items-center justify-center shrink-0 text-emerald-700">
-                              <FileText className="w-2.5 h-2.5" />
-                            </span>
-                            <span>عرض التقرير القضائي</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-end gap-3 text-xs border-t border-slate-100/60 pt-3">
-                        {c.isInvestigationActive && (
-                          <button
-                            onClick={() => setDetentionModalCase(c)}
-                            className="text-amber-800 hover:text-amber-950 font-extrabold flex items-center gap-1 cursor-pointer transition-colors"
-                            title="جلسات وقرارات تجديد الحبس الاحتياطي"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-300 flex items-center justify-center shrink-0 text-amber-900 text-[10px]">🔒</span>
-                            <span>تجديد الحبس {c.detentionRenewals && c.detentionRenewals.length > 0 ? `(${c.detentionRenewals.length})` : ''}</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => setNoteModalCase(c)}
-                          className="text-amber-800 hover:text-amber-950 font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
-                          title="إضافة ملاحظة على ملف القضية"
-                        >
-                          <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-300 flex items-center justify-center shrink-0 text-amber-900 text-[10px]">
-                            <MessageSquare className="w-2.5 h-2.5" />
-                          </span>
-                          <span>إضافة ملاحظة {c.caseNotes && c.caseNotes.length > 0 ? `(${c.caseNotes.length})` : ''}</span>
-                        </button>
-
-                        {currentUser.permissions.editCase && (
-                          <button
-                            onClick={() => handleOpenEdit(c)}
-                            className="text-blue-600 hover:text-blue-800 hover:underline font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-blue-500/10 border border-blue-200 flex items-center justify-center shrink-0 text-blue-600 text-[10px]">✏️</span>
-                            <span>تعديل البيانات</span>
-                          </button>
-                        )}
-
-                        {currentUser.permissions.archiveCase && (
-                          <button
-                            onClick={() => {
-                              setArchiveTarget(c);
-                              setArchiveReason('صدر حكم نهائي');
-                              setCustomArchiveReason('');
-                              setArchiveNotes('');
-                            }}
-                            className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-emerald-500/10 border border-emerald-200 flex items-center justify-center shrink-0 text-emerald-700">
-                              <Archive className="w-2.5 h-2.5" />
-                            </span>
-                            <span>نقل للأرشيف</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {/* Litigations Grid / Table (Memoized so typing inside the modal never stutters) */}
+          {renderedCasesGrid}
         </>
       ) : (
         <>
@@ -3428,55 +3738,56 @@ export default function CasesPanel({
       {/* Add / Edit Case Form Modal */}
       <BaseModal
         isOpen={showFormModal}
-        onClose={() => setShowFormModal(false)}
-        title={editingCase ? `تعديل ملف القضية` : 'فتح ملف نزاع قضائي جديد'}
-        description={editingCase ? `تعديل البيانات القانونية لملف القضية الحالي ومراجعة المراحل` : 'تسجيل ملف نزاع قضائي وتعيين أطراف الخصومة والنيابة المختصة'}
-        icon={Gavel}
+        onClose={handleRequestCloseFormModal}
+        disableBackdropClose={true}
+        title={editingCase ? 'تعديل ملف القضية' : 'إنشاء وفتح ملف قضية جديدة'}
+        description={editingCase ? 'تعديل البيانات القانونية لملف القضية الحالي ومراجعة المراحل' : 'إدخال بيانات الدعوى وأطراف الخصومة والنيابة والأتعاب مع حفظ تلقائي للمسودة'}
+        icon={editingCase ? Gavel : FilePlus2}
         size="3xl"
-        headerClassName="px-4 sm:px-6 py-2 sm:py-2.5"
-        bodyClassName="px-3.5 sm:px-6 py-3 sm:py-4 space-y-4"
+        headerClassName="px-4 sm:px-6 py-2.5 sm:py-3"
+        bodyClassName="px-3.5 sm:px-6 py-4 sm:py-5 space-y-5"
         subHeader={
-          <div className="flex items-center justify-between gap-1 sm:gap-2 overflow-x-auto select-none py-0.5">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto select-none py-0.5 cases-preserve-gap">
             {[
               { id: 'judicial', label: 'البيانات القضائية', desc: 'درجة التقاضي والمحكمة', icon: Gavel },
               ...(isInvestigationActive ? [{ id: 'investigation', label: 'مرحلة التحقيق والتجديد', desc: 'النيابة والحبس الاحتياطي', icon: ShieldAlert }] : []),
               { id: 'litigants', label: 'أطراف الدعوى', desc: 'الموكلين والخصوم', icon: UserCheck },
               { id: 'financials', label: 'الأتعاب والتعليمات', desc: 'العقد والدفاع', icon: Coins },
               { id: 'attachments', label: 'المستندات والأوراق', desc: 'صحف الدعاوى والأحكام', icon: Paperclip }
-            ].map((step) => {
+            ].map((step, idx) => {
               const Icon = step.icon;
               const isActive = activeFormTab === step.id;
-              const stepsOrder = [
-                'judicial',
-                ...(isInvestigationActive ? ['investigation'] : []),
-                'litigants',
-                'financials',
-                'attachments'
-              ];
-              const isCompleted = stepsOrder.indexOf(activeFormTab) > stepsOrder.indexOf(step.id);
+              const isCompleted = caseFormTabsSequence.indexOf(activeFormTab) > caseFormTabsSequence.indexOf(step.id as any);
               return (
                 <button
                   key={step.id}
                   type="button"
                   onClick={() => {
                     setActiveFormTab(step.id as any);
+                    scrollCaseModalToTop();
                   }}
-                  className={`flex items-center gap-1.5 sm:gap-2 text-right transition-all duration-200 outline-none cursor-pointer py-1 px-2 sm:px-2.5 rounded-xl whitespace-nowrap shrink-0 ${
-                    isActive ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80 font-bold' : 'text-slate-600 hover:bg-white/60'
+                  className={`min-h-[40px] flex items-center gap-2 text-right transition-all duration-150 outline-none cursor-pointer py-1.5 px-2.5 sm:px-3 rounded-xl whitespace-nowrap shrink-0 cases-preserve-gap ${
+                    isActive
+                      ? 'bg-slate-900 text-white shadow-sm ring-1 ring-amber-500/50 font-bold'
+                      : isCompleted
+                      ? 'bg-emerald-50/90 text-emerald-900 border border-emerald-200/80 hover:bg-emerald-100/70'
+                      : 'bg-white text-slate-600 border border-slate-200/70 hover:bg-slate-100/80 hover:text-slate-900'
                   }`}
                 >
-                  <div className={`w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-lg flex items-center justify-center transition-all duration-300 shrink-0 ${
-                    isActive ? 'bg-slate-900 text-amber-400 shadow-xs ring-2 ring-amber-400/30' :
-                    isCompleted ? 'bg-emerald-50 text-emerald-600 border border-emerald-200' :
-                    'bg-white text-slate-400 border border-slate-200'
+                  <div className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center transition-all shrink-0 ${
+                    isActive
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : isCompleted
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-500'
                   }`}>
-                    {isCompleted ? <CheckCircle className="w-3.5 h-3.5 text-emerald-600" /> : <Icon className="w-3.5 h-3.5" />}
+                    {isCompleted ? <CheckCircle className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
                   </div>
                   <div className="text-right">
-                    <p className={`text-xs sm:text-[12.5px] font-black leading-tight ${isActive ? 'text-slate-900' : 'text-slate-600'}`}>
-                      {step.label}
+                    <p className={`text-[11px] sm:text-xs font-black leading-tight ${isActive ? 'text-amber-200' : isCompleted ? 'text-emerald-900' : 'text-slate-700'}`}>
+                      {idx + 1}. {step.label}
                     </p>
-                    <p className="hidden md:block text-[9.5px] text-slate-400 font-semibold leading-tight mt-0.5">
+                    <p className={`hidden md:block text-[9.5px] font-semibold leading-tight mt-0.5 ${isActive ? 'text-slate-300' : 'text-slate-400'}`}>
                       {step.desc}
                     </p>
                   </div>
@@ -3485,17 +3796,111 @@ export default function CasesPanel({
             })}
           </div>
         }
+        footerActions={
+          showFormModal ? (() => {
+            const currentIdx = caseFormTabsSequence.indexOf(activeFormTab);
+            const isFirstTab = currentIdx <= 0;
+            const isLastTab = currentIdx >= caseFormTabsSequence.length - 1;
+
+            return (
+              <div className="w-full flex flex-wrap items-center justify-between gap-2.5 sm:gap-3" dir="rtl">
+                <div className="flex items-center gap-2 cases-preserve-gap">
+                  {!isFirstTab ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFormTab(caseFormTabsSequence[currentIdx - 1]);
+                        scrollCaseModalToTop();
+                      }}
+                      className="min-h-[42px] px-4 sm:px-5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-[13px] rounded-xl font-bold transition-all flex items-center gap-2 shadow-xs active:scale-95 cursor-pointer cases-preserve-gap"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                      <span>السابق</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRequestCloseFormModal}
+                      className="min-h-[42px] px-4 sm:px-5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-xs sm:text-[13px] rounded-xl font-bold transition-all active:scale-95 cursor-pointer"
+                    >
+                      {editingCase ? 'إلغاء التعديلات' : 'إغلاق وحفظ كمسودة'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5 cases-preserve-gap mr-auto">
+                  {!isLastTab && (
+                    <button
+                      type="button"
+                      onClick={handleFormNextStep}
+                      className="re-dark-btn min-h-[42px] px-4 sm:px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-[13px] rounded-xl font-bold transition-all flex items-center gap-2 shadow-sm active:scale-95 cursor-pointer cases-preserve-gap"
+                    >
+                      <span>التالي</span>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleSubmit(e);
+                    }}
+                    disabled={isSubmittingCase}
+                    className="min-h-[42px] px-5 sm:px-6 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-[13px] rounded-xl font-black transition-all shadow-sm hover:shadow-md active:scale-95 flex items-center gap-2 cursor-pointer disabled:opacity-50 cases-preserve-gap"
+                  >
+                    {isSubmittingCase ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>جاري حفظ القضية...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle className="w-4 h-4" />
+                        <span>{isLastTab && editingCase ? 'حفظ تعديلات الملف النهائي' : 'حفظ القضية'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })() : undefined
+        }
       >
         {showFormModal && (
-          <>
+          <div ref={caseModalBodyRef} className="space-y-4">
+            {!editingCase && hasRestoredDraft && (
+              <div className="p-3 sm:p-3.5 bg-amber-50 border border-amber-300/90 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs shadow-xs cases-preserve-gap">
+                <div className="flex items-center gap-2 text-amber-950 font-bold">
+                  <RotateCcw className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>تم استعادة مسودة قضية غير محفوظة تلقائيًا — يمكنك استكمال البيانات أو مسحها والبدء من جديد.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearNewCaseDraftStorage();
+                    resetNewCaseFields();
+                  }}
+                  className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[11px] font-black transition-all cursor-pointer shrink-0"
+                >
+                  مسح المسودة وبدء جديد
+                </button>
+              </div>
+            )}
+
             {/* Modal Body Form */}
             <form 
               noValidate
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName === 'INPUT') {
+                  e.preventDefault();
+                }
+              }}
               onSubmit={async (e) => {
                 e.preventDefault();
                 await handleSubmit(e);
               }} 
-              className="space-y-6"
+              className="space-y-5"
             >
           {/* Investigation Tab (مرحلة التحقيق والتجديد المستقلة) */}
           {activeFormTab === 'investigation' && isInvestigationActive && (
@@ -4106,6 +4511,7 @@ export default function CasesPanel({
                       value={court1st}
                       onChange={setCourt1st}
                       placeholder="مثال: محكمة أسرة التجمع"
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-right"
                     />
                   </FormField>
                   <FormField label="مقر الانعقاد">
@@ -4114,7 +4520,7 @@ export default function CasesPanel({
                       placeholder="مثال: القاهرة الجديدة"
                       value={venue1st}
                       onChange={(e) => setVenue1st(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-3 focus:ring-amber-500/15 focus:border-amber-500 transition-all"
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                     />
                   </FormField>
                   <FormField label="الدائرة">
@@ -4123,7 +4529,7 @@ export default function CasesPanel({
                       placeholder="مثال: الدائرة 3 إيجارات"
                       value={circuit1st}
                       onChange={(e) => setCircuit1st(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-3 focus:ring-amber-500/15 focus:border-amber-500 transition-all"
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                     />
                   </FormField>
                   <FormField label="رقم القضية" required isMono>
@@ -4133,7 +4539,7 @@ export default function CasesPanel({
                       value={caseNo1st}
                       onChange={(e) => setCaseNo1st(e.target.value)}
                       required
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-3 focus:ring-amber-500/15 focus:border-amber-500 transition-all text-left font-mono"
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                       dir="ltr"
                     />
                   </FormField>
@@ -4144,7 +4550,7 @@ export default function CasesPanel({
                       value={caseYear1st}
                       onChange={(e) => setCaseYear1st(e.target.value)}
                       required
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-3 focus:ring-amber-500/15 focus:border-amber-500 transition-all text-left font-mono"
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                       dir="ltr"
                     />
                   </FormField>
@@ -4155,7 +4561,7 @@ export default function CasesPanel({
                         placeholder="الرقم الكلي"
                         value={totalCaseNumber}
                         onChange={(e) => setTotalCaseNumber(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-amber-50/50 border border-amber-300 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-3 focus:ring-amber-500/15 focus:border-amber-500 transition-all text-left font-mono font-bold text-amber-950"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-amber-50/50 border border-amber-300 rounded-xl text-xs sm:text-[13px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono font-bold text-amber-950"
                         dir="ltr"
                       />
                     </FormField>
@@ -4260,9 +4666,11 @@ export default function CasesPanel({
 
               {/* Appeal Card */}
               {showAppealSection && (
-                <FormCard title="ثانياً: مرحلة الاستئناف" icon={Gavel}>
-                  <div className="absolute top-4 left-4">
-                    {degree !== 'استئناف' && degree !== 'نقض' && (
+                <FormCard
+                  title="ثانياً: مرحلة الاستئناف"
+                  icon={Gavel}
+                  headerAction={
+                    degree !== 'استئناف' && degree !== 'نقض' ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -4278,18 +4686,20 @@ export default function CasesPanel({
                           setStatus2nd('متداولة بجلسات المحكمة');
                           setEnforcementNo2nd('');
                         }}
-                        className="text-xs text-red-500 hover:text-red-700 font-bold"
+                        className="text-xs text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200/80 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer"
                       >
                         إلغاء التفعيل وحذف البيانات
                       </button>
-                    )}
-                  </div>
+                    ) : undefined
+                  }
+                >
                   <FormGrid cols={5}>
                     <FormField label="المحكمة">
                       <CourtSelect
                         value={court2nd}
                         onChange={setCourt2nd}
                         placeholder="مثال: استئناف عالي شمال"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-right"
                       />
                     </FormField>
                     <FormField label="مقر الانعقاد">
@@ -4298,7 +4708,7 @@ export default function CasesPanel({
                         placeholder="مثال: العباسية"
                         value={venue2nd}
                         onChange={(e) => setVenue2nd(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                       />
                     </FormField>
                     <FormField label="الدائرة">
@@ -4307,7 +4717,7 @@ export default function CasesPanel({
                         placeholder="الدائرة 5 مستأنف"
                         value={circuit2nd}
                         onChange={(e) => setCircuit2nd(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                       />
                     </FormField>
                     <FormField label="رقم الاستئناف" isMono>
@@ -4316,7 +4726,7 @@ export default function CasesPanel({
                         placeholder="رقم الاستئناف"
                         value={caseNo2nd}
                         onChange={(e) => setCaseNo2nd(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white text-left font-mono"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                         dir="ltr"
                       />
                     </FormField>
@@ -4326,7 +4736,7 @@ export default function CasesPanel({
                         placeholder="السنة"
                         value={caseYear2nd}
                         onChange={(e) => setCaseYear2nd(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white text-left font-mono"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                         dir="ltr"
                       />
                     </FormField>
@@ -4430,9 +4840,11 @@ export default function CasesPanel({
               )}
 
               {showCassationSection && (
-                <FormCard title="ثالثاً: مرحلة الطعن بالنقض" icon={Gavel}>
-                  <div className="absolute top-4 left-4">
-                    {degree !== 'نقض' && (
+                <FormCard
+                  title="ثالثاً: مرحلة الطعن بالنقض"
+                  icon={Gavel}
+                  headerAction={
+                    degree !== 'نقض' ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -4448,18 +4860,20 @@ export default function CasesPanel({
                           setStatusCass('متداولة بجلسات المحكمة');
                           setEnforcementNoCass('');
                         }}
-                        className="text-xs text-red-500 hover:text-red-700 font-bold"
+                        className="text-xs text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200/80 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer"
                       >
                         إلغاء التفعيل وحذف البيانات
                       </button>
-                    )}
-                  </div>
+                    ) : undefined
+                  }
+                >
                   <FormGrid cols={5}>
                     <FormField label="محكمة النقض (أو المختصة)">
                       <CourtSelect
                         value={courtCass}
                         onChange={setCourtCass}
                         placeholder="مثال: محكمة النقض العليا"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-right"
                       />
                     </FormField>
                     <FormField label="مقر الانعقاد">
@@ -4468,7 +4882,7 @@ export default function CasesPanel({
                         placeholder="مثال: دار القضاء العالي"
                         value={venueCass}
                         onChange={(e) => setVenueCass(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                       />
                     </FormField>
                     <FormField label="الدائرة">
@@ -4477,7 +4891,7 @@ export default function CasesPanel({
                         placeholder="مثال: الدائرة الجنائية"
                         value={circuitCass}
                         onChange={(e) => setCircuitCass(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                       />
                     </FormField>
                     <FormField label="رقم الطعن" isMono>
@@ -4486,7 +4900,7 @@ export default function CasesPanel({
                         placeholder="رقم الطعن"
                         value={cassationNumber}
                         onChange={(e) => setCassationNumber(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white text-left font-mono"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                         dir="ltr"
                       />
                     </FormField>
@@ -4496,7 +4910,7 @@ export default function CasesPanel({
                         placeholder="السنة"
                         value={cassationYear}
                         onChange={(e) => setCassationYear(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white text-left font-mono"
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                         dir="ltr"
                       />
                     </FormField>
@@ -4867,8 +5281,8 @@ export default function CasesPanel({
                                 }`}
                               >
                                 <option value="">-- اختر موكل مسجل بالنظام --</option>
-                                {(clients || []).map(c => c ? (
-                                  <option key={c.id || Math.random()} value={c.id || c.name || ''}>
+                                {(clients || []).map((c, cIdx) => c ? (
+                                  <option key={c.id || c.name || cIdx} value={c.id || c.name || ''}>
                                     {c.name || 'موكل'} {c.phone ? `(${c.phone})` : ''}
                                   </option>
                                 ) : null)}
@@ -4923,8 +5337,8 @@ export default function CasesPanel({
                               value={cl?.name || ''}
                               onChange={(e) => updateFormClient(idx, { name: e.target.value })}
                               required
-                              className={`w-full px-3 py-2 bg-white border rounded-xl text-xs font-semibold transition-all ${
-                                !cl?.name?.trim() ? 'border-amber-400 ring-2 ring-amber-400/20 bg-amber-50/30' : 'border-slate-200'
+                              className={`w-full min-h-[42px] px-3.5 py-2 bg-white border rounded-xl text-xs sm:text-[13px] font-semibold transition-all ${
+                                !cl?.name?.trim() ? 'border-amber-400 ring-2 ring-amber-400/20 bg-amber-50/30' : 'border-slate-300'
                               }`}
                             />
                           </FormField>
@@ -4945,7 +5359,7 @@ export default function CasesPanel({
                               placeholder="مثال: 01xxxxxxxxx"
                               value={cl.phone}
                               onChange={(e) => updateFormClient(idx, { phone: e.target.value })}
-                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono text-left"
+                              className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-mono text-left"
                               dir="ltr"
                             />
                           </FormField>
@@ -4956,7 +5370,7 @@ export default function CasesPanel({
                               placeholder="example@mail.com"
                               value={cl.email}
                               onChange={(e) => updateFormClient(idx, { email: e.target.value })}
-                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono text-left"
+                              className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-mono text-left"
                               dir="ltr"
                             />
                           </FormField>
@@ -5016,7 +5430,7 @@ export default function CasesPanel({
                                 updateFormOpponent(idx, updatedFields);
                               }}
                               required
-                              className="w-full px-3 py-1.5 pl-24 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-right"
+                              className="w-full min-h-[42px] px-3.5 py-2 pl-24 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-right"
                             />
                             <button
                               type="button"
@@ -5045,7 +5459,7 @@ export default function CasesPanel({
                             placeholder="رقم الهاتف"
                             value={opp.phone}
                             onChange={(e) => updateFormOpponent(idx, { phone: e.target.value })}
-                            className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-left"
+                            className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-mono text-left"
                             dir="ltr"
                           />
                         </FormField>
@@ -5059,7 +5473,7 @@ export default function CasesPanel({
                               placeholder="العنوان التفصيلي لإعلان المحضرين"
                               value={opp.address}
                               onChange={(e) => updateFormOpponent(idx, { address: e.target.value })}
-                              className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                              className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px]"
                             />
                           </FormField>
                         </div>
@@ -5069,7 +5483,7 @@ export default function CasesPanel({
                             placeholder="الأستاذ محامي الطرف الثاني"
                             value={opp.lawyer}
                             onChange={(e) => updateFormOpponent(idx, { lawyer: e.target.value })}
-                            className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                            className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px]"
                           />
                         </FormField>
                       </div>
@@ -5081,7 +5495,7 @@ export default function CasesPanel({
                             placeholder="رقم هاتف المحامي"
                             value={opp.lawyerPhone}
                             onChange={(e) => updateFormOpponent(idx, { lawyerPhone: e.target.value })}
-                            className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-left"
+                            className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-mono text-left"
                             dir="ltr"
                           />
                         </FormField>
@@ -5298,155 +5712,8 @@ export default function CasesPanel({
               </FormCard>
             </div>
           )}
-              {/* Modal Actions */}
-              <div className="sticky bottom-0 bg-white/95 backdrop-blur-md p-4 sm:p-5 border-t border-slate-200/90 flex items-center justify-between rounded-2xl shrink-0 z-20 shadow-sm mt-6" dir="rtl">
-                
-                {/* Right Side: Back or Cancel */}
-                <div>
-                  {(() => {
-                    const currentTabsSequence: ('judicial' | 'investigation' | 'litigants' | 'financials' | 'attachments')[] = [
-                      'judicial',
-                      ...(isInvestigationActive ? ['investigation' as const] : []),
-                      'litigants',
-                      'financials',
-                      'attachments'
-                    ];
-                    const currentIdx = currentTabsSequence.indexOf(activeFormTab);
-                    return currentIdx > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveFormTab(currentTabsSequence[currentIdx - 1]);
-                        }}
-                        className="px-5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm rounded-xl font-bold transition-all flex items-center gap-2 shadow-xs active:scale-95 cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                        السابق
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setShowFormModal(false)}
-                        className="px-5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-xs sm:text-sm rounded-xl font-bold transition-all active:scale-95 cursor-pointer"
-                      >
-                        إلغاء التغييرات
-                      </button>
-                    );
-                  })()}
-                </div>
-
-                {/* Left Side: Next, Quick Save, or Submit */}
-                <div className="flex items-center gap-3">
-                  {(() => {
-                    const currentTabsSequence: ('judicial' | 'investigation' | 'litigants' | 'financials' | 'attachments')[] = [
-                      'judicial',
-                      ...(isInvestigationActive ? ['investigation' as const] : []),
-                      'litigants',
-                      'financials',
-                      'attachments'
-                    ];
-                    const currentIdx = currentTabsSequence.indexOf(activeFormTab);
-                    return currentIdx < currentTabsSequence.length - 1 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          // Validate current tab before moving forward
-                          if (activeFormTab === 'litigants') {
-                            const activeClients = formClients.filter(cl => cl && cl.name && cl.name.trim() !== '');
-                            if (activeClients.length === 0) {
-                              alert('⚠️ تنبيه هام: لم يتم تحديد الموكل! يرجى اختيار موكل من القائمة أو كتابة اسمه بالكامل قبل المتابعة.');
-                              return;
-                            }
-                            for (let idx = 0; idx < formClients.length; idx++) {
-                              if (!formClients[idx]?.name || !formClients[idx].name.trim()) {
-                                alert(`⚠️ تنبيه هام: لم يتم تحديد الموكل رقم ${idx + 1}! يرجى اختيار موكل مسجل بالنظام أو كتابة اسمه بالكامل.`);
-                                return;
-                              }
-                              if (!formClients[idx].role || !formClients[idx].role.trim()) {
-                                formClients[idx].role = 'مدعي';
-                              }
-                            }
-                            
-                            const activeOpponents = formOpponents.filter(opp => opp && opp.name && opp.name.trim() !== '');
-                            if (activeOpponents.length === 0) {
-                              alert('⚠️ تنبيه: يرجى إضافة اسم خصم واحد على الأقل للمتابعة.');
-                              return;
-                            }
-                            for (let idx = 0; idx < formOpponents.length; idx++) {
-                              if (!formOpponents[idx]?.name || !formOpponents[idx].name.trim()) {
-                                alert(`يرجى كتابة اسم الخصم رقم ${idx + 1}.`);
-                                return;
-                              }
-                              if (!formOpponents[idx].role || !formOpponents[idx].role.trim()) {
-                                formOpponents[idx].role = 'مدعى عليه';
-                              }
-                            }
-                          }
-
-                          setActiveFormTab(currentTabsSequence[currentIdx + 1]);
-                        }}
-                        className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm rounded-xl font-bold transition-all flex items-center gap-2 shadow-sm hover:shadow-md active:scale-95 cursor-pointer"
-                      >
-                        التالي
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                    ) : null;
-                  })()}
-
-                  {/* Quick Save Option for Power Users */}
-                  {activeFormTab !== 'attachments' && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleSubmit(e);
-                      }}
-                      disabled={isSubmittingCase}
-                      className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm rounded-xl font-black transition-all shadow-sm hover:shadow-md active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {isSubmittingCase ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 animate-spin" />
-                          <span>جاري حفظ القضية...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle className="w-4 h-4" />
-                          <span>حفظ القضية</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
-                  {activeFormTab === 'attachments' && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleSubmit(e);
-                      }}
-                      disabled={isSubmittingCase}
-                      className="px-6 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm rounded-xl font-black transition-all shadow-md hover:shadow-lg active:scale-95 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      {isSubmittingCase ? (
-                        <>
-                          <RefreshCw className="w-5 h-5 animate-spin" />
-                          <span>جاري حفظ القضية...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle className="w-5 h-5" />
-                          <span>{editingCase ? 'حفظ تعديلات الملف النهائي' : 'حفظ القضية'}</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-
-              </div>
-
             </form>
-          </>
+          </div>
         )}
 
         {/* Investigation Cancel Confirmation Modal */}

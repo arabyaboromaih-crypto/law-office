@@ -23,6 +23,7 @@ interface BaseModalProps {
   headerClassName?: string;
   subHeader?: React.ReactNode;
   zIndexClass?: string;
+  disableBackdropClose?: boolean;
 }
 
 export const BaseModal: React.FC<BaseModalProps> = ({
@@ -37,7 +38,8 @@ export const BaseModal: React.FC<BaseModalProps> = ({
   bodyClassName,
   headerClassName,
   subHeader,
-  zIndexClass = 'z-50'
+  zIndexClass = 'z-50',
+  disableBackdropClose = false,
 }) => {
   const sizeClasses = {
     sm: 'max-w-md',
@@ -62,13 +64,17 @@ export const BaseModal: React.FC<BaseModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center overflow-hidden p-3 sm:p-4 lg:p-6`} dir="rtl">
+        <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center overflow-hidden p-2 sm:p-4 lg:p-6`} dir="rtl">
           {/* High-performance, lag-free backdrop overlay without CPU-intensive backdrop-filter blur */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onClose}
+            onClick={() => {
+              if (!disableBackdropClose) {
+                onClose();
+              }
+            }}
             className="modal-backdrop fixed inset-0 bg-slate-950/75 transition-opacity z-10"
           />
 
@@ -77,23 +83,23 @@ export const BaseModal: React.FC<BaseModalProps> = ({
             initial={{ opacity: 0, scale: 0.97, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 10 }}
-            transition={{ type: 'spring', duration: 0.35, bounce: 0.1 }}
-            className={`relative bg-[#f8fafc] rounded-2xl shadow-2xl border border-slate-200/90 w-full ${sizeClasses[size]} max-h-[92vh] flex flex-col overflow-hidden text-right z-20 modal-content-container`}
+            transition={{ type: 'spring', duration: 0.3, bounce: 0.08 }}
+            className={`relative bg-[#f8fafc] rounded-2xl shadow-2xl border border-slate-200/90 w-full ${sizeClasses[size]} max-h-[94vh] sm:max-h-[92vh] flex flex-col overflow-hidden text-right z-20 modal-content-container`}
           >
             {/* Modal Header */}
-            <div className={`border-b border-slate-200/80 flex items-center justify-between bg-white shrink-0 z-10 ${headerClassName || 'px-5 py-3.5'}`}>
-              <div className="flex items-center gap-2.5 text-right">
+            <div className={`border-b border-slate-200/80 flex items-center justify-between gap-3 bg-white shrink-0 z-10 ${headerClassName || 'px-4 sm:px-5 py-3.5'}`}>
+              <div className="flex items-center gap-3 text-right min-w-0 cases-preserve-gap">
                 {Icon && (
-                  <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0 border border-amber-500/20">
+                  <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/35 shadow-xs">
                     <Icon className="w-5 h-5" />
                   </div>
                 )}
-                <div>
-                  <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight truncate">
                     {title}
                   </h3>
                   {description && (
-                    <p className="text-xs text-slate-500 font-medium mt-0.5 leading-tight">
+                    <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5 leading-snug line-clamp-1">
                       {description}
                     </p>
                   )}
@@ -102,7 +108,7 @@ export const BaseModal: React.FC<BaseModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all cursor-pointer active:scale-95 border border-slate-200/60"
+                className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all cursor-pointer active:scale-95 border border-slate-200/60 shrink-0"
                 title="إغلاق"
               >
                 <X className="w-5 h-5" />
@@ -111,7 +117,7 @@ export const BaseModal: React.FC<BaseModalProps> = ({
 
             {/* Sub-Header (e.g. Navigation Stepper / Action bar placed closely and symmetrically below title) */}
             {subHeader && (
-              <div className="border-b border-slate-200/80 bg-slate-50/95 px-3 sm:px-5 py-1.5 shrink-0 z-10">
+              <div className="border-b border-slate-200/80 bg-slate-50/95 px-3 sm:px-5 py-2 shrink-0 z-10">
                 {subHeader}
               </div>
             )}
@@ -126,7 +132,7 @@ export const BaseModal: React.FC<BaseModalProps> = ({
 
             {/* Modal Footer */}
             {footerActions && (
-              <div className="px-5 py-3.5 bg-white border-t border-slate-200/80 flex items-center justify-between sm:justify-end gap-3 shrink-0 z-10 shadow-xs">
+              <div className="px-4 sm:px-5 py-3 bg-white border-t border-slate-200/80 flex items-center justify-between gap-2.5 sm:gap-3 shrink-0 z-10 shadow-xs">
                 {footerActions}
               </div>
             )}
@@ -148,6 +154,7 @@ interface FormCardProps {
   badge?: string;
   badgeColor?: 'amber' | 'emerald' | 'blue' | 'slate';
   accentClass?: string;
+  headerAction?: React.ReactNode;
 }
 
 export const FormCard: React.FC<FormCardProps> = ({
@@ -157,17 +164,11 @@ export const FormCard: React.FC<FormCardProps> = ({
   icon,
   badge,
   badgeColor = 'amber',
-  accentClass = 'bg-amber-500'
+  accentClass = 'bg-amber-500',
+  headerAction
 }) => {
-  const badgeColors = {
-    amber: 'bg-amber-100 text-amber-800',
-    emerald: 'bg-emerald-100 text-emerald-800',
-    blue: 'bg-blue-100 text-blue-800',
-    slate: 'bg-slate-100 text-slate-800',
-  };
-
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all duration-200">
+    <div className="relative bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs transition-shadow duration-200">
       {(title || icon) && (
         <SectionHeader 
           title={title || ''} 
@@ -176,6 +177,7 @@ export const FormCard: React.FC<FormCardProps> = ({
           badge={badge} 
           badgeColor={badgeColor}
           accentClass={accentClass}
+          headerAction={headerAction}
         />
       )}
       <div className="space-y-4">
@@ -195,6 +197,7 @@ interface SectionHeaderProps {
   badge?: string;
   badgeColor?: 'amber' | 'emerald' | 'blue' | 'slate';
   accentClass?: string;
+  headerAction?: React.ReactNode;
 }
 
 export const SectionHeader: React.FC<SectionHeaderProps> = ({
@@ -203,7 +206,8 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
   icon: Icon,
   badge,
   badgeColor = 'amber',
-  accentClass = 'bg-amber-500'
+  accentClass = 'bg-amber-500',
+  headerAction
 }) => {
   const badgeColors = {
     amber: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -213,11 +217,11 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
   };
 
   return (
-    <div className="border-b border-slate-100/90 pb-3 mb-4 flex items-center justify-between gap-2 text-right">
-      <div className="flex items-center gap-2">
+    <div className="border-b border-slate-100/90 pb-3 mb-4 flex flex-wrap items-center justify-between gap-2 text-right">
+      <div className="flex items-center gap-2.5 cases-preserve-gap">
         {Icon ? (
-          <div className="p-1.5 rounded-lg bg-slate-100 text-slate-700">
-            <Icon className="w-4 h-4" />
+          <div className="w-7 h-7 rounded-lg bg-slate-900 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/20">
+            <Icon className="w-3.5 h-3.5" />
           </div>
         ) : (
           <span className={`w-2.5 h-2.5 rounded-full ${accentClass}`}></span>
@@ -233,11 +237,14 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
           )}
         </div>
       </div>
-      {badge && (
-        <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${badgeColors[badgeColor]}`}>
-          {badge}
-        </span>
-      )}
+      <div className="flex items-center gap-2 cases-preserve-gap">
+        {badge && (
+          <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-md border ${badgeColors[badgeColor]}`}>
+            {badge}
+          </span>
+        )}
+        {headerAction}
+      </div>
     </div>
   );
 };
@@ -247,7 +254,7 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
 // ==========================================
 interface FormGridProps {
   children: React.ReactNode;
-  cols?: 1 | 2 | 3 | 4 | 5;
+  cols?: 1 | 2 | 3 | 4 | 5 | 6;
   className?: string;
 }
 
@@ -256,16 +263,17 @@ export const FormGrid: React.FC<FormGridProps> = ({
   cols = 3,
   className = ''
 }) => {
-  const gridCols = {
+  const gridCols: Record<1 | 2 | 3 | 4 | 5 | 6, string> = {
     1: 'grid-cols-1',
     2: 'grid-cols-1 sm:grid-cols-2',
     3: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3',
-    4: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-4',
+    4: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4',
     5: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5',
+    6: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6',
   };
 
   return (
-    <div className={`grid ${gridCols[cols]} gap-4 ${className}`}>
+    <div className={`grid ${gridCols[cols] || gridCols[3]} gap-3.5 sm:gap-4 ${className}`}>
       {children}
     </div>
   );
@@ -309,7 +317,7 @@ export const FormField: React.FC<FormFieldProps> = ({
   return (
     <div className={`flex flex-col gap-1.5 text-right w-full ${className}`}>
       <div className="flex items-center justify-between gap-2">
-        <label className="block text-xs sm:text-[13px] font-bold text-slate-800 select-none">
+        <label className="block text-xs sm:text-[13px] font-bold text-slate-800 select-none leading-snug">
           {label} {required && <span className="text-red-500 font-bold">*</span>}
         </label>
         {info && (
@@ -328,9 +336,9 @@ export const FormField: React.FC<FormFieldProps> = ({
           disabled={disabled}
           readOnly={readOnly}
           dir={isMono || type === 'date' || type === 'time' ? 'ltr' : 'rtl'}
-          className={`w-full px-3.5 py-2 sm:py-2.5 bg-white border ${
+          className={`w-full min-h-[42px] px-3.5 py-2 sm:py-2.5 bg-white border ${
             error ? 'border-red-400 focus:ring-red-500/15 focus:border-red-500' : 'border-slate-300 focus:ring-amber-500/20 focus:border-amber-500'
-          } rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 transition-all duration-200 disabled:opacity-50 disabled:bg-slate-100 ${
+          } rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 transition-all duration-150 disabled:opacity-50 disabled:bg-slate-100 ${
             isMono || type === 'date' || type === 'time' ? 'font-mono text-left' : 'font-sans'
           }`}
         />

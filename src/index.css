@@ -140,9 +140,9 @@ main:not(.re-dark-panel) .bg-red-50\/40 {
   transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
-/* Cards Hover Glow */
-main:not(.re-dark-panel) .bg-white:hover,
-main:not(.re-dark-panel) [class*="bg-white"]:hover {
+/* Cards Hover Glow (exempt modal content containers to avoid form jitter while typing/clicking) */
+main:not(.re-dark-panel) .bg-white:not(.modal-content-container):not(.modal-content-container *):hover,
+main:not(.re-dark-panel) [class*="bg-white"]:not(.modal-content-container):not(.modal-content-container *):hover {
   background-color: rgba(255, 255, 255, 0.96) !important;
   border-color: rgba(245, 176, 65, 0.45) !important;
   box-shadow: 0 20px 35px -8px rgba(15, 23, 42, 0.18),
@@ -286,17 +286,44 @@ main:not(.re-dark-panel) [class*="bg-amber-500"]:active {
 }
 
 /* Secondary Button Premium Hovering */
-main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500) {
+main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500):not(.cases-create-cta):not(.re-dark-btn) {
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
-main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500):hover {
+main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500):not(.cases-create-cta):not(.re-dark-btn):hover {
   border-color: rgba(245, 176, 65, 0.25) !important;
   background-color: #f8fafc !important;
 }
 
-main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500):active {
+main:not(.re-dark-panel) button:not(.bg-amber-500):not(.bg-red-500):not(.bg-emerald-500):not(.cases-create-cta):not(.re-dark-btn):active {
   transform: scale(0.97) !important;
+}
+
+/* Dedicated Rumaih Dark-Gold Create Case CTA */
+main:not(.re-dark-panel) .cases-create-cta {
+  background: linear-gradient(135deg, #0b1324 0%, #14223d 55%, #0f1a30 100%) !important;
+  color: #fef3c7 !important;
+  border: 1px solid rgba(245, 176, 65, 0.55) !important;
+  box-shadow: 0 10px 24px -8px rgba(11, 19, 36, 0.55),
+              0 0 0 1px rgba(245, 176, 65, 0.12),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 0.2s ease,
+              background 0.2s ease !important;
+}
+
+main:not(.re-dark-panel) .cases-create-cta:hover {
+  background: linear-gradient(135deg, #101c34 0%, #192b4d 55%, #12203b 100%) !important;
+  border-color: rgba(245, 176, 65, 0.9) !important;
+  box-shadow: 0 14px 28px -8px rgba(11, 19, 36, 0.65),
+              0 0 18px rgba(245, 176, 65, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  transform: translateY(-1px) !important;
+}
+
+main:not(.re-dark-panel) .cases-create-cta:active {
+  transform: scale(0.98) !important;
 }
 
 /* Modal boxes glassmorphism and modern layout engine */
@@ -452,15 +479,15 @@ div.modal-content-container,
    ========================================================== */
 
 /* Globally tighten spacing between icons (svg or emoji text) and their accompanying text labels */
-.flex:has(> svg):not(.gap-x-24),
-.flex:has(> div > svg):not(.gap-x-24),
-.flex.items-center:has(svg),
-.flex.items-center.gap-1,
-.flex.items-center.gap-1\.5,
-.flex.items-center.gap-2,
-.flex.items-center.gap-2\.5,
-.flex.items-center.gap-3,
-.flex.items-center.gap-3\.5 {
+.flex:has(> svg):not(.gap-x-24):not(.cases-preserve-gap):not(.cases-create-cta),
+.flex:has(> div > svg):not(.gap-x-24):not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center:has(svg):not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-1:not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-1\.5:not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-2:not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-2\.5:not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-3:not(.cases-preserve-gap):not(.cases-create-cta),
+.flex.items-center.gap-3\.5:not(.cases-preserve-gap):not(.cases-create-cta) {
   gap: 0.25rem !important; /* Elegant tighter spacing (4px) for all icon/label couplings */
   column-gap: 0.25rem !important;
 }
