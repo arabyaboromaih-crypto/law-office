@@ -1,5 +1,6 @@
 import { Case, HearingSession } from '../types';
 import { isExplicitDetentionSessionRecord } from './hearingSync';
+import { getEffectiveStageInfo } from './stageUtils';
 
 /**
  * دالة مساعدة لنسخ النصوص إلى الحافظة بتوافقية تامة مع مختلف الأجهزة (هواتف وكمبيوتر ومتصفحات وبيئات iFrame)
@@ -32,12 +33,34 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const GENERIC_CIRCUIT_LABELS = new Set([
+  '',
+  'غير محدد',
+  'الدائرة المختصة',
+  'دائرة الاستئناف',
+  'دائرة النقض',
+  'غرفة المشورة / النيابة',
+  'الدائرة الجنائية / المدنية'
+]);
+
+const GENERIC_COURT_LABELS = new Set(['', 'غير محدد']);
+
+/**
+ * استخراج رقم الدائرة القضائية من النص أو الحقل المسجل فعلياً
+ */
+function extractCircuitNumber(value?: string): string {
+  if (!value) return '';
+  const match = value.match(/[0-9\u0660-\u0669]+/);
+  return match ? match[0] : '';
+}
+
 /**
  * دالة بناء نص منسق واحترافي لبيانات القضية لمشاركته أو نسخه
- * يتضمن: رقم القضية، المحكمة، الأطراف وصفاتهم، موضوع القضية، وآخر جلستين
+ * يتضمن: رقم القضية، المحكمة، الدائرة، رقم الدائرة، الأطراف وصفاتهم، موضوع القضية، وآخر جلستين
  */
 export function buildCaseShareText(localCase: Case, caseSessions: HearingSession[] = []): string {
   const sections: string[] = [];
+  const effStage = getEffectiveStageInfo(localCase);
 
   // 1. رقم القضية
   const headerLines: string[] = [];
@@ -64,10 +87,69 @@ export function buildCaseShareText(localCase: Case, caseSessions: HearingSession
     headerLines.push(`رقم القضية: ${caseNum.trim()}`);
   }
 
-  // 2. المحكمة
-  const courtName = (localCase.court || localCase.courtFirstInstance || '').trim();
+  // 2. المحكمة والدائرة ورقم الدائرة
+  const courtCandidates = [
+    localCase.court,
+    effStage.isCassation ? localCase.courtCassation : undefined,
+    effStage.isAppeal ? localCase.courtSecondInstance : undefined,
+    localCase.courtFirstInstance,
+    localCase.courtSecondInstance,
+    localCase.courtCassation,
+    effStage.court
+  ];
+  const courtName = (
+    courtCandidates.find(v => typeof v === 'string' && !GENERIC_COURT_LABELS.has(v.trim())) || ''
+  ).trim();
   if (courtName) {
     headerLines.push(`المحكمة: ${courtName}`);
+  }
+
+  const stageCircuit = effStage.isCassation
+    ? localCase.circuitCassation
+    : effStage.isAppeal
+    ? localCase.circuitSecondInstance
+    : effStage.isInvestigation
+    ? undefined
+    : localCase.circuitFirstInstance;
+
+  const circuitCandidates: string[] = [
+    stageCircuit,
+    localCase.circuit,
+    localCase.nextHearingCircuit,
+    localCase.circuitCassation,
+    localCase.circuitSecondInstance,
+    localCase.circuitFirstInstance,
+  ]
+    .map(v => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean);
+
+  const sortedSessionsDesc = [...(caseSessions || [])]
+    .filter(s => s && typeof s.circuit === 'string' && s.circuit.trim() !== '')
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  for (const sess of sortedSessionsDesc) {
+    const sc = (sess.circuit || '').trim();
+    if (sc) circuitCandidates.push(sc);
+  }
+
+  const circuitText =
+    circuitCandidates.find(c => !GENERIC_CIRCUIT_LABELS.has(c)) ||
+    circuitCandidates.find(c => c !== 'غير محدد') ||
+    '';
+
+  const explicitCircuitNumber = String(
+    (localCase as any).circuitNumber || (localCase as any).circuitNo || ''
+  ).trim();
+  const circuitNumber =
+    explicitCircuitNumber ||
+    extractCircuitNumber(circuitText) ||
+    circuitCandidates.map(extractCircuitNumber).find(Boolean) ||
+    '';
+
+  if (circuitText) {
+    headerLines.push(`الدائرة: ${circuitText}`);
+  }
+  if (circuitNumber) {
+    headerLines.push(`رقم الدائرة: ${circuitNumber}`);
   }
 
   // 3. الأطراف وصفاتهم
