@@ -18,7 +18,7 @@ import {
   PrimaryButton, SecondaryButton, DangerButton 
 } from './FormComponents';
 import { suggestHearingSession, checkIfRelatesToHearing, extractHearingDate, getClosestUpcomingSession, resolveSessionActualType } from '../utils/hearingSync';
-import { saveFileToIndexedDB, getFileFromIndexedDB, getProxiedUrl, uploadToR2 } from '../utils/fileStorage';
+import { saveFileToIndexedDB, getFileFromIndexedDB, deleteFileFromIndexedDB, deleteStoredR2File, getProxiedUrl, uploadToR2 } from '../utils/fileStorage';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
 import MultiUploadManager from './MultiUploadManager';
 import { toAr } from '../utils/arabicNumbers';
@@ -36,7 +36,7 @@ import {
 } from '../utils/comprehensivePdfReportGenerator';
 import { ComprehensiveCaseReportModal } from './ComprehensiveCaseReportModal';
 import { DetentionRenewalsModal } from './DetentionRenewalsModal';
-import CaseDocumentsModal from './CaseDocumentsModal';
+import CaseDocumentsModal, { extractR2StorageKey, buildR2DeleteTarget } from './CaseDocumentsModal';
 import DocumentViewerModal from './DocumentViewerModal';
 import WhatsAppShareButton from './WhatsAppShareButton';
 import SearchableClientDropdown from './SearchableClientDropdown';
@@ -83,7 +83,7 @@ interface CasesPanelProps {
   onArchiveCase: (caseId: string, reason: string, notes: string) => void;
   onDeleteCase: (caseId: string, reason: string, passwordConfirm: string) => boolean;
   onAddCompany: (co: Company) => void;
-  onUpdateCompany: (co: Company) => void;
+  onUpdateCompany: (co: Company) => Promise<void> | void;
   onArchiveCompany: (coId: string, reason: string, notes: string) => void;
   onDeleteCompany: (companyId: string) => void;
   onAddClient?: (c: Client) => Promise<void> | void;
@@ -817,11 +817,26 @@ export default function CasesPanel({
   // Remove Document from Company Form
   const handleRemoveCompanyDoc = (docId: string) => {
     const docToDelete = companyDocsList.find(d => d.id === docId);
-    if (docToDelete && docToDelete.storagePath) {
-      const storageRef = ref(storage, docToDelete.storagePath);
-      deleteObject(storageRef).catch(err => {
-        console.warn("Failed to delete company doc from storage:", err);
-      });
+    if (docToDelete) {
+      const r2Target = buildR2DeleteTarget(docToDelete);
+      if (r2Target.key || r2Target.url) {
+        deleteStoredR2File(r2Target).catch(err => {
+          console.warn("Failed to delete company doc from R2 storage:", err);
+        });
+      }
+      if (docToDelete.id) {
+        deleteFileFromIndexedDB(docToDelete.id).catch(() => {});
+      }
+      if (
+        docToDelete.storagePath &&
+        !docToDelete.storagePath.startsWith('uploads/') &&
+        !docToDelete.storagePath.startsWith('companies/docs/')
+      ) {
+        const storageRef = ref(storage, docToDelete.storagePath);
+        deleteObject(storageRef).catch(err => {
+          console.warn("Failed to delete company doc from storage:", err);
+        });
+      }
     }
 
     const newList = companyDocsList.filter(d => d.id !== docId);
@@ -3685,11 +3700,18 @@ export default function CasesPanel({
                     <div className="border-t border-slate-150 pt-4 flex flex-col gap-2.5">
                       <div className="grid grid-cols-2 gap-2">
                         <button
+                          type="button"
                           onClick={() => setViewDocsCompany(co)}
-                          className="py-2.5 px-3 bg-slate-900 hover:bg-slate-850 text-amber-400 hover:text-amber-300 text-xs font-black rounded-xl shadow-xs transition-all duration-150 flex items-center justify-center gap-1.5 cursor-pointer hover:scale-[1.01] active:scale-95"
+                          className="re-dark-btn cases-preserve-gap py-2.5 px-3 bg-gradient-to-l from-slate-900 via-slate-900 to-slate-800 hover:from-slate-800 hover:to-slate-900 border border-amber-500/35 hover:border-amber-400/60 text-amber-300 hover:text-amber-200 text-xs font-black rounded-xl shadow-sm transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95 group"
+                          title="إدارة وإرفاق ومعاينة وثائق ومستندات الشركة"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          الوثائق ({co.documents?.length || 0})
+                          <span className="w-5 h-5 rounded-full bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0 text-amber-300 group-hover:bg-amber-500/30 transition-colors">
+                            <Paperclip className="w-2.5 h-2.5" />
+                          </span>
+                          <span>الوثائق</span>
+                          <span className="bg-amber-400/20 border border-amber-400/35 text-amber-200 text-[10px] font-black px-1.5 py-0.5 rounded-full leading-none">
+                            {co.documents?.length || 0}
+                          </span>
                         </button>
                         <button
                           onClick={() => handlePrintCompanyProfile(co)}
@@ -6973,16 +6995,25 @@ export default function CasesPanel({
                           uploaderId={currentUser.id}
                           onFilesUploaded={(newFiles) => {
                             setCompanyDocsList(prev => {
-                              const converted = newFiles.map(f => ({
-                                id: f.id,
-                                name: f.name,
-                                type: f.type === 'word' ? 'word' : f.type === 'pdf' ? 'pdf' : 'image' as any,
-                                uploadDate: f.uploadDate,
-                                fileUrl: f.fileUrl,
-                                uploadedBy: f.uploadedBy || currentUser.fullName,
-                                uploadedById: f.uploadedById || currentUser.id,
-                                storagePath: f.storagePath || `companies/docs/${f.id}`
-                              }));
+                              const converted = newFiles.map(f => {
+                                const realUrl = f.downloadURL || f.fileUrl;
+                                const extractedKey =
+                                  (f.storagePath && f.storagePath.startsWith('uploads/') ? f.storagePath : undefined) ||
+                                  extractR2StorageKey(realUrl);
+                                return {
+                                  id: f.id,
+                                  name: f.name,
+                                  type: (f.type === 'word' ? 'word' : f.type === 'pdf' ? 'pdf' : f.type === 'doc' ? 'doc' : 'image') as CompanyDoc['type'],
+                                  category: f.category || 'وثيقة رسمية',
+                                  size: f.size,
+                                  uploadDate: f.uploadDate,
+                                  fileUrl: realUrl,
+                                  downloadURL: realUrl,
+                                  uploadedBy: f.uploadedBy || currentUser.fullName,
+                                  uploadedById: f.uploadedById || currentUser.id,
+                                  ...(extractedKey ? { storagePath: extractedKey } : {})
+                                };
+                              });
                               const newList = [...prev, ...converted];
                               if (editingCompany) {
                                 const updatedCompany = { ...editingCompany, documents: newList };
@@ -7041,18 +7072,18 @@ export default function CasesPanel({
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[10px] border-t border-slate-150 pt-2.5">
-                                      <div>
-                                        <span className="text-slate-400 block text-[9px] font-medium">طبيعة المستند:</span>
-                                        <span className="font-extrabold text-amber-700 bg-amber-50 border border-amber-100/50 px-1.5 py-0.5 rounded text-[9px] inline-block mt-0.5">
-                                          💼 وثيقة رسمية
-                                        </span>
-                                      </div>
-                                      <div>
-                                        <span className="text-slate-400 block text-[9px] font-medium">حجم الملف:</span>
-                                        <span className="font-mono font-bold text-slate-700 inline-block mt-1">
-                                          💾 {doc.storagePath ? 'سحابي معتمد' : '1.24 MB'}
-                                        </span>
-                                      </div>
+                                        <div>
+                                          <span className="text-slate-400 block text-[9px] font-medium">طبيعة المستند:</span>
+                                          <span className="font-extrabold text-amber-700 bg-amber-50 border border-amber-100/50 px-1.5 py-0.5 rounded text-[9px] inline-block mt-0.5">
+                                            💼 {doc.category || 'وثيقة رسمية'}
+                                          </span>
+                                        </div>
+                                        <div>
+                                          <span className="text-slate-400 block text-[9px] font-medium">حجم الملف:</span>
+                                          <span className="font-mono font-bold text-slate-700 inline-block mt-1">
+                                            💾 {doc.size || (doc.storagePath?.startsWith('uploads/') ? 'سحابي معتمد' : 'وثيقة مرفقة')}
+                                          </span>
+                                        </div>
                                       <div>
                                         <span className="text-slate-400 block text-[9px] font-medium">تاريخ الرفع:</span>
                                         <span className="font-mono font-bold text-slate-700 flex items-center gap-1 mt-0.5">
@@ -7340,113 +7371,22 @@ export default function CasesPanel({
         </div>
       )}
 
-      {/* View Company Documents Modal */}
-      {viewDocsCompany && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col" dir="rtl">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-900 text-white rounded-t-2xl shrink-0">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <FileText className="w-5 h-5 text-amber-400" />
-                سجل وثائق وعقود وأوراق - {viewDocsCompany?.name || 'الشركة'}
-              </h3>
-              <button onClick={() => setViewDocsCompany(null)} className="text-slate-400 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            
-            <div className="p-6 overflow-y-auto space-y-4 flex-1">
-              {!viewDocsCompany?.documents || viewDocsCompany.documents.length === 0 ? (
-                <div className="bg-slate-50 border border-slate-200 border-dashed rounded-xl p-8 text-center shadow-xs">
-                  <Paperclip className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                  <p className="text-[11px] text-slate-400 italic">لا توجد مستندات أو أوراق مرفقة بملف هذه الشركة حتى الآن.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {(viewDocsCompany.documents || []).map((doc) => {
-                    if (!doc) return null;
-                    const formatConfig = 
-                      doc.type === 'pdf' ? { label: 'PDF', bg: 'bg-rose-50 text-rose-700 border-rose-200/60' } :
-                      doc.type === 'word' ? { label: 'WORD', bg: 'bg-blue-50 text-blue-700 border-blue-200/60' } :
-                      { label: 'IMAGE', bg: 'bg-emerald-50 text-emerald-700 border-emerald-200/60' };
-
-                    return (
-                      <div 
-                        key={doc.id || Math.random()} 
-                        className="bg-white border border-slate-200 hover:border-amber-400/50 rounded-xl p-3.5 shadow-xs hover:shadow-sm transition-all duration-200 flex flex-col justify-between relative overflow-hidden group text-right"
-                      >
-                        {/* Status accent strip */}
-                        <div className={`absolute top-0 bottom-0 right-0 w-1 ${
-                          doc.type === 'pdf' ? 'bg-rose-500' : doc.type === 'word' ? 'bg-blue-500' : 'bg-emerald-500'
-                        }`} />
-
-                        <div className="space-y-3 pr-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="truncate flex-1">
-                              <h6 className="text-[11px] font-black text-slate-950 truncate" title={doc?.name || 'مستند'}>
-                                📄 {doc?.name || 'مستند'}
-                              </h6>
-                            </div>
-                            <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border leading-none ${formatConfig.bg}`}>
-                              {formatConfig.label}
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[10px] border-t border-slate-150 pt-2.5">
-                            <div>
-                              <span className="text-slate-400 block text-[9px] font-medium">طبيعة المستند:</span>
-                              <span className="font-extrabold text-amber-700 bg-amber-50 border border-amber-100/50 px-1.5 py-0.5 rounded text-[9px] inline-block mt-0.5">
-                                💼 وثيقة رسمية
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-400 block text-[9px] font-medium">حجم الملف:</span>
-                              <span className="font-mono font-bold text-slate-700 inline-block mt-1">
-                                💾 {doc.storagePath ? 'سحابي معتمد' : '1.24 MB'}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-400 block text-[9px] font-medium">تاريخ الرفع:</span>
-                              <span className="font-mono font-bold text-slate-700 flex items-center gap-1 mt-0.5">
-                                📅 {doc.uploadDate}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-400 block text-[9px] font-medium">الأمان:</span>
-                              <span className="font-bold text-emerald-600 block mt-0.5">
-                                🔒 مشفر تماماً
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2.5 mt-3 pr-2">
-                          <button
-                            type="button"
-                            onClick={() => handleViewCompanyDoc(doc, viewDocsCompany)}
-                            className="px-3 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-400 text-[10px] font-extrabold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer w-full text-center justify-center shadow-xs active:scale-95"
-                          >
-                            👁️ عرض ومعاينة المستند
-                          </button>
-                        </div>
-
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-            
-            <div className="p-4 border-t border-slate-100 flex justify-end shrink-0">
-              <button
-                onClick={() => setViewDocsCompany(null)}
-                className="bg-slate-900 hover:bg-slate-800 text-white text-xs px-4 py-2 rounded-lg font-bold"
-              >
-                إغلاق النافذة
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Company Documents Manager & Attachment Modal (Unified with Case Documents System) */}
+      {viewDocsCompany && (() => {
+        const liveCompany = companies.find(co => co.id === viewDocsCompany.id) || viewDocsCompany;
+        return (
+          <CaseDocumentsModal
+            entityType="company"
+            companyData={liveCompany}
+            currentUser={currentUser}
+            onClose={() => setViewDocsCompany(null)}
+            onUpdateCompany={async (updatedCo) => {
+              await onUpdateCompany(updatedCo);
+              setViewDocsCompany(updatedCo);
+            }}
+          />
+        );
+      })()}
 
       {/* Archive Company Modal */}
       {archiveCoTarget && (

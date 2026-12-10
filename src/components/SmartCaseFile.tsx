@@ -568,7 +568,14 @@ export default function SmartCaseFile({
                 />
               )}
               {activeTab === 'ai' && (
-                <AiAssistantTab localCase={localCase} />
+                <AiAssistantTab
+                  localCase={localCase}
+                  caseSessions={caseSessions}
+                  linkedCaseRecords={linkedCaseRecords}
+                  linkedServiceTickets={linkedServiceTickets}
+                  linkedCaseTasks={linkedCaseTasks}
+                  currentUser={currentUser}
+                />
               )}
               {!shouldHideActivityLog && activeTab === 'timeline' && (
                 <TimelineTab
@@ -3298,10 +3305,24 @@ function SessionsTab({
   onOpenDetentionModal?: () => void;
 }) {
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showAddTypeMenu, setShowAddTypeMenu] = useState(false);
+  const [selectedAddSessionType, setSelectedAddSessionType] = useState<'جلسة محكمة' | 'جلسة خبراء' | 'جلسة تجديد حبس'>('جلسة محكمة');
+  const addTypeMenuRef = useRef<HTMLDivElement>(null);
   const [sessDate, setSessDate] = useState('');
   const [sessTime, setSessTime] = useState('09:00');
   const [sessSubject, setSessSubject] = useState('');
   const [assignedLawyerId, setAssignedLawyerId] = useState('');
+
+  useEffect(() => {
+    if (!showAddTypeMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (addTypeMenuRef.current && !addTypeMenuRef.current.contains(e.target as Node)) {
+        setShowAddTypeMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showAddTypeMenu]);
 
   // Editing session decision states aligned with Agenda Panel
   const [editingSession, setEditingSession] = useState<HearingSession | null>(null);
@@ -3310,6 +3331,7 @@ function SessionsTab({
   const [editSessTime, setEditSessTime] = useState('');
   const [editSessSubject, setEditSessSubject] = useState('');
 
+  useBackHandler(showAddTypeMenu, () => setShowAddTypeMenu(false));
   useBackHandler(showAddForm, () => setShowAddForm(false));
   useBackHandler(!!editingSession, () => {
     setEditingSession(null);
@@ -3457,13 +3479,91 @@ function SessionsTab({
               <span>جلسات تجديد الحبس الاحتياطي {localCase.detentionRenewals && localCase.detentionRenewals.length > 0 ? `(${localCase.detentionRenewals.length})` : ''}</span>
             </button>
           )}
-          <button
-            onClick={() => setShowAddForm(true)}
-            className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            إضافة جلسة جديدة
-          </button>
+          <div className="relative" ref={addTypeMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowAddTypeMenu(prev => !prev)}
+              className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
+              aria-expanded={showAddTypeMenu}
+              aria-haspopup="menu"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة جلسة جديدة</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showAddTypeMenu ? 'rotate-180' : ''}`} />
+            </button>
+
+            {showAddTypeMenu && (
+              <div
+                role="menu"
+                className="re-dark-panel absolute left-0 top-full mt-2 w-72 sm:w-80 bg-[#0B1728] border-2 border-amber-400/60 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] z-40 p-2 space-y-1.5 animate-scaleUp text-right"
+              >
+                <div className="px-3 py-1.5 text-[11px] font-black text-amber-300/90 border-b border-slate-700/70 flex items-center justify-between">
+                  <span>اختر نوع الجلسة:</span>
+                  <span className="text-[10px] text-slate-400 font-bold">3 خيارات</span>
+                </div>
+
+                {/* ١. إضافة جلسة عادية */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSelectedAddSessionType('جلسة محكمة');
+                    setShowAddTypeMenu(false);
+                    setShowAddForm(true);
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-amber-500/20 hover:border-amber-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
+                    <Gavel className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-black text-white">إضافة جلسة عادية</div>
+                    <div className="text-[10px] text-slate-300 font-medium truncate">جلسة مرافعة ونظر دعوى أمام المحكمة</div>
+                  </div>
+                </button>
+
+                {/* ٢. إضافة جلسة خبراء */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSelectedAddSessionType('جلسة خبراء');
+                    setShowAddTypeMenu(false);
+                    setShowAddForm(true);
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-indigo-500/20 hover:border-indigo-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/50 flex items-center justify-center shrink-0">
+                    <Scale className="w-4 h-4 text-indigo-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-black text-white">إضافة جلسة خبراء</div>
+                    <div className="text-[10px] text-slate-300 font-medium truncate">مباشرة مأمورية فنية أو جلسة مكتب الخبراء</div>
+                  </div>
+                </button>
+
+                {/* ٣. إضافة جلسة تجديد حبس احتياطي */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSelectedAddSessionType('جلسة تجديد حبس');
+                    setShowAddTypeMenu(false);
+                    setShowAddForm(true);
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-rose-500/20 hover:border-rose-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/50 flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4 text-rose-400" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-black text-white">إضافة جلسة تجديد حبس احتياطي</div>
+                    <div className="text-[10px] text-slate-300 font-medium truncate">نظر أمر مد أو استئناف الحبس الاحتياطي</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -3473,48 +3573,117 @@ function SessionsTab({
         cases={[localCase]}
         defaultCaseId={localCase.id}
         users={users}
+        initialSessionType={selectedAddSessionType}
+        allowDetentionWithoutInvestigation={true}
         onAddSession={async (newSess, detentionMeta) => {
-          await onAddSession(newSess);
           const normNewDate = normalizeHearingDate(newSess.date) || newSess.date;
           const todayStr = getTodayDateString();
-          const renId = detentionMeta?.renewalId || newSess.detentionRenewalId || `ren-${localCase.id}-${normNewDate}`;
-          const existingRenewals = localCase.detentionRenewals || [];
-          const isDetAndInv = !!(detentionMeta?.isDetention && localCase.isInvestigationActive);
-          const updatedRenewals = isDetAndInv ? [
-            ...existingRenewals.filter(r => r.id !== renId && normalizeHearingDate(r.date || r.renewalDate) !== normNewDate),
-            {
-              id: renId,
-              renewalDate: normNewDate,
-              date: normNewDate,
-              nextRenewalDate: '',
-              authority: detentionMeta?.authority || 'النيابة العامة',
-              durationDays: detentionMeta?.duration || 15,
-              notes: newSess.subject || 'جلسة تجديد حبس مضافة من ملف القضية'
-            }
-          ] : existingRenewals;
+          const isDet = !!detentionMeta?.isDetention;
+          const isExp = newSess.sessionType === 'جلسة خبراء' || !!newSess.isExpertSession;
 
-          const currentNext = normalizeHearingDate(localCase.nextHearingDate);
+          let workingCase = localCase;
+          if (isDet && !workingCase.isInvestigationActive) {
+            workingCase = {
+              ...workingCase,
+              isInvestigationActive: true
+            };
+            await onUpdateCase(workingCase);
+          }
+
+          await onAddSession(newSess);
+
+          const currentNext = normalizeHearingDate(workingCase.nextHearingDate);
           const shouldUpdateNext =
             !currentNext ||
-            !!localCase.noUpcomingHearing ||
+            !!workingCase.noUpcomingHearing ||
             (normNewDate >= todayStr && (currentNext < todayStr || normNewDate < currentNext));
 
-          const nextCaseState: Case = {
-            ...localCase,
-            isInvestigationActive: localCase.isInvestigationActive,
-            nextHearingDate: shouldUpdateNext ? normNewDate : localCase.nextHearingDate,
-            nextHearingTime: shouldUpdateNext ? newSess.time : localCase.nextHearingTime,
-            noUpcomingHearing: (normNewDate >= todayStr || !localCase.noUpcomingHearing) ? false : localCase.noUpcomingHearing,
-            detentionRenewals: isDetAndInv ? updatedRenewals : localCase.detentionRenewals
-          };
-
-          if (isDetAndInv || shouldUpdateNext || localCase.noUpcomingHearing) {
+          if (isExp) {
+            const existingExp = workingCase.expertReferral || { isReferred: true, sessions: [] };
+            const existingExpSessions = existingExp.sessions || [];
+            const hasExpOnDate = existingExpSessions.some(es => normalizeHearingDate(es.date) === normNewDate);
+            const nextCaseState: Case = {
+              ...workingCase,
+              isReferredToExperts: true,
+              noUpcomingHearing: false,
+              nextHearingDate: shouldUpdateNext ? normNewDate : workingCase.nextHearingDate,
+              nextHearingTime: shouldUpdateNext ? newSess.time : workingCase.nextHearingTime,
+              expertReferral: {
+                ...existingExp,
+                isReferred: true,
+                expertOffice: newSess.expertOffice || existingExp.expertOffice || newSess.court || 'مكتب خبراء وزارة العدل',
+                sessions: hasExpOnDate ? existingExpSessions : [
+                  ...existingExpSessions,
+                  {
+                    id: newSess.expertSessionId || `exp-sess-${workingCase.id}-${normNewDate}`,
+                    date: normNewDate,
+                    time: newSess.time || '10:00',
+                    sessionType: 'جلسة خبراء',
+                    location: newSess.circuit || newSess.court || 'مكتب الخبراء',
+                    decisionOrAction: '',
+                    status: 'pending',
+                    notes: newSess.subject || 'جلسة خبراء مضافة من ملف القضية'
+                  }
+                ]
+              }
+            };
             await onUpdateCase(nextCaseState);
-          } else {
             setLocalCase?.(nextCaseState);
+            setShowAddForm(false);
+            await logAction('إضافة جلسة خبراء', `تمت جدولة جلسة خبراء جديدة بتاريخ ${normNewDate}`, nextCaseState);
+          } else if (isDet) {
+            const renId = detentionMeta?.renewalId || newSess.detentionRenewalId || `ren-${workingCase.id}-${normNewDate}`;
+            const existingRenewals = workingCase.detentionRenewals || [];
+            const matchedRenIdx = existingRenewals.findIndex(
+              r => r.id === renId || normalizeHearingDate(r.date || r.renewalDate) === normNewDate
+            );
+            const updatedRenewals = [...existingRenewals];
+            if (matchedRenIdx >= 0) {
+              updatedRenewals[matchedRenIdx] = {
+                ...updatedRenewals[matchedRenIdx],
+                renewalDate: normNewDate,
+                date: normNewDate,
+                authority: detentionMeta?.authority || updatedRenewals[matchedRenIdx].authority || 'النيابة العامة',
+                durationDays: detentionMeta?.duration || updatedRenewals[matchedRenIdx].durationDays || 15,
+                court: newSess.court || updatedRenewals[matchedRenIdx].court,
+                circuit: newSess.circuit || updatedRenewals[matchedRenIdx].circuit,
+                notes: newSess.subject || updatedRenewals[matchedRenIdx].notes || 'جلسة تجديد حبس'
+              };
+            } else {
+              updatedRenewals.push({
+                id: renId,
+                renewalDate: normNewDate,
+                date: normNewDate,
+                nextRenewalDate: '',
+                authority: detentionMeta?.authority || 'النيابة العامة',
+                durationDays: detentionMeta?.duration || 15,
+                court: newSess.court,
+                circuit: newSess.circuit,
+                notes: newSess.subject || 'جلسة تجديد حبس مضافة من ملف القضية'
+              });
+            }
+            const nextCaseState: Case = {
+              ...workingCase,
+              isInvestigationActive: true,
+              nextHearingDate: shouldUpdateNext ? normNewDate : workingCase.nextHearingDate,
+              nextHearingTime: shouldUpdateNext ? newSess.time : workingCase.nextHearingTime,
+              noUpcomingHearing: (normNewDate >= todayStr || !workingCase.noUpcomingHearing) ? false : workingCase.noUpcomingHearing,
+              detentionRenewals: updatedRenewals
+            };
+            setLocalCase?.(nextCaseState);
+            setShowAddForm(false);
+            await logAction('إضافة جلسة تجديد حبس', `تمت جدولة جلسة تجديد حبس احتياطي بتاريخ ${normNewDate}`, nextCaseState);
+          } else {
+            const nextCaseState: Case = {
+              ...workingCase,
+              nextHearingDate: shouldUpdateNext ? normNewDate : workingCase.nextHearingDate,
+              nextHearingTime: shouldUpdateNext ? newSess.time : workingCase.nextHearingTime,
+              noUpcomingHearing: (normNewDate >= todayStr || !workingCase.noUpcomingHearing) ? false : workingCase.noUpcomingHearing
+            };
+            setLocalCase?.(nextCaseState);
+            setShowAddForm(false);
+            await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${normNewDate}`, nextCaseState);
           }
-          setShowAddForm(false);
-          await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${normNewDate}`, nextCaseState);
         }}
       />
 
@@ -5015,15 +5184,199 @@ function CaseLinksTab({
 }
 
 // ======================== SUB COMPONENT: AI ASSISTANT TAB ========================
-function AiAssistantTab({ localCase }: { localCase: Case }) {
+function AiAssistantTab({
+  localCase,
+  caseSessions,
+  linkedCaseRecords,
+  linkedServiceTickets,
+  linkedCaseTasks,
+  currentUser
+}: {
+  localCase: Case;
+  caseSessions: HearingSession[];
+  linkedCaseRecords: RequestNoticeRecord[];
+  linkedServiceTickets: ServiceTicket[];
+  linkedCaseTasks: LegalTask[];
+  currentUser: AppUser;
+}) {
   const [loading, setLoading] = useState(false);
   const [aiResponse, setAiResponse] = useState('');
   const [currentAction, setCurrentAction] = useState<'summary' | 'strategy' | 'chat'>('summary');
   const [chatQuery, setChatQuery] = useState('');
   const [chatHistory, setChatHistory] = useState<Array<{ role: 'user' | 'ai', text: string }>>([]);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const activeRequestAbortRef = useRef<AbortController | null>(null);
+  const activeCaseIdRef = useRef<string>(localCase.id);
+
+  const buildScopedCasePayload = useMemo(() => {
+    const isAdmin = currentUser?.role === 'admin';
+    const perms = currentUser?.permissions;
+    const canViewFees = isAdmin || perms?.viewFees !== false;
+    const canViewExperts = isAdmin || perms?.viewExperts !== false;
+    const canViewInvestigation = isAdmin || perms?.viewInvestigationReports !== false;
+    const canViewDocuments = isAdmin || perms?.downloadDoc !== false || perms?.uploadDoc !== false || perms?.printDoc !== false;
+
+    const sanitizeFileMeta = (f: any) => ({
+      id: f?.id,
+      name: f?.name || 'مستند بدون اسم',
+      category: f?.category || 'عام',
+      uploadDate: f?.uploadDate || f?.uploadedAt || '',
+      type: f?.type || '',
+      size: f?.size,
+      notes: f?.notes || '',
+      hasStoredFile: Boolean(f?.url || f?.downloadUrl || f?.r2Key || f?.id)
+    });
+
+    const scopedCase: Record<string, any> = {
+      id: localCase.id,
+      officeFileNo: localCase.officeFileNo,
+      caseNumberFirstInstance: localCase.caseNumberFirstInstance,
+      caseYearFirstInstance: localCase.caseYearFirstInstance,
+      caseNumberSecondInstance: localCase.caseNumberSecondInstance,
+      caseYearSecondInstance: localCase.caseYearSecondInstance,
+      cassationNumber: localCase.cassationNumber,
+      cassationYear: localCase.cassationYear,
+      totalCaseNumber: localCase.totalCaseNumber,
+      administrativeNumber: localCase.administrativeNumber,
+      administrativeYear: localCase.administrativeYear,
+      misdemeanorNumber: localCase.misdemeanorNumber,
+      misdemeanorYear: localCase.misdemeanorYear,
+      type: localCase.type,
+      degree: localCase.degree,
+      court: localCase.court,
+      circuit: localCase.circuit,
+      venueFirstInstance: localCase.venueFirstInstance,
+      venueSecondInstance: localCase.venueSecondInstance,
+      status: localCase.status,
+      subject: localCase.subject,
+      clientName: localCase.clientName,
+      clientsList: (localCase.clientsList || []).map(cl => ({
+        name: cl.name,
+        role: cl.role
+      })),
+      opponent: localCase.opponent ? {
+        name: localCase.opponent.name,
+        role: localCase.opponent.role,
+        lawyer: localCase.opponent.lawyer
+      } : undefined,
+      opponentsList: (localCase.opponentsList || []).map(op => ({
+        name: op.name,
+        role: op.role,
+        lawyer: op.lawyer
+      })),
+      nextHearingDate: localCase.nextHearingDate,
+      nextHearingTime: localCase.nextHearingTime,
+      noUpcomingHearing: localCase.noUpcomingHearing,
+      notes: localCase.notes,
+      caseNotes: (localCase.caseNotes || []).map(n => ({
+        text: n.text,
+        createdAt: n.createdAtFormatted || n.createdAt,
+        createdBy: n.createdBy
+      })),
+      isArchived: localCase.isArchived,
+      archiveMeta: localCase.isArchived ? {
+        archiveReason: localCase.archiveReason,
+        archiveDate: localCase.archiveDate
+      } : undefined,
+      sessions: (caseSessions || []).map(s => ({
+        id: s.id,
+        date: s.date,
+        time: s.time,
+        sessionType: s.sessionType,
+        subject: s.subject,
+        court: s.court,
+        circuit: s.circuit,
+        status: s.status,
+        decision: s.decision,
+        nextHearingDate: s.nextHearingDate,
+        whatHappened: s.whatHappened,
+        requirements: s.requirements,
+        assignedLawyerName: s.assignedLawyerName
+      })),
+      linkedRequestsNotices: (linkedCaseRecords || []).map(r => ({
+        procedureType: r.procedureType,
+        referenceNumber: r.referenceNumber,
+        subject: r.subject,
+        description: r.description,
+        status: r.status,
+        issueDate: r.issueDate,
+        submissionDate: r.submissionDate,
+        bailiffDeliveryDate: r.bailiffDeliveryDate,
+        outcome: r.bailiffStatus || r.requestStatus || r.notes,
+        attachments: canViewDocuments ? (r.attachments || []).map(a => a.name) : []
+      })),
+      linkedServiceTickets: (linkedServiceTickets || []).map(t => ({
+        ticketNumber: t.ticketNumber,
+        title: t.title,
+        ticketType: t.ticketType,
+        competentAuthority: t.competentAuthority,
+        status: t.status,
+        executionDate: t.executionDate,
+        details: t.details,
+        notes: t.notes,
+        attachments: canViewDocuments ? (t.attachments || []).map(a => a.name) : []
+      })),
+      linkedTasks: (linkedCaseTasks || []).map(tk => ({
+        title: tk.title,
+        status: tk.status,
+        dueDate: tk.dueDate,
+        assignedToName: tk.assignedToName
+      })),
+      userAccessScope: {
+        userName: currentUser?.fullName,
+        role: currentUser?.role,
+        canViewFees,
+        canViewDocuments,
+        canViewExperts,
+        canViewInvestigation
+      }
+    };
+
+    if (canViewDocuments) {
+      scopedCase.files = (localCase.files || []).map(sanitizeFileMeta);
+    } else {
+      scopedCase.filesRestrictedByPermissions = true;
+    }
+
+    if (canViewFees) {
+      scopedCase.totalFees = localCase.totalFees;
+      scopedCase.paidFees = localCase.paidFees;
+      scopedCase.remainingFees = localCase.remainingFees;
+      scopedCase.payments = (localCase.payments || []).map(r => ({
+        date: r.date,
+        amount: r.amount,
+        receiptNumber: r.receiptNumber,
+        notes: r.notes
+      }));
+    } else {
+      scopedCase.financialsRestrictedByPermissions = true;
+    }
+
+    if (canViewExperts) {
+      scopedCase.isReferredToExperts = localCase.isReferredToExperts;
+      scopedCase.expertReferral = localCase.expertReferral;
+    }
+
+    if (canViewInvestigation) {
+      scopedCase.isInvestigationActive = localCase.isInvestigationActive;
+      scopedCase.investigationNumber = localCase.investigationNumber;
+      scopedCase.investigationYear = localCase.investigationYear;
+      scopedCase.investigationAuthority = localCase.investigationAuthority;
+      scopedCase.investigationDefendantStatus = localCase.investigationDefendantStatus;
+      scopedCase.detentionRenewals = localCase.detentionRenewals;
+      scopedCase.investigationProcedures = localCase.investigationProcedures;
+    }
+
+    return scopedCase;
+  }, [localCase, caseSessions, linkedCaseRecords, linkedServiceTickets, linkedCaseTasks, currentUser]);
 
   const triggerAi = async (action: 'summarize' | 'strategy' | 'chat', customQuery?: string) => {
+    const requestCaseId = localCase.id;
+    activeRequestAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort('TIMEOUT'), 65000);
+
     setLoading(true);
     if (action !== 'chat') {
       setAiResponse('');
@@ -5032,44 +5385,87 @@ function AiAssistantTab({ localCase }: { localCase: Case }) {
       const res = await fetch('/api/gemini/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           action,
-          caseData: localCase,
+          caseData: buildScopedCasePayload,
           query: customQuery || ''
         })
       });
-      const data = await res.json();
-      if (data.error) {
-        if (action === 'chat') {
-          setChatHistory(prev => [...prev, { role: 'ai', text: data.error }]);
-        } else {
-          setAiResponse(data.error);
-        }
-      } else {
-        const textResult = data.response;
-        if (action === 'chat') {
-          setChatHistory(prev => [...prev, { role: 'ai', text: textResult }]);
-        } else {
-          setAiResponse(textResult);
+
+      const rawText = await res.text();
+      let data: any = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
         }
       }
+
+      if (activeCaseIdRef.current !== requestCaseId) {
+        return;
+      }
+
+      if (!res.ok || data?.error || !data?.response) {
+        const serverErr =
+          data?.error ||
+          (res.status === 413
+            ? '⚠️ حجم بيانات القضية المرسلة للتحليل كبير جداً.'
+            : res.status === 404
+            ? '⚠️ تعذر العثور على نقطة الاتصال السحابية للمساعد القانوني على الخادم (/api/gemini/analyze).'
+            : res.status === 504
+            ? '⚠️ انتهت مهلة الاتصال بخدمة Gemini السحابية. يرجى إعادة المحاولة.'
+            : '⚠️ تعذر إتمام تحليل الذكاء الاصطناعي حالياً. يرجى مراجعة الشبكة أو إعدادات مفتاح Gemini.');
+        if (action === 'chat') {
+          setChatHistory(prev => [...prev, { role: 'ai', text: serverErr }]);
+        } else {
+          setAiResponse(serverErr);
+        }
+        return;
+      }
+
+      const textResult = data.response;
+      if (action === 'chat') {
+        setChatHistory(prev => [...prev, { role: 'ai', text: textResult }]);
+      } else {
+        setAiResponse(textResult);
+      }
     } catch (e: any) {
-      const errMsg = '⚠️ عذراً، فشل الاتصال بخدمات تحليل الذكاء الاصطناعي. يرجى مراجعة شبكتك أو مفتاح الربط سحابة Gemini.';
+      if (activeCaseIdRef.current !== requestCaseId) {
+        return;
+      }
+      if (e?.name === 'AbortError' && controller.signal.reason !== 'TIMEOUT') {
+        return;
+      }
+      const errMsg =
+        controller.signal.reason === 'TIMEOUT'
+          ? '⚠️ انتهت مهلة الاتصال بخدمات تحليل الذكاء الاصطناعي Gemini. يرجى المحاولة مرة أخرى.'
+          : '⚠️ عذراً، فشل الاتصال بخدمات تحليل الذكاء الاصطناعي. يرجى مراجعة شبكتك أو مفتاح الربط سحابة Gemini.';
       if (action === 'chat') {
         setChatHistory(prev => [...prev, { role: 'ai', text: errMsg }]);
       } else {
         setAiResponse(errMsg);
       }
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeoutId);
+      if (activeCaseIdRef.current === requestCaseId) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (currentAction === 'summary' && !aiResponse) {
-      triggerAi('summarize');
-    }
-  }, [currentAction]);
+    activeCaseIdRef.current = localCase.id;
+    activeRequestAbortRef.current?.abort();
+    setChatHistory([]);
+    setAiResponse('');
+    setCurrentAction('summary');
+    triggerAi('summarize');
+    return () => {
+      activeRequestAbortRef.current?.abort();
+    };
+  }, [localCase.id]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });

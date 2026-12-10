@@ -28,6 +28,8 @@ interface AddHearingModalProps {
   cases: Case[];
   defaultCaseId?: string;
   users: User[];
+  initialSessionType?: 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء';
+  allowDetentionWithoutInvestigation?: boolean;
   onAddSession: (session: HearingSession, detentionMeta?: { isDetention: boolean; authority: string; duration: number; renewalId?: string }) => Promise<void> | void;
 }
 
@@ -37,13 +39,16 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   cases,
   defaultCaseId = '',
   users,
+  initialSessionType,
+  allowDetentionWithoutInvestigation = false,
   onAddSession
 }) => {
-  const activeCases = cases.filter(c => !c.isArchived);
+  const nonArchivedCases = cases.filter(c => !c.isArchived);
+  const activeCases = nonArchivedCases.length > 0 ? nonArchivedCases : cases;
 
   // Form states
   const [selectedCaseId, setSelectedCaseId] = useState<string>(defaultCaseId || (activeCases[0]?.id || ''));
-  const [sessionType, setSessionType] = useState<HearingSessionType>('جلسة محكمة');
+  const [sessionType, setSessionType] = useState<HearingSessionType>(initialSessionType || 'جلسة محكمة');
   const [isTypeDropdownOpen, setIsTypeDropdownOpen] = useState<boolean>(false);
   const typeDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -83,41 +88,14 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     };
   }, [isTypeDropdownOpen]);
 
-  // Sync selected case when defaultCaseId changes or modal opens
-  useEffect(() => {
-    const resolvedId = defaultCaseId || selectedCaseId || (activeCases[0]?.id || '');
-    if (defaultCaseId) {
-      setSelectedCaseId(defaultCaseId);
-    } else if (activeCases.length > 0 && !selectedCaseId) {
-      setSelectedCaseId(activeCases[0].id);
-    }
-    const target = cases.find(c => c.id === resolvedId);
-    if (target) {
-      if (!target.isInvestigationActive && sessionType === 'جلسة تجديد حبس') {
-        setSessionType('جلسة محكمة');
-        setIsDetention(false);
-      }
-      const eff = getEffectiveStageInfo(target);
-      if (eff.court) setCourt(eff.court);
-      if (eff.circuit) setCircuit(eff.circuit);
-    }
-  }, [defaultCaseId, isOpen]);
-
-  // Handle changing session type from dropdown or selection icon
-  const handleSelectSessionType = (newType: 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء') => {
-    const currentCase = cases.find(c => c.id === selectedCaseId) || activeCases[0];
-    if (newType === 'جلسة تجديد حبس' && !currentCase?.isInvestigationActive) {
+  // Helper to apply session type defaults cleanly for a given target case
+  const applySessionTypeDefaults = (
+    targetType: 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء',
+    currentCase?: Case
+  ) => {
+    const canSelectDetention = !!currentCase?.isInvestigationActive || !!allowDetentionWithoutInvestigation;
+    if (targetType === 'جلسة تجديد حبس' && !canSelectDetention) {
       setSessionType('جلسة محكمة');
-      setIsDetention(false);
-      setIsExpert(false);
-      setIsTypeDropdownOpen(false);
-      return;
-    }
-
-    setSessionType(newType);
-    setIsTypeDropdownOpen(false);
-
-    if (newType === 'جلسة محكمة' || newType === 'جلسة عادية') {
       setIsDetention(false);
       setIsExpert(false);
       if (currentCase) {
@@ -125,17 +103,66 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         setCourt(eff.court || currentCase.court || 'تحديد المحكمة يدوياً');
         setCircuit(eff.circuit || currentCase.circuit || 'الدائرة المختصة');
       }
-    } else if (newType === 'جلسة تجديد حبس') {
+      return;
+    }
+
+    setSessionType(targetType);
+
+    if (targetType === 'جلسة محكمة' || targetType === 'جلسة عادية') {
+      setIsDetention(false);
+      setIsExpert(false);
+      if (currentCase) {
+        const eff = getEffectiveStageInfo(currentCase);
+        setCourt(eff.court || currentCase.court || 'تحديد المحكمة يدوياً');
+        setCircuit(eff.circuit || currentCase.circuit || 'الدائرة المختصة');
+      }
+    } else if (targetType === 'جلسة تجديد حبس') {
       setIsDetention(true);
       setIsExpert(false);
       setCourt('محكمة الجنايات / غرفة المشورة');
       setCircuit('دائرة تجديد الحبس');
-    } else if (newType === 'جلسة خبراء') {
+    } else if (targetType === 'جلسة خبراء') {
       setIsExpert(true);
       setIsDetention(false);
-      setCourt('مكتب خبراء وزارة العدل');
-      setCircuit('مكتب الخبراء');
+      setCourt(currentCase?.expertReferral?.expertOffice || 'مكتب خبراء وزارة العدل');
+      setCircuit(currentCase?.expertReferral?.courtOrCircuit || 'مكتب الخبراء');
+      if (currentCase?.expertReferral?.expertOffice) {
+        setExpertOffice(currentCase.expertReferral.expertOffice);
+      }
     }
+  };
+
+  // Sync selected case & reset transient form fields when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    const resolvedId = defaultCaseId || selectedCaseId || (activeCases[0]?.id || '');
+    if (defaultCaseId) {
+      setSelectedCaseId(defaultCaseId);
+    } else if (activeCases.length > 0 && !selectedCaseId) {
+      setSelectedCaseId(activeCases[0].id);
+    }
+    const target = cases.find(c => c.id === resolvedId) || activeCases[0];
+
+    setIsTypeDropdownOpen(false);
+    setDate(getTodayDateString());
+    setTime('09:00');
+    setTimeAmPm('ص');
+    setSubject('');
+    setHall('');
+    setAssignedLawyerId('');
+    setDetentionAuthority('النيابة العامة');
+    setDetentionDuration(15);
+    setExpertOffice(target?.expertReferral?.expertOffice || 'مكتب خبراء وزارة العدل');
+
+    const requestedType = initialSessionType || 'جلسة محكمة';
+    applySessionTypeDefaults(requestedType, target);
+  }, [defaultCaseId, isOpen, initialSessionType, allowDetentionWithoutInvestigation]);
+
+  // Handle changing session type from dropdown or selection icon
+  const handleSelectSessionType = (newType: 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء') => {
+    const currentCase = cases.find(c => c.id === selectedCaseId) || activeCases[0];
+    setIsTypeDropdownOpen(false);
+    applySessionTypeDefaults(newType, currentCase);
   };
 
   // Update court/circuit when selected case changes
@@ -143,7 +170,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     setSelectedCaseId(caseId);
     const target = cases.find(c => c.id === caseId);
     if (target) {
-      if (!target.isInvestigationActive && sessionType === 'جلسة تجديد حبس') {
+      const canSelectDetention = !!target.isInvestigationActive || !!allowDetentionWithoutInvestigation;
+      if (!canSelectDetention && sessionType === 'جلسة تجديد حبس') {
         setSessionType('جلسة محكمة');
         setIsDetention(false);
         const eff = getEffectiveStageInfo(target);
@@ -160,7 +188,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   if (!isOpen) return null;
 
   const targetCase = cases.find(c => c.id === selectedCaseId) || activeCases[0];
-  const isTargetInvestigationActive = !!targetCase?.isInvestigationActive;
+  const isTargetInvestigationActive = !!targetCase?.isInvestigationActive || !!allowDetentionWithoutInvestigation;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,8 +198,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     try {
       const assignedUser = users.find(u => u.id === assignedLawyerId);
       
-      const isCourtSession = sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية' || (!targetCase.isInvestigationActive && sessionType === 'جلسة تجديد حبس');
-      const effectiveIsDetention = !!targetCase.isInvestigationActive && !isCourtSession && (sessionType === 'جلسة تجديد حبس' || isDetention);
+      const isCourtSession = sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية' || (!isTargetInvestigationActive && sessionType === 'جلسة تجديد حبس');
+      const effectiveIsDetention = isTargetInvestigationActive && !isCourtSession && (sessionType === 'جلسة تجديد حبس' || isDetention);
       const effectiveIsExpert = !isCourtSession && (sessionType === 'جلسة خبراء' || isExpert);
 
       // Determine final subject
@@ -246,7 +274,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-2.5 sm:p-4 animate-fadeIn">
+    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-[90] flex items-center justify-center p-2.5 sm:p-4 animate-fadeIn">
       <div 
         className="bg-[#091528] border-2 border-[#D4A84F]/40 rounded-3xl shadow-[0_20px_60px_rgba(0,0,0,0.8)] w-[95%] sm:w-full max-w-xl max-h-[90vh] flex flex-col text-right my-auto animate-scaleUp overflow-hidden text-slate-100"
         dir="rtl"

@@ -483,7 +483,9 @@ export interface CompanyDoc {
   id: string;
   name: string; // عقد التأسيس، النظام الأساسي، السجل التجاري، البطاقة الضريبية، إلخ
   type: 'pdf' | 'word' | 'image' | 'doc';
+  category?: string;
   uploadDate: string;
+  size?: string;
   fileUrl: string;
   uploadedBy?: string;
   uploadedById?: string;
