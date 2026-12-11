@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Scale, Calendar, DollarSign, FileText, Activity, User, Users, 
   CheckCircle2, Check, AlertCircle, Printer, Share2, Sparkles, Plus, 
@@ -3306,22 +3307,55 @@ function SessionsTab({
 }) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [showAddTypeMenu, setShowAddTypeMenu] = useState(false);
+  const [menuHorizontalAlign, setMenuHorizontalAlign] = useState<'left' | 'right'>('left');
+  const [menuVerticalAlign, setMenuVerticalAlign] = useState<'bottom' | 'top'>('bottom');
+  const [isCompactMenu, setIsCompactMenu] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? (window.innerWidth < 640 || window.innerHeight < 520) : false
+  );
   const [selectedAddSessionType, setSelectedAddSessionType] = useState<'جلسة محكمة' | 'جلسة خبراء' | 'جلسة تجديد حبس'>('جلسة محكمة');
   const addTypeMenuRef = useRef<HTMLDivElement>(null);
+  const compactMenuRef = useRef<HTMLDivElement>(null);
   const [sessDate, setSessDate] = useState('');
   const [sessTime, setSessTime] = useState('09:00');
   const [sessSubject, setSessSubject] = useState('');
   const [assignedLawyerId, setAssignedLawyerId] = useState('');
 
+  const updateMenuAlignment = () => {
+    if (typeof window === 'undefined') return;
+    const compact = window.innerWidth < 640 || window.innerHeight < 520;
+    setIsCompactMenu(compact);
+    const rect = addTypeMenuRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    // In RTL, if button sits on the right half of the screen, anchor right-0 so menu expands leftward safely inside viewport
+    setMenuHorizontalAlign(rect.right > window.innerWidth / 2 ? 'right' : 'left');
+    // Flip upward on tablet/desktop if space below is tight and space above is larger
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    setMenuVerticalAlign(spaceBelow < 270 && spaceAbove > spaceBelow ? 'top' : 'bottom');
+  };
+
   useEffect(() => {
     if (!showAddTypeMenu) return;
+    updateMenuAlignment();
     const handleClickOutside = (e: MouseEvent) => {
-      if (addTypeMenuRef.current && !addTypeMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const insideTrigger = addTypeMenuRef.current?.contains(target);
+      const insideCompactMenu = compactMenuRef.current?.contains(target);
+      if (!insideTrigger && !insideCompactMenu) {
         setShowAddTypeMenu(false);
       }
     };
+    const handleResize = () => updateMenuAlignment();
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
+    };
   }, [showAddTypeMenu]);
 
   // Editing session decision states aligned with Agenda Panel
@@ -3467,7 +3501,7 @@ function SessionsTab({
           <Gavel className="w-5 h-5 text-amber-500" />
           جلسات ومواعيد المحاكمة ({caseSessions.length})
         </h3>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {(localCase.isInvestigationActive || (isArchivedView && (localCase.detentionRenewals?.length || 0) > 0)) && (
             <button
               type="button"
@@ -3482,7 +3516,10 @@ function SessionsTab({
           <div className="relative" ref={addTypeMenuRef}>
             <button
               type="button"
-              onClick={() => setShowAddTypeMenu(prev => !prev)}
+              onClick={() => {
+                updateMenuAlignment();
+                setShowAddTypeMenu(prev => !prev);
+              }}
               className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
               aria-expanded={showAddTypeMenu}
               aria-haspopup="menu"
@@ -3492,77 +3529,120 @@ function SessionsTab({
               <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showAddTypeMenu ? 'rotate-180' : ''}`} />
             </button>
 
-            {showAddTypeMenu && (
-              <div
-                role="menu"
-                className="re-dark-panel absolute left-0 top-full mt-2 w-72 sm:w-80 bg-[#0B1728] border-2 border-amber-400/60 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] z-40 p-2 space-y-1.5 animate-scaleUp text-right"
-              >
-                <div className="px-3 py-1.5 text-[11px] font-black text-amber-300/90 border-b border-slate-700/70 flex items-center justify-between">
-                  <span>اختر نوع الجلسة:</span>
-                  <span className="text-[10px] text-slate-400 font-bold">3 خيارات</span>
+            {(() => {
+              if (!showAddTypeMenu) return null;
+
+              const renderMenuCard = (isOverlay: boolean) => (
+                <div
+                  ref={isOverlay ? compactMenuRef : undefined}
+                  role="menu"
+                  aria-label="خيارات إضافة جلسة جديدة"
+                  className={`re-dark-panel bg-[#091528] border-2 border-amber-400/60 rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] overflow-y-auto custom-scrollbar animate-scaleUp text-right ${
+                    isOverlay
+                      ? 'w-full max-w-[360px] max-h-[calc(100dvh-1.5rem)] p-2.5 space-y-2'
+                      : `w-80 max-w-[calc(100vw-2rem)] max-h-[min(75vh,calc(100dvh-2rem))] absolute ${
+                          menuHorizontalAlign === 'right' ? 'right-0' : 'left-0'
+                        } ${
+                          menuVerticalAlign === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'
+                        } z-50 p-2 space-y-1.5`
+                  }`}
+                >
+                  <div className="px-2.5 py-1.5 text-[11px] font-black text-amber-300/90 border-b border-slate-700/70 flex items-center justify-between gap-2">
+                    <span>اختر نوع الجلسة:</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] text-slate-400 font-bold">3 خيارات</span>
+                      {isOverlay && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAddTypeMenu(false)}
+                          className="re-dark-btn p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 cursor-pointer"
+                          aria-label="إغلاق القائمة"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* ١. إضافة جلسة عادية */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSelectedAddSessionType('جلسة محكمة');
+                      setShowAddTypeMenu(false);
+                      setShowAddForm(true);
+                    }}
+                    className="re-dark-btn w-full min-h-[52px] p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/65 hover:bg-amber-500/20 hover:border-amber-400 active:scale-[0.99] text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                  >
+                    <div className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
+                      <Gavel className="w-4 h-4 text-amber-400" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black text-white leading-snug">إضافة جلسة عادية</div>
+                      <div className="text-[10px] text-slate-300 font-medium leading-snug break-words">جلسة مرافعة ونظر دعوى أمام المحكمة</div>
+                    </div>
+                  </button>
+
+                  {/* ٢. إضافة جلسة خبراء */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSelectedAddSessionType('جلسة خبراء');
+                      setShowAddTypeMenu(false);
+                      setShowAddForm(true);
+                    }}
+                    className="re-dark-btn w-full min-h-[52px] p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/65 hover:bg-indigo-500/20 hover:border-indigo-400 active:scale-[0.99] text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                  >
+                    <div className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/50 flex items-center justify-center shrink-0">
+                      <Scale className="w-4 h-4 text-indigo-400" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black text-white leading-snug">إضافة جلسة خبراء</div>
+                      <div className="text-[10px] text-slate-300 font-medium leading-snug break-words">مباشرة مأمورية فنية أو جلسة مكتب الخبراء</div>
+                    </div>
+                  </button>
+
+                  {/* ٣. إضافة جلسة تجديد حبس احتياطي */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSelectedAddSessionType('جلسة تجديد حبس');
+                      setShowAddTypeMenu(false);
+                      setShowAddForm(true);
+                    }}
+                    className="re-dark-btn w-full min-h-[52px] p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/65 hover:bg-rose-500/20 hover:border-rose-400 active:scale-[0.99] text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
+                  >
+                    <div className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-rose-500/20 border border-rose-400/50 flex items-center justify-center shrink-0">
+                      <Lock className="w-4 h-4 text-rose-400" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black text-white leading-snug">إضافة جلسة تجديد حبس احتياطي</div>
+                      <div className="text-[10px] text-slate-300 font-medium leading-snug break-words">نظر أمر مد أو استئناف الحبس الاحتياطي</div>
+                    </div>
+                  </button>
                 </div>
+              );
 
-                {/* ١. إضافة جلسة عادية */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setSelectedAddSessionType('جلسة محكمة');
-                    setShowAddTypeMenu(false);
-                    setShowAddForm(true);
-                  }}
-                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-amber-500/20 hover:border-amber-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
-                >
-                  <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
-                    <Gavel className="w-4 h-4 text-amber-400" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-black text-white">إضافة جلسة عادية</div>
-                    <div className="text-[10px] text-slate-300 font-medium truncate">جلسة مرافعة ونظر دعوى أمام المحكمة</div>
-                  </div>
-                </button>
+              if (isCompactMenu && typeof document !== 'undefined') {
+                return createPortal(
+                  <div
+                    dir="rtl"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) setShowAddTypeMenu(false);
+                    }}
+                    className="fixed inset-0 z-[95] bg-[#020617]/75 flex items-center justify-center p-3"
+                  >
+                    {renderMenuCard(true)}
+                  </div>,
+                  document.body
+                );
+              }
 
-                {/* ٢. إضافة جلسة خبراء */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setSelectedAddSessionType('جلسة خبراء');
-                    setShowAddTypeMenu(false);
-                    setShowAddForm(true);
-                  }}
-                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-indigo-500/20 hover:border-indigo-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
-                >
-                  <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/50 flex items-center justify-center shrink-0">
-                    <Scale className="w-4 h-4 text-indigo-400" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-black text-white">إضافة جلسة خبراء</div>
-                    <div className="text-[10px] text-slate-300 font-medium truncate">مباشرة مأمورية فنية أو جلسة مكتب الخبراء</div>
-                  </div>
-                </button>
-
-                {/* ٣. إضافة جلسة تجديد حبس احتياطي */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setSelectedAddSessionType('جلسة تجديد حبس');
-                    setShowAddTypeMenu(false);
-                    setShowAddForm(true);
-                  }}
-                  className="w-full p-2.5 rounded-xl border border-slate-700/70 bg-slate-800/60 hover:bg-rose-500/20 hover:border-rose-400 text-slate-100 flex items-center gap-2.5 transition-all cursor-pointer text-right cases-preserve-gap"
-                >
-                  <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/50 flex items-center justify-center shrink-0">
-                    <Lock className="w-4 h-4 text-rose-400" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-black text-white">إضافة جلسة تجديد حبس احتياطي</div>
-                    <div className="text-[10px] text-slate-300 font-medium truncate">نظر أمر مد أو استئناف الحبس الاحتياطي</div>
-                  </div>
-                </button>
-              </div>
-            )}
+              return renderMenuCard(false);
+            })()}
           </div>
         </div>
       </div>
