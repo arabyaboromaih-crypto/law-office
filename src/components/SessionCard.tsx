@@ -11,7 +11,16 @@ import {
 } from 'lucide-react';
 import { toAr } from '../utils/arabicNumbers';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
-import { normalizeHearingDate, isCaseReferredToCourt, resolveSessionActualType, formatSessionTimeDisplay, getStateCouncilTrackKind } from '../utils/hearingSync';
+import {
+  normalizeHearingDate,
+  isCaseReferredToCourt,
+  resolveSessionActualType,
+  formatSessionTimeDisplay,
+  getStateCouncilTrackKind,
+  getStateCouncilStageKind,
+  getStateCouncilStageDisplayLabel,
+  getStateCouncilTrackSlot
+} from '../utils/hearingSync';
 import { DeleteSessionPasswordModal } from './DeleteSessionPasswordModal';
 
 export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case | null, allCases?: Case[]): boolean => {
@@ -109,24 +118,36 @@ export const renderSessionCategoryBadge = (session: HearingSession, parentCase?:
   }
 
   const scTrack = getStateCouncilTrackKind(session, parentCase);
+  const scStage = scTrack ? (getStateCouncilStageKind(session, parentCase) || 'first') : undefined;
+  const scStageLabel = scStage ? getStateCouncilStageDisplayLabel(scStage) : '';
   if (scTrack === 'commissioners') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-teal-50 border border-teal-300 text-teal-900 shadow-2xs shrink-0">
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-teal-50 border border-teal-300 text-teal-900 shadow-2xs shrink-0 max-w-full">
         <span className="w-5 h-5 rounded-full bg-teal-100 border border-teal-300 flex items-center justify-center shrink-0">
           <Scale className="w-3 h-3 text-teal-700" />
         </span>
         <span className="whitespace-nowrap">جلسة هيئة مفوضي الدولة</span>
+        {scStageLabel && (
+          <span className="text-[10px] bg-white/95 border border-teal-300 text-teal-900 px-2 py-0.5 rounded-full font-black whitespace-nowrap">
+            {scStageLabel}
+          </span>
+        )}
       </span>
     );
   }
 
   if (scTrack === 'court') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-sky-50 border border-sky-300 text-sky-900 shadow-2xs shrink-0">
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-sky-50 border border-sky-300 text-sky-900 shadow-2xs shrink-0 max-w-full">
         <span className="w-5 h-5 rounded-full bg-sky-100 border border-sky-300 flex items-center justify-center shrink-0">
           <Gavel className="w-3 h-3 text-sky-700" />
         </span>
         <span className="whitespace-nowrap">جلسة المحكمة</span>
+        {scStageLabel && (
+          <span className="text-[10px] bg-white/95 border border-sky-300 text-sky-900 px-2 py-0.5 rounded-full font-black whitespace-nowrap">
+            {scStageLabel}
+          </span>
+        )}
       </span>
     );
   }
@@ -180,7 +201,8 @@ export default function SessionCard({
   const isDetention = resolvedType.kind === 'detention' || isDetentionSession(session, parentCase, cases);
   const isExpert = !isDetention && resolvedType.kind === 'expert';
   const scTrack = (!isDetention && !isExpert) ? getStateCouncilTrackKind(session, parentCase) : undefined;
-  const resolvedVenue = (session.venue || (scTrack ? parentCase?.stateCouncilSessions?.[scTrack]?.venue : '') || '').trim();
+  const scStage = scTrack ? (getStateCouncilStageKind(session, parentCase) || 'first') : undefined;
+  const resolvedVenue = (session.venue || (scTrack && scStage ? getStateCouncilTrackSlot(parentCase, scStage, scTrack)?.venue : '') || '').trim();
 
   const handleOpenCase = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -215,6 +237,7 @@ export default function SessionCard({
     s => s.id !== session.id && s.caseId === session.caseId && (normalizeHearingDate(s.date) || s.date) === normSessDate &&
     (isExpertSession(s) === isExpert) &&
     getStateCouncilTrackKind(s, parentCase) === scTrack &&
+    (!scTrack || (getStateCouncilStageKind(s, parentCase) || 'first') === scStage) &&
     (s.status === 'completed' || s.status === 'postponed' || (!!s.decision && s.decision.trim() !== ''))
   );
 

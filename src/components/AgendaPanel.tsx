@@ -51,7 +51,10 @@ import {
   isExplicitDetentionSessionRecord,
   normalizeTimeTo24Hour,
   formatSessionTimeDisplay,
-  getStateCouncilTrackKind
+  getStateCouncilTrackKind,
+  getStateCouncilStageKind,
+  getStateCouncilStageDisplayLabel,
+  getStateCouncilTrackSlot
 } from '../utils/hearingSync';
 import { toAr } from '../utils/arabicNumbers';
 import { CourtSelect } from '../utils/courts';
@@ -333,24 +336,36 @@ export default function AgendaPanel({
     }
 
     const scTrack = !isDetention && !isExpert ? getStateCouncilTrackKind(session, parentCase) : undefined;
+    const scStage = scTrack ? (getStateCouncilStageKind(session, parentCase) || 'first') : undefined;
+    const scStageLabel = scStage ? getStateCouncilStageDisplayLabel(scStage) : '';
     if (scTrack === 'commissioners') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 shadow-2xs shrink-0">
+        <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 shadow-2xs shrink-0 max-w-full">
           <span className="w-5 h-5 rounded-full bg-teal-100 border border-teal-300 flex items-center justify-center shrink-0">
             <Scale className="w-3 h-3 text-teal-700" />
           </span>
           <span>جلسة هيئة مفوضي الدولة</span>
+          {scStageLabel && (
+            <span className="text-[10px] bg-white/95 border border-teal-300 text-teal-900 px-2 py-0.5 rounded-full font-black">
+              {scStageLabel}
+            </span>
+          )}
         </span>
       );
     }
 
     if (scTrack === 'court') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-800 shadow-2xs shrink-0">
+        <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-800 shadow-2xs shrink-0 max-w-full">
           <span className="w-5 h-5 rounded-full bg-sky-100 border border-sky-300 flex items-center justify-center shrink-0">
             <Gavel className="w-3 h-3 text-sky-700" />
           </span>
           <span>جلسة المحكمة</span>
+          {scStageLabel && (
+            <span className="text-[10px] bg-white/95 border border-sky-300 text-sky-900 px-2 py-0.5 rounded-full font-black">
+              {scStageLabel}
+            </span>
+          )}
         </span>
       );
     }
@@ -987,12 +1002,16 @@ export default function AgendaPanel({
     // Also check if another record for the same case on the same date has already recorded a decision
     const normDate = normalizeHearingDate(s.date);
     const sIsExpert = isExpertSession(s);
+    const sScTrack = !sIsExpert && !isDet ? getStateCouncilTrackKind(s, parentCase) : undefined;
+    const sScStage = sScTrack ? (getStateCouncilStageKind(s, parentCase) || 'first') : undefined;
     const hasDecisionOnSameDate = sessions.some(other => 
       other.id !== s.id &&
       other.caseId === s.caseId && 
       normalizeHearingDate(other.date) === normDate && 
       (isExpertSession(other) === sIsExpert) &&
       (isDetentionSession(other, parentCase, cases) === isDet) &&
+      getStateCouncilTrackKind(other, parentCase) === sScTrack &&
+      (!sScTrack || (getStateCouncilStageKind(other, parentCase) || 'first') === sScStage) &&
       ((!!other.decision && other.decision.trim() !== '') || other.status === 'completed')
     );
     if (hasDecisionOnSameDate) return false;
@@ -1282,6 +1301,7 @@ export default function AgendaPanel({
 
     setEditingSession(s);
     const scTrack = isRegular ? getStateCouncilTrackKind(s, parentCase) : undefined;
+    const scStage = scTrack ? (getStateCouncilStageKind(s, parentCase) || 'first') : undefined;
     if (isExp) {
       setEditSessionCourt(s.expertOffice || s.court || refOffice || 'مكتب خبراء وزارة العدل');
       setEditSessionCircuit((s.circuit && s.circuit !== 'مكتب الخبراء' && s.circuit !== 'جلسة خبراء' ? s.circuit : '') || refOffice || '');
@@ -1289,7 +1309,7 @@ export default function AgendaPanel({
     } else {
       setEditSessionCourt(s.court || parentCase?.court || '');
       setEditSessionCircuit(s.circuit || parentCase?.circuit || '');
-      setEditSessionVenue(s.venue || (scTrack ? parentCase?.stateCouncilSessions?.[scTrack]?.venue : '') || '');
+      setEditSessionVenue(s.venue || (scTrack && scStage ? getStateCouncilTrackSlot(parentCase, scStage, scTrack)?.venue : '') || '');
     }
     setEditSessionDate(s.date || '');
     setEditSessionTime(normalizeTimeTo24Hour(s.time, isExp ? '10:00' : '09:00'));
@@ -1896,9 +1916,12 @@ export default function AgendaPanel({
                   const actualType = resolveSessionActualType(s, c);
                   const isDet = actualType.kind === 'detention' || isDetentionSession(s, c, cases);
                   const isExp = !isDet && actualType.kind === 'expert';
+                  const isStateCouncil = c?.type === 'مجلس الدولة';
                   const scTrack = !isDet && !isExp ? getStateCouncilTrackKind(s, c) : undefined;
-                  const isCas = (s.court && s.court.includes('نقض')) || (c && c.degree === 'نقض' && !isExp && !isDet);
-                  const isApp = (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف'))) || (c && c.degree === 'استئناف' && !isExp && !isDet);
+                  const scStage = scTrack ? (getStateCouncilStageKind(s, c) || 'first') : undefined;
+                  const scStageLabel = scStage ? getStateCouncilStageDisplayLabel(scStage) : '';
+                  const isCas = (s.court && (s.court.includes('نقض') || s.court.includes('الإدارية العليا'))) || (c && c.degree === 'نقض' && !isExp && !isDet);
+                  const isApp = (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف') || s.court.includes('ثاني درجة'))) || (c && c.degree === 'استئناف' && !isExp && !isDet);
 
                   let sessionTypeBadge = `<span class="type-badge">⚖️ ${actualType.label}</span>`;
                   if (isExp) {
@@ -1906,15 +1929,15 @@ export default function AgendaPanel({
                   } else if (isDet) {
                     sessionTypeBadge = `<span class="type-badge detention">🔒 ${actualType.label}</span>`;
                   } else if (scTrack === 'commissioners') {
-                    sessionTypeBadge = `<span class="type-badge" style="background:#f0fdfa;color:#115e59;border-color:#99f6e4;">⚖️ جلسة هيئة مفوضي الدولة</span>`;
+                    sessionTypeBadge = `<span class="type-badge" style="background:#f0fdfa;color:#115e59;border-color:#99f6e4;">⚖️ جلسة هيئة مفوضي الدولة (${scStageLabel})</span>`;
                   } else if (scTrack === 'court') {
-                    sessionTypeBadge = `<span class="type-badge" style="background:#f0f9ff;color:#075985;border-color:#bae6fd;">🏛️ جلسة المحكمة</span>`;
+                    sessionTypeBadge = `<span class="type-badge" style="background:#f0f9ff;color:#075985;border-color:#bae6fd;">🏛️ جلسة المحكمة (${scStageLabel})</span>`;
                   } else if (s.sessionType) {
                     sessionTypeBadge = `<span class="type-badge">⚖️ ${actualType.label}</span>`;
                   } else if (isCas) {
-                    sessionTypeBadge = `<span class="type-badge cassation">🏛️ جلسة طعن بالنقض</span>`;
+                    sessionTypeBadge = `<span class="type-badge cassation">🏛️ ${isStateCouncil ? 'الطعن أمام المحكمة الإدارية العليا' : 'جلسة طعن بالنقض'}</span>`;
                   } else if (isApp) {
-                    sessionTypeBadge = `<span class="type-badge appeal">📜 جلسة استئناف</span>`;
+                    sessionTypeBadge = `<span class="type-badge appeal">📜 ${isStateCouncil ? 'جلسة ثاني درجة' : 'جلسة استئناف'}</span>`;
                   }
 
                   // 1. First Instance Details
@@ -1923,19 +1946,19 @@ export default function AgendaPanel({
                   const firstCourt = c?.courtFirstInstance || (c && !c.caseNumberSecondInstance && !c.cassationNumber ? c.court : '') || (s.court || 'المحكمة المختصة');
                   const firstCircuit = c?.circuitFirstInstance || (c && !c.caseNumberSecondInstance && !c.cassationNumber ? c.circuit : '') || (s.circuit || 'الدائرة المختصة');
 
-                  // 2. Appeal Details (if exists)
+                  // 2. Appeal / Second Instance Details (if exists)
                   const hasAppeal = !!(c?.caseNumberSecondInstance || c?.courtSecondInstance || (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف'))));
                   const appealNum = c?.caseNumberSecondInstance || (s.court?.includes('استئناف') ? s.caseNumber : '');
                   const appealYear = c?.caseYearSecondInstance || (s.court?.includes('استئناف') ? s.caseYear : '');
-                  const appealCourt = c?.courtSecondInstance || (s.court?.includes('استئناف') ? s.court : 'محكمة الاستئناف');
+                  const appealCourt = c?.courtSecondInstance || (s.court?.includes('استئناف') ? s.court : (isStateCouncil ? 'محكمة ثاني درجة - مجلس الدولة' : 'محكمة الاستئناف'));
                   const appealCircuit = c?.circuitSecondInstance || (s.court?.includes('استئناف') ? s.circuit : '');
 
-                  // 3. Cassation Details (if exists)
-                  const hasCassation = !!(c?.cassationNumber || c?.courtCassation || (s.court && s.court.includes('نقض')));
-                  const cassationNum = c?.cassationNumber || (s.court?.includes('نقض') ? s.caseNumber : '');
-                  const cassationYear = c?.cassationYear || (s.court?.includes('نقض') ? s.caseYear : '');
-                  const cassationCourt = c?.courtCassation || (s.court?.includes('نقض') ? s.court : 'محكمة النقض');
-                  const cassationCircuit = c?.circuitCassation || (s.court?.includes('نقض') ? s.circuit : '');
+                  // 3. Cassation / Supreme Administrative Court Details (if exists)
+                  const hasCassation = !!(c?.cassationNumber || c?.courtCassation || (s.court && (s.court.includes('نقض') || s.court.includes('الإدارية العليا'))));
+                  const cassationNum = c?.cassationNumber || (s.court?.includes('نقض') || s.court?.includes('الإدارية العليا') ? s.caseNumber : '');
+                  const cassationYear = c?.cassationYear || (s.court?.includes('نقض') || s.court?.includes('الإدارية العليا') ? s.caseYear : '');
+                  const cassationCourt = c?.courtCassation || (s.court?.includes('نقض') || s.court?.includes('الإدارية العليا') ? s.court : (isStateCouncil ? 'المحكمة الإدارية العليا' : 'محكمة النقض'));
+                  const cassationCircuit = c?.circuitCassation || (s.court?.includes('نقض') || s.court?.includes('الإدارية العليا') ? s.circuit : '');
 
                   // 4. Investigation Details (حصرياً عند تفعيل مرحلة التحقيق)
                   const hasInvestigation = !!c?.isInvestigationActive;
@@ -2002,8 +2025,8 @@ export default function AgendaPanel({
                           <!-- Appeal Block (if exists) -->
                           ${hasAppeal ? `
                             <div class="data-row" style="border-top: 1px dashed #cbd5e1; padding-top: 4px;">
-                              <span class="data-label"><span class="stage-tag stage-tag-appeal">الاستئناف</span></span>
-                              <span class="data-value highlight-case" style="color:#92400e;">رقم ${appealNum || 'قيد الاستئناف'} لسنة ${appealYear || ''}</span>
+                              <span class="data-label"><span class="stage-tag stage-tag-appeal">${isStateCouncil ? 'ثاني درجة' : 'الاستئناف'}</span></span>
+                              <span class="data-value highlight-case" style="color:#92400e;">رقم ${appealNum || (isStateCouncil ? 'ثاني درجة' : 'قيد الاستئناف')} لسنة ${appealYear || ''}</span>
                             </div>
                             <div class="data-row" style="margin-bottom: 6px;">
                               <span class="data-label" style="font-size:12px;color:#64748b;">المحكمة والدائرة:</span>
@@ -2014,7 +2037,7 @@ export default function AgendaPanel({
                           <!-- Cassation Block (if exists) -->
                           ${hasCassation ? `
                             <div class="data-row" style="border-top: 1px dashed #cbd5e1; padding-top: 4px;">
-                              <span class="data-label"><span class="stage-tag stage-tag-cassation">النقض</span></span>
+                              <span class="data-label"><span class="stage-tag stage-tag-cassation">${isStateCouncil ? 'الإدارية العليا' : 'النقض'}</span></span>
                               <span class="data-value highlight-case" style="color:#6b21a8;">طعن رقم ${cassationNum || 'قيد الطعن'} لسنة ${cassationYear || ''}</span>
                             </div>
                             <div class="data-row" style="margin-bottom: 6px;">
@@ -2159,8 +2182,17 @@ export default function AgendaPanel({
       ? (hasDecision && !!session.nextHearingDate)
       : (session.status === 'postponed' || (session.decision && session.nextHearingDate));
 
+    const sIsExp = isExpertSession(session);
+    const sScTrack = !isDet && !sIsExp ? getStateCouncilTrackKind(session, parentCase) : undefined;
+    const sScStage = sScTrack ? (getStateCouncilStageKind(session, parentCase) || 'first') : undefined;
     const hasRecordedDecisionOnSameDate = !isDet && !isDecisionRecorded && sessions.some(
-      s => s.id !== session.id && s.caseId === session.caseId && (normalizeHearingDate(s.date) || s.date) === sessNormDate && ((!!s.decision && s.decision.trim() !== '') || s.status === 'completed')
+      s => s.id !== session.id &&
+        s.caseId === session.caseId &&
+        (normalizeHearingDate(s.date) || s.date) === sessNormDate &&
+        isExpertSession(s) === sIsExp &&
+        getStateCouncilTrackKind(s, parentCase) === sScTrack &&
+        (!sScTrack || (getStateCouncilStageKind(s, parentCase) || 'first') === sScStage) &&
+        ((!!s.decision && s.decision.trim() !== '') || s.status === 'completed')
     );
 
     // Status Badge

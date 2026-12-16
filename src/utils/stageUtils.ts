@@ -15,24 +15,55 @@ export interface EffectiveStageInfo {
   badgeStyle: string;
 }
 
+export function getCaseDegreeDisplayLabel(
+  degree?: LitigationDegree | string,
+  caseType?: string
+): string {
+  if (caseType === 'مجلس الدولة') {
+    if (degree === 'نقض') return 'الطعن أمام المحكمة الإدارية العليا';
+    if (degree === 'استئناف') return 'ثاني درجة';
+  }
+  return (degree as string) || 'أول درجة';
+}
+
 export function computeCaseDegree(
   c: Partial<Case>,
   showAppealSection?: boolean,
   showCassationSection?: boolean
 ): LitigationDegree {
-  // 1. Cassation (النقض): if cassation section is active or cassation data is recorded
+  const isStateCouncil = c.type === 'مجلس الدولة';
+  const hasScSupreme = isStateCouncil && !!(
+    c.stateCouncilSessions?.supreme?.commissioners?.date ||
+    c.stateCouncilSessions?.supreme?.court?.date ||
+    c.stateCouncilSessions?.supreme?.commissioners?.circuit ||
+    c.stateCouncilSessions?.supreme?.court?.circuit ||
+    c.stateCouncilSessions?.supreme?.commissioners?.venue ||
+    c.stateCouncilSessions?.supreme?.court?.venue
+  );
+  const hasScSecond = isStateCouncil && !!(
+    c.stateCouncilSessions?.second?.commissioners?.date ||
+    c.stateCouncilSessions?.second?.court?.date ||
+    c.stateCouncilSessions?.second?.commissioners?.circuit ||
+    c.stateCouncilSessions?.second?.court?.circuit ||
+    c.stateCouncilSessions?.second?.commissioners?.venue ||
+    c.stateCouncilSessions?.second?.court?.venue
+  );
+
+  // 1. Cassation / Supreme Administrative Court (النقض / المحكمة الإدارية العليا)
   if (
     showCassationSection ||
     !!c.cassationNumber ||
-    !!c.courtCassation
+    !!c.courtCassation ||
+    hasScSupreme
   ) {
     return 'نقض';
   }
-  // 2. Appeal (الاستئناف): if appeal section is active or appeal data is recorded
+  // 2. Appeal / Second Instance (الاستئناف / ثاني درجة)
   if (
     showAppealSection ||
     !!c.caseNumberSecondInstance ||
-    !!c.courtSecondInstance
+    !!c.courtSecondInstance ||
+    hasScSecond
   ) {
     return 'استئناف';
   }
@@ -132,23 +163,96 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     };
   }
 
+  const isStateCouncilCase = c.type === 'مجلس الدولة';
   const sessionCourt = (session?.court || '').trim();
   const hasExplicitSessionCourt = !!sessionCourt && sessionCourt !== 'غير محدد';
   const sessionCircuit = (session?.circuit || '').trim();
   const hasExplicitSessionCircuit = !!sessionCircuit && sessionCircuit !== 'غير محدد';
 
-  // 1. Check Cassation (النقض): If cassationNumber exists OR degree is 'نقض' OR courtCassation exists OR session court mentions 'نقض'
-  const isCassationSession = !!(session && session.court && session.court.includes('نقض'));
-  const hasCassation = !!(c.cassationNumber || c.degree === 'نقض' || c.courtCassation || isCassationSession);
+  // 0.5 Explicit State Council session stage preservation (so historical Stage 1/2 sessions never drift when later stages are opened)
+  if (isStateCouncilCase && session) {
+    const explicitScStage =
+      session.stateCouncilStage ||
+      (session.id?.startsWith('session-sc-supreme-')
+        ? 'supreme'
+        : session.id?.startsWith('session-sc-second-')
+          ? 'second'
+          : (session.id?.startsWith('session-sc-comm-') || session.id?.startsWith('session-sc-court-'))
+            ? 'first'
+            : undefined);
+
+    if (explicitScStage === 'first') {
+      return {
+        degreeLabel: 'أول درجة',
+        caseNumber: session.caseNumber || c.caseNumberFirstInstance || '',
+        caseYear: session.caseYear || c.caseYearFirstInstance || '',
+        court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtFirstInstance || c.court || 'مجلس الدولة',
+        circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitFirstInstance || c.circuit || 'غير محدد',
+        isAppeal: false,
+        isCassation: false,
+        isInvestigation: false,
+        isFirstInstance: true,
+        stageNameAr: 'محكمة أول درجة (مجلس الدولة)',
+        badgeText: 'أول درجة',
+        badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300'
+      };
+    }
+    if (explicitScStage === 'second') {
+      return {
+        degreeLabel: 'ثاني درجة',
+        caseNumber: c.caseNumberSecondInstance || session.caseNumber || c.caseNumberFirstInstance || '',
+        caseYear: c.caseYearSecondInstance || session.caseYear || c.caseYearFirstInstance || '',
+        court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtSecondInstance || c.court || 'محكمة ثاني درجة - مجلس الدولة',
+        circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitSecondInstance || c.circuit || 'غير محدد',
+        isAppeal: true,
+        isCassation: false,
+        isInvestigation: false,
+        isFirstInstance: false,
+        stageNameAr: 'محكمة ثاني درجة (مجلس الدولة)',
+        badgeText: 'ثاني درجة',
+        badgeStyle: 'bg-purple-100 text-purple-900 border-purple-300'
+      };
+    }
+    if (explicitScStage === 'supreme') {
+      return {
+        degreeLabel: 'الطعن أمام المحكمة الإدارية العليا',
+        caseNumber: c.cassationNumber || session.caseNumber || c.caseNumberSecondInstance || c.caseNumberFirstInstance || '',
+        caseYear: c.cassationYear || session.caseYear || c.caseYearSecondInstance || c.caseYearFirstInstance || '',
+        court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtCassation || 'المحكمة الإدارية العليا',
+        circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitCassation || c.circuit || 'دائرة المحكمة الإدارية العليا',
+        isAppeal: false,
+        isCassation: true,
+        isInvestigation: false,
+        isFirstInstance: false,
+        stageNameAr: 'المحكمة الإدارية العليا',
+        badgeText: 'الطعن أمام المحكمة الإدارية العليا',
+        badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300'
+      };
+    }
+  }
+
+  // 1. Check Cassation / Supreme Administrative Court
+  const isCassationSession = !!(session && session.court && (
+    session.court.includes('نقض') ||
+    session.court.includes('الإدارية العليا') ||
+    session.court.includes('الادارية العليا')
+  ));
+  const hasScSupremeData = isStateCouncilCase && !!(
+    c.stateCouncilSessions?.supreme?.commissioners?.date ||
+    c.stateCouncilSessions?.supreme?.court?.date ||
+    c.stateCouncilSessions?.supreme?.commissioners?.circuit ||
+    c.stateCouncilSessions?.supreme?.court?.circuit
+  );
+  const hasCassation = !!(c.cassationNumber || c.degree === 'نقض' || c.courtCassation || isCassationSession || hasScSupremeData);
 
   if (hasCassation) {
     const caseNumber = c.cassationNumber || (isCassationSession ? session?.caseNumber : '') || c.caseNumberFirstInstance || '';
     const caseYear = c.cassationYear || (isCassationSession ? session?.caseYear : '') || c.caseYearFirstInstance || '';
-    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtCassation || (c.court && c.court.includes('نقض') ? c.court : 'محكمة النقض');
-    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitCassation || c.circuit || 'الدائرة الجنائية / المدنية';
+    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtCassation || (c.court && (c.court.includes('نقض') || c.court.includes('الإدارية العليا')) ? c.court : (isStateCouncilCase ? 'المحكمة الإدارية العليا' : 'محكمة النقض'));
+    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitCassation || c.circuit || (isStateCouncilCase ? 'دائرة المحكمة الإدارية العليا' : 'الدائرة الجنائية / المدنية');
 
     return {
-      degreeLabel: 'نقض',
+      degreeLabel: isStateCouncilCase ? 'الطعن أمام المحكمة الإدارية العليا' : 'نقض',
       caseNumber,
       caseYear,
       court,
@@ -157,27 +261,33 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
       isCassation: true,
       isInvestigation: false,
       isFirstInstance: false,
-      stageNameAr: 'محكمة النقض',
-      badgeText: 'طعن النقض',
+      stageNameAr: isStateCouncilCase ? 'المحكمة الإدارية العليا' : 'محكمة النقض',
+      badgeText: isStateCouncilCase ? 'الطعن أمام المحكمة الإدارية العليا' : 'طعن النقض',
       badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300'
     };
   }
 
-  // 2. Check Appeal (الاستئناف): If caseNumberSecondInstance exists OR degree is 'استئناف' OR courtSecondInstance exists OR session court/subject mentions 'استئناف'
+  // 2. Check Appeal / Second Instance
   const isAppealSession = !!(session && (
-    (session.court && (session.court.includes('استئناف') || session.court.includes('مستأنف'))) ||
-    (session.subject && session.subject.includes('استئناف'))
+    (session.court && (session.court.includes('استئناف') || session.court.includes('مستأنف') || session.court.includes('ثاني درجة'))) ||
+    (session.subject && (session.subject.includes('استئناف') || session.subject.includes('ثاني درجة')))
   ));
-  const hasAppeal = !!(c.caseNumberSecondInstance || c.degree === 'استئناف' || c.courtSecondInstance || isAppealSession);
+  const hasScSecondData = isStateCouncilCase && !!(
+    c.stateCouncilSessions?.second?.commissioners?.date ||
+    c.stateCouncilSessions?.second?.court?.date ||
+    c.stateCouncilSessions?.second?.commissioners?.circuit ||
+    c.stateCouncilSessions?.second?.court?.circuit
+  );
+  const hasAppeal = !!(c.caseNumberSecondInstance || c.degree === 'استئناف' || c.courtSecondInstance || isAppealSession || hasScSecondData);
 
   if (hasAppeal) {
     const caseNumber = c.caseNumberSecondInstance || (isAppealSession ? session?.caseNumber : '') || c.caseNumberFirstInstance || '';
     const caseYear = c.caseYearSecondInstance || (isAppealSession ? session?.caseYear : '') || c.caseYearFirstInstance || '';
-    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtSecondInstance || (c.court && (c.court.includes('استئناف') || c.court.includes('مستأنف')) ? c.court : 'محكمة الاستئناف');
-    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitSecondInstance || c.circuit || 'دائرة الاستئناف';
+    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtSecondInstance || (c.court && (c.court.includes('استئناف') || c.court.includes('مستأنف')) ? c.court : (isStateCouncilCase ? 'محكمة ثاني درجة - مجلس الدولة' : 'محكمة الاستئناف'));
+    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitSecondInstance || c.circuit || (isStateCouncilCase ? 'دائرة ثاني درجة' : 'دائرة الاستئناف');
 
     return {
-      degreeLabel: 'استئناف',
+      degreeLabel: isStateCouncilCase ? 'ثاني درجة' : 'استئناف',
       caseNumber,
       caseYear,
       court,
@@ -186,8 +296,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
       isCassation: false,
       isInvestigation: false,
       isFirstInstance: false,
-      stageNameAr: 'محكمة الاستئناف',
-      badgeText: 'مرحلة الاستئناف',
+      stageNameAr: isStateCouncilCase ? 'محكمة ثاني درجة (مجلس الدولة)' : 'محكمة الاستئناف',
+      badgeText: isStateCouncilCase ? 'ثاني درجة' : 'مرحلة الاستئناف',
       badgeStyle: 'bg-purple-100 text-purple-900 border-purple-300'
     };
   }
@@ -227,7 +337,7 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
 
   // 4. Default: First Instance (أول درجة)
   return {
-    degreeLabel: c.degree || 'أول درجة',
+    degreeLabel: getCaseDegreeDisplayLabel(c.degree || 'أول درجة', c.type),
     caseNumber: c.caseNumberFirstInstance || session?.caseNumber || '',
     caseYear: c.caseYearFirstInstance || session?.caseYear || '',
     court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtFirstInstance || c.court || 'غير محدد',
@@ -236,7 +346,7 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     isCassation: false,
     isInvestigation: false,
     isFirstInstance: true,
-    stageNameAr: 'محكمة أول درجة',
+    stageNameAr: isStateCouncilCase ? 'محكمة أول درجة (مجلس الدولة)' : 'محكمة أول درجة',
     badgeText: 'أول درجة',
     badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300'
   };

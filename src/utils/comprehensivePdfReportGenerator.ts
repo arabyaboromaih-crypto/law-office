@@ -618,7 +618,7 @@ export function generateAllCasesComprehensiveReportHTML(
           <table class="data-table">
             <tr>
               <th style="width: 14%;">درجة التقاضي</th>
-              <td style="width: 20%;" class="highlight-cell">${c.degree || 'أول درجة'}</td>
+              <td style="width: 20%;" class="highlight-cell">${c.type === 'مجلس الدولة' ? (c.degree === 'نقض' ? 'الطعن أمام المحكمة الإدارية العليا' : c.degree === 'استئناف' ? 'ثاني درجة' : (c.degree || 'أول درجة')) : (c.degree || 'أول درجة')}</td>
               <th style="width: 14%;">نوع النزاع</th>
               <td style="width: 20%;">${c.type || 'مدني'}</td>
               <th style="width: 14%;">المحامي المسؤول</th>
@@ -632,17 +632,17 @@ export function generateAllCasesComprehensiveReportHTML(
             </tr>
             ${c.caseNumberSecondInstance ? `
             <tr>
-              <th>الاستئناف (ثاني درجة)</th>
+              <th>${c.type === 'مجلس الدولة' ? 'ثاني درجة' : 'الاستئناف (ثاني درجة)'}</th>
               <td class="highlight-cell">${secNum}</td>
-              <th>محكمة الاستئناف</th>
+              <th>${c.type === 'مجلس الدولة' ? 'محكمة ثاني درجة' : 'محكمة الاستئناف'}</th>
               <td colspan="3">${secCourt}</td>
             </tr>
             ` : ''}
             ${c.cassationNumber ? `
             <tr>
-              <th>الطعن بالنقض</th>
+              <th>${c.type === 'مجلس الدولة' ? 'الطعن أمام المحكمة الإدارية العليا' : 'الطعن بالنقض'}</th>
               <td class="highlight-cell">${cassNum}</td>
-              <th>محكمة النقض</th>
+              <th>${c.type === 'مجلس الدولة' ? 'المحكمة الإدارية العليا' : 'محكمة النقض'}</th>
               <td colspan="3">${cassCourt}</td>
             </tr>
             ` : ''}

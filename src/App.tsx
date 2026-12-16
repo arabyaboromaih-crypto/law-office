@@ -55,7 +55,9 @@ import {
   isDetentionSession,
   cancelUpcomingDetentionSessionsForCase,
   normalizeTimeTo24Hour,
-  getStateCouncilTrackKind
+  getStateCouncilTrackKind,
+  getStateCouncilStageKind,
+  isDateCoveredByStateCouncilCase
 } from './utils/hearingSync';
 import { toEn, toAr } from './utils/arabicNumbers';
 import { navigationManager, useBackHandler } from './utils/navigationManager';
@@ -998,8 +1000,7 @@ export default function App() {
           id.startsWith('session-file-') ||
           id.startsWith('session-proc-') ||
           id.startsWith('session-expert-') ||
-          id.startsWith('session-sc-comm-') ||
-          id.startsWith('session-sc-court-');
+          (id.startsWith('session-sc-') && !id.includes('-manual-'));
         const safeDirectById =
           directById &&
           (!directById.caseId || directById.caseId === expectedSession.caseId) &&
@@ -1024,6 +1025,7 @@ export default function App() {
             (!existing.circuit && expectedSession.circuit) ||
             (!existing.venue && expectedSession.venue) ||
             (!existing.stateCouncilTrack && expectedSession.stateCouncilTrack) ||
+            (!existing.stateCouncilStage && expectedSession.stateCouncilStage) ||
             (!existing.assignedLawyerId && expectedSession.assignedLawyerId);
 
           if (isChanged) {
@@ -1036,6 +1038,7 @@ export default function App() {
               circuit: existing.circuit || expectedSession.circuit,
               ...(existing.venue || expectedSession.venue ? { venue: existing.venue || expectedSession.venue } : {}),
               ...(existing.stateCouncilTrack || expectedSession.stateCouncilTrack ? { stateCouncilTrack: existing.stateCouncilTrack || expectedSession.stateCouncilTrack } : {}),
+              ...(existing.stateCouncilStage || expectedSession.stateCouncilStage ? { stateCouncilStage: existing.stateCouncilStage || expectedSession.stateCouncilStage } : {}),
               assignedLawyerId: existing.assignedLawyerId || expectedSession.assignedLawyerId
             };
             await updateFirestoreDoc('sessions', existing.id, updated);
@@ -1057,14 +1060,15 @@ export default function App() {
         const isExp = !isCourtSession && (s.sessionType === 'جلسة خبراء' || s.isExpertSession === true || (s.id && s.id.includes('expert')));
         const isDet = isDetentionSession(s, pCase, casesToSync);
         const scTrack = (!isDet && !isExp) ? getStateCouncilTrackKind(s, pCase) : undefined;
+        const scStage = scTrack ? (getStateCouncilStageKind(s, pCase) || 'first') : undefined;
         const sessionKind = isDet
           ? 'detention'
           : isExp
             ? 'expert'
             : scTrack === 'commissioners'
-              ? 'sc_commissioners'
+              ? `sc_${scStage}_commissioners`
               : scTrack === 'court'
-                ? 'sc_court'
+                ? `sc_${scStage}_court`
                 : 'court';
         const opponentKey = isDet ? 'detention' : normalizeOpponentName(s.opponentName || pCase?.opponent?.name || '');
         const effectiveCaseId = s.caseId || pCase?.id || `orphan__${caseKey}__${opponentKey}`;
@@ -1706,12 +1710,7 @@ export default function App() {
 
       const normNewNextDate = normalizeHearingDate(newCase.nextHearingDate);
       const isCoveredByStateCouncilNewCase =
-        newCase.type === 'مجلس الدولة' &&
-        !!normNewNextDate &&
-        (
-          normalizeHearingDate(newCase.stateCouncilSessions?.commissioners?.date) === normNewNextDate ||
-          normalizeHearingDate(newCase.stateCouncilSessions?.court?.date) === normNewNextDate
-        );
+        !!normNewNextDate && isDateCoveredByStateCouncilCase(newCase, normNewNextDate);
 
       if (!newCase.noUpcomingHearing && newCase.nextHearingDate && !isCoveredByStateCouncilNewCase) {
         const normDate = normNewNextDate;
@@ -1882,11 +1881,14 @@ export default function App() {
         const isExpDet = isDetentionSession(expected, caseToSave, nextCasesList);
         const isExpExpert = expected.sessionType === 'جلسة خبراء' || expected.isExpertSession;
         const expScTrack = (!isExpDet && !isExpExpert) ? getStateCouncilTrackKind(expected, caseToSave) : undefined;
+        const expScStage = expScTrack ? (getStateCouncilStageKind(expected, caseToSave) || 'first') : undefined;
 
-        // Match by stable expertSessionId/id/stateCouncilTrack first, or strictly on this EXACT date for this session kind!
+        // Match by stable expertSessionId/id/(stateCouncilTrack + stateCouncilStage) first, or strictly on this EXACT date for this session kind!
         let existing = currentCaseSessions.find(s => {
           if (expScTrack) {
-            return (expected.id && s.id === expected.id) || getStateCouncilTrackKind(s, caseToSave) === expScTrack;
+            const sTrack = getStateCouncilTrackKind(s, caseToSave);
+            const sStage = sTrack ? (getStateCouncilStageKind(s, caseToSave) || 'first') : undefined;
+            return (expected.id && s.id === expected.id) || (sTrack === expScTrack && sStage === expScStage);
           }
           if (isExpExpert && expected.expertSessionId && s.expertSessionId === expected.expertSessionId) return true;
           if (isExpExpert && expected.id && s.id === expected.id) return true;
@@ -1906,6 +1908,9 @@ export default function App() {
           if (expScTrack) {
             merged.venue = expected.venue !== undefined ? expected.venue : existing.venue;
             merged.stateCouncilTrack = expScTrack;
+            merged.stateCouncilStage = expScStage;
+            merged.caseNumber = expected.caseNumber || existing.caseNumber;
+            merged.caseYear = expected.caseYear || existing.caseYear;
             merged.sessionType = expected.sessionType || existing.sessionType;
           }
           merged.subject = existing.subject || expected.subject;
@@ -1976,12 +1981,7 @@ export default function App() {
       if (!caseToSave.noUpcomingHearing && caseToSave.nextHearingDate && (!caseToSave.isInvestigationActive || isReferred)) {
         const normCaseDate = normalizeHearingDate(caseToSave.nextHearingDate);
         const isCoveredByScTrack =
-          caseToSave.type === 'مجلس الدولة' &&
-          !!normCaseDate &&
-          (
-            normalizeHearingDate(caseToSave.stateCouncilSessions?.commissioners?.date) === normCaseDate ||
-            normalizeHearingDate(caseToSave.stateCouncilSessions?.court?.date) === normCaseDate
-          );
+          !!normCaseDate && isDateCoveredByStateCouncilCase(caseToSave, normCaseDate);
         const latestNowSessions = sessionsRef.current;
         const hasSessionOnDate = isCoveredByScTrack ||
           mergedAutoSessions.some(s => normalizeHearingDate(s.date) === normCaseDate) ||
@@ -2359,6 +2359,9 @@ export default function App() {
       };
 
       const targetKind = getKindForSess(targetSess);
+      const targetScStage = (targetKind === 'sc_commissioners' || targetKind === 'sc_court')
+        ? (getStateCouncilStageKind(targetSess, parentCase) || 'first')
+        : undefined;
       const docIdsToDelete = new Set<string>([sessionId]);
 
       // Locate ALL matching or duplicate session docs in Firestore for this deleted session
@@ -2383,7 +2386,14 @@ export default function App() {
           continue;
         }
         if (normTargetDate && normalizeHearingDate(s.date) === normTargetDate && getKindForSess(s) === targetKind) {
-          docIdsToDelete.add(s.id);
+          if (targetScStage) {
+            const sStage = getStateCouncilStageKind(s, parentCase) || 'first';
+            if (sStage === targetScStage) {
+              docIdsToDelete.add(s.id);
+            }
+          } else {
+            docIdsToDelete.add(s.id);
+          }
         }
       }
 
@@ -2407,7 +2417,11 @@ export default function App() {
         const dismissedKeys = new Set<string>((parentCase.dismissedAutoSessionKeys || []).filter(Boolean));
         docIdsToDelete.forEach(id => dismissedKeys.add(id));
         if (normTargetDate) {
-          dismissedKeys.add(`kind:${targetKind}:${normTargetDate}`);
+          if (targetScStage) {
+            dismissedKeys.add(`kind:${targetKind}:${targetScStage}:${normTargetDate}`);
+          } else {
+            dismissedKeys.add(`kind:${targetKind}:${normTargetDate}`);
+          }
         }
 
         // Clean detentionRenewals & investigation procedure keys ONLY when deleting a detention session
@@ -2480,25 +2494,49 @@ export default function App() {
           }
         }
 
-        // Clean specific State Council track ONLY when deleting that track's session
+        // Clean specific State Council (stage + track) ONLY when deleting that stage & track's session
         let updatedStateCouncil = parentCase.stateCouncilSessions ? { ...parentCase.stateCouncilSessions } : undefined;
-        if (targetKind === 'sc_commissioners') {
-          dismissedKeys.add('sc:commissioners');
-          dismissedKeys.add(`session-sc-comm-${parentCase.id}`);
-          if (updatedStateCouncil?.commissioners) {
-            const { date: _d, sessionId: _sid, ...restComm } = updatedStateCouncil.commissioners;
-            updatedStateCouncil.commissioners = Object.keys(restComm).length > 0 ? restComm : undefined;
-            if (!updatedStateCouncil.commissioners && !updatedStateCouncil.court) {
-              updatedStateCouncil = undefined;
-            }
+        if ((targetKind === 'sc_commissioners' || targetKind === 'sc_court') && targetScStage) {
+          const trackKey: 'commissioners' | 'court' = targetKind === 'sc_commissioners' ? 'commissioners' : 'court';
+          const trackSlug = trackKey === 'commissioners' ? 'comm' : 'court';
+          dismissedKeys.add(`sc:${targetScStage}:${trackKey}`);
+          dismissedKeys.add(
+            targetScStage === 'first'
+              ? `session-sc-${trackSlug}-${parentCase.id}`
+              : `session-sc-${targetScStage}-${trackSlug}-${parentCase.id}`
+          );
+          if (targetScStage === 'first') {
+            dismissedKeys.add(`sc:${trackKey}`);
           }
-        } else if (targetKind === 'sc_court') {
-          dismissedKeys.add('sc:court');
-          dismissedKeys.add(`session-sc-court-${parentCase.id}`);
-          if (updatedStateCouncil?.court) {
-            const { date: _d, sessionId: _sid, ...restCourt } = updatedStateCouncil.court;
-            updatedStateCouncil.court = Object.keys(restCourt).length > 0 ? restCourt : undefined;
-            if (!updatedStateCouncil.commissioners && !updatedStateCouncil.court) {
+          if (updatedStateCouncil) {
+            if (targetScStage === 'first') {
+              if (updatedStateCouncil[trackKey]) {
+                const { date: _d, sessionId: _sid, ...restTrack } = updatedStateCouncil[trackKey]!;
+                updatedStateCouncil[trackKey] = Object.keys(restTrack).length > 0 ? restTrack : undefined;
+              }
+              if (updatedStateCouncil.first?.[trackKey]) {
+                const nextFirst = { ...updatedStateCouncil.first };
+                const { date: _d, sessionId: _sid, ...restTrack } = nextFirst[trackKey]!;
+                nextFirst[trackKey] = Object.keys(restTrack).length > 0 ? restTrack : undefined;
+                updatedStateCouncil.first = (nextFirst.commissioners || nextFirst.court) ? nextFirst : undefined;
+              }
+            } else if (updatedStateCouncil[targetScStage]?.[trackKey]) {
+              const nextStageBucket = { ...updatedStateCouncil[targetScStage] };
+              const { date: _d, sessionId: _sid, ...restTrack } = nextStageBucket[trackKey]!;
+              nextStageBucket[trackKey] = Object.keys(restTrack).length > 0 ? restTrack : undefined;
+              updatedStateCouncil[targetScStage] = (nextStageBucket.commissioners || nextStageBucket.court) ? nextStageBucket : undefined;
+            }
+            const hasAnyScData = !!(
+              updatedStateCouncil.commissioners ||
+              updatedStateCouncil.court ||
+              updatedStateCouncil.first?.commissioners ||
+              updatedStateCouncil.first?.court ||
+              updatedStateCouncil.second?.commissioners ||
+              updatedStateCouncil.second?.court ||
+              updatedStateCouncil.supreme?.commissioners ||
+              updatedStateCouncil.supreme?.court
+            );
+            if (!hasAnyScData) {
               updatedStateCouncil = undefined;
             }
           }
@@ -3098,6 +3136,7 @@ export default function App() {
               ? updatedRenewals.find(r => normalizeHearingDate(r.date || r.renewalDate) === normNextDate)
               : undefined;
             const currentScTrack = (!isDetention && !isExpert) ? getStateCouncilTrackKind(cleanUpdated, parentCase) : undefined;
+            const currentScStage = currentScTrack ? (getStateCouncilStageKind(cleanUpdated, parentCase) || 'first') : undefined;
             
             const existingNext = findMatchingSession(nextSessions, {
               caseId: parentCase.id,
@@ -3106,6 +3145,7 @@ export default function App() {
               isDetentionRenewal: isDetention,
               isExpertSession: isExpert,
               stateCouncilTrack: currentScTrack,
+              stateCouncilStage: currentScStage,
               sessionType: currentScTrack ? cleanUpdated.sessionType : undefined
             }, parentCase, activeCases);
 
@@ -3151,22 +3191,23 @@ export default function App() {
               rawSessionsRef.current = nextSessions;
               sessionsRef.current = nextSessions;
             } else {
+              const scTrackSlug = currentScTrack === 'commissioners' ? 'comm' : 'court';
               const baseNewSessionId = isExpert
                 ? `session-expert-${parentCase.id}-${normNextDate}`
                 : isDetention
                 ? getDetentionSessionId(parentCase.id, normNextDate)
-                : currentScTrack === 'commissioners'
-                ? `session-sc-comm-${parentCase.id}-${normNextDate}`
-                : currentScTrack === 'court'
-                ? `session-sc-court-${parentCase.id}-${normNextDate}`
+                : currentScTrack
+                ? (currentScStage === 'first'
+                    ? `session-sc-${scTrackSlug}-${parentCase.id}-${normNextDate}`
+                    : `session-sc-${currentScStage}-${scTrackSlug}-${parentCase.id}-${normNextDate}`)
                 : `session-court-${parentCase.id}-${normNextDate}`;
               const newSessionId = resolveUniqueSessionId(baseNewSessionId, normNextDate, nextSessions, cleanUpdated.id);
 
               const newUpcomingSession: HearingSession = {
                 id: newSessionId,
                 caseId: parentCase.id,
-                caseNumber: (isDetention && parentCase.investigationNumber) ? `${parentCase.investigationNumber}/${parentCase.investigationYear || parentCase.caseYearFirstInstance}` : parentCase.caseNumberFirstInstance,
-                caseYear: (isDetention && parentCase.investigationYear) ? parentCase.investigationYear : parentCase.caseYearFirstInstance,
+                caseNumber: (isDetention && parentCase.investigationNumber) ? `${parentCase.investigationNumber}/${parentCase.investigationYear || parentCase.caseYearFirstInstance}` : (cleanUpdated.caseNumber || parentCase.caseNumberFirstInstance),
+                caseYear: (isDetention && parentCase.investigationYear) ? parentCase.investigationYear : (cleanUpdated.caseYear || parentCase.caseYearFirstInstance),
                 clientName: parentCase.clientName,
                 opponentName: isDetention ? (parentCase.investigationAuthority || 'النيابة العامة') : (parentCase.opponent?.name || 'غير محدد'),
                 court: isDetention ? (cleanUpdated.detentionNextAuthority || cleanUpdated.court || parentCase.court) : (cleanUpdated.court || parentCase.court),
@@ -3175,6 +3216,7 @@ export default function App() {
                   : (cleanUpdated.circuit || parentCase.circuit),
                 ...(cleanUpdated.venue ? { venue: cleanUpdated.venue } : {}),
                 ...(currentScTrack ? { stateCouncilTrack: currentScTrack } : {}),
+                ...(currentScStage ? { stateCouncilStage: currentScStage } : {}),
                 type: cleanUpdated.type || parentCase.type,
                 date: normNextDate,
                 time: isExpert
@@ -3232,13 +3274,16 @@ export default function App() {
         const todayLocalStr = getTodayDateString();
         const prevCaseNextMatchesMoved = !!(dateChanged && normPrevDate && normalizeHearingDate(parentCase.nextHearingDate) === normPrevDate);
         const editedScTrack = (!isExpert && !isDetention) ? getStateCouncilTrackKind(cleanUpdated, parentCase) : undefined;
+        const editedScStage = editedScTrack ? (getStateCouncilStageKind(cleanUpdated, parentCase) || 'first') : undefined;
         let updatedStateCouncilSessions = parentCase.stateCouncilSessions
           ? { ...parentCase.stateCouncilSessions }
           : undefined;
-        if (parentCase.type === 'مجلس الدولة' && editedScTrack) {
-          const prevTrack = updatedStateCouncilSessions?.[editedScTrack];
+        if (parentCase.type === 'مجلس الدولة' && editedScTrack && editedScStage) {
           if (!updatedStateCouncilSessions) updatedStateCouncilSessions = {};
-          updatedStateCouncilSessions[editedScTrack] = {
+          const prevTrack = editedScStage === 'first'
+            ? (updatedStateCouncilSessions.first?.[editedScTrack] || updatedStateCouncilSessions[editedScTrack])
+            : updatedStateCouncilSessions[editedScStage]?.[editedScTrack];
+          const updatedTrackObj = {
             ...(prevTrack || {}),
             date: normUpdatedDate,
             time: normalizedTime,
@@ -3246,6 +3291,20 @@ export default function App() {
             venue: cleanUpdated.venue !== undefined ? (cleanUpdated.venue.trim() || undefined) : prevTrack?.venue,
             sessionId: prevTrack?.sessionId || cleanUpdated.id
           };
+          if (editedScStage === 'first') {
+            updatedStateCouncilSessions[editedScTrack] = updatedTrackObj;
+            if (updatedStateCouncilSessions.first) {
+              updatedStateCouncilSessions.first = {
+                ...updatedStateCouncilSessions.first,
+                [editedScTrack]: updatedTrackObj
+              };
+            }
+          } else {
+            updatedStateCouncilSessions[editedScStage] = {
+              ...(updatedStateCouncilSessions[editedScStage] || {}),
+              [editedScTrack]: updatedTrackObj
+            };
+          }
         }
 
         const candidateCaseForClosest: Case = {

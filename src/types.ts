@@ -452,6 +452,8 @@ export interface Case {
   assignedLawyerId?: string;
 }
 
+export type StateCouncilStageKey = 'first' | 'second' | 'supreme';
+
 export interface StateCouncilTrackSessionData {
   date?: string;
   time?: string;
@@ -460,9 +462,17 @@ export interface StateCouncilTrackSessionData {
   sessionId?: string;
 }
 
-export interface StateCouncilSessionsInfo {
+export interface StateCouncilStageTracks {
   commissioners?: StateCouncilTrackSessionData;
   court?: StateCouncilTrackSessionData;
+}
+
+export interface StateCouncilSessionsInfo {
+  commissioners?: StateCouncilTrackSessionData; // Stage 1 (أول درجة) — preserved at root for backward compatibility
+  court?: StateCouncilTrackSessionData; // Stage 1 (أول درجة) — preserved at root for backward compatibility
+  first?: StateCouncilStageTracks; // Optional stage 1 mirror/alias
+  second?: StateCouncilStageTracks; // Stage 2 (ثاني درجة)
+  supreme?: StateCouncilStageTracks; // Stage 3 (الطعن أمام المحكمة الإدارية العليا)
 }
 
 export interface PaymentReceipt {
@@ -561,6 +571,7 @@ export interface HearingSession {
   status: 'pending' | 'completed' | 'postponed'; // لم تبدأ، تمت، مؤجلة
   sessionType?: HearingSessionType; // نوع الجلسة (جلسة عادية، جلسة تجديد حبس، جلسة خبراء، جلسة هيئة مفوضي الدولة، جلسة المحكمة)
   stateCouncilTrack?: 'commissioners' | 'court'; // مسار جلسات مجلس الدولة المستقل
+  stateCouncilStage?: StateCouncilStageKey; // مرحلة التقاضي لمسار مجلس الدولة (أول درجة / ثاني درجة / الطعن أمام المحكمة الإدارية العليا)
   assignedLawyerId?: string;
   assignedLawyerName?: string;
   notes?: string;

@@ -19,7 +19,8 @@ import {
 } from './FormComponents';
 import { suggestHearingSession, checkIfRelatesToHearing, extractHearingDate, getClosestUpcomingSession, resolveSessionActualType } from '../utils/hearingSync';
 import { saveFileToIndexedDB, getFileFromIndexedDB, deleteFileFromIndexedDB, deleteStoredR2File, getProxiedUrl, uploadToR2 } from '../utils/fileStorage';
-import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
+import { getEffectiveStageInfo, computeCaseDegree, getCaseDegreeDisplayLabel } from '../utils/stageUtils';
+import { getStateCouncilStageTracks } from '../utils/hearingSync';
 import MultiUploadManager from './MultiUploadManager';
 import { toAr } from '../utils/arabicNumbers';
 import { CourtSelect } from '../utils/courts';
@@ -393,7 +394,7 @@ export default function CasesPanel({
 
   const [caseType, setCaseType] = useState<CaseType>('جنح');
   const [customCaseType, setCustomCaseType] = useState('');
-  // State Council dual independent sessions (قضايا مجلس الدولة فقط)
+  // State Council dual independent sessions (قضايا مجلس الدولة فقط) — المراحل الثلاث
   const [scCommDate, setScCommDate] = useState('');
   const [scCommTime, setScCommTime] = useState('09:00');
   const [scCommCircuit, setScCommCircuit] = useState('');
@@ -402,6 +403,24 @@ export default function CasesPanel({
   const [scCourtTime, setScCourtTime] = useState('09:00');
   const [scCourtCircuit, setScCourtCircuit] = useState('');
   const [scCourtVenue, setScCourtVenue] = useState('');
+
+  const [sc2CommDate, setSc2CommDate] = useState('');
+  const [sc2CommTime, setSc2CommTime] = useState('09:00');
+  const [sc2CommCircuit, setSc2CommCircuit] = useState('');
+  const [sc2CommVenue, setSc2CommVenue] = useState('');
+  const [sc2CourtDate, setSc2CourtDate] = useState('');
+  const [sc2CourtTime, setSc2CourtTime] = useState('09:00');
+  const [sc2CourtCircuit, setSc2CourtCircuit] = useState('');
+  const [sc2CourtVenue, setSc2CourtVenue] = useState('');
+
+  const [sc3CommDate, setSc3CommDate] = useState('');
+  const [sc3CommTime, setSc3CommTime] = useState('09:00');
+  const [sc3CommCircuit, setSc3CommCircuit] = useState('');
+  const [sc3CommVenue, setSc3CommVenue] = useState('');
+  const [sc3CourtDate, setSc3CourtDate] = useState('');
+  const [sc3CourtTime, setSc3CourtTime] = useState('09:00');
+  const [sc3CourtCircuit, setSc3CourtCircuit] = useState('');
+  const [sc3CourtVenue, setSc3CourtVenue] = useState('');
   const [court, setCourt] = useState('');
   const [circuit, setCircuit] = useState('');
   const [noHearingSpecified, setNoHearingSpecified] = useState(false);
@@ -1148,6 +1167,22 @@ export default function CasesPanel({
     scCourtTime,
     scCourtCircuit,
     scCourtVenue,
+    sc2CommDate,
+    sc2CommTime,
+    sc2CommCircuit,
+    sc2CommVenue,
+    sc2CourtDate,
+    sc2CourtTime,
+    sc2CourtCircuit,
+    sc2CourtVenue,
+    sc3CommDate,
+    sc3CommTime,
+    sc3CommCircuit,
+    sc3CommVenue,
+    sc3CourtDate,
+    sc3CourtTime,
+    sc3CourtCircuit,
+    sc3CourtVenue,
     noHearingSpecified1st,
     nextHearing1st,
     nextHearingTime1st,
@@ -1213,6 +1248,18 @@ export default function CasesPanel({
       (d.scCourtDate || '').trim() ||
       (d.scCourtCircuit || '').trim() ||
       (d.scCourtVenue || '').trim() ||
+      (d.sc2CommDate || '').trim() ||
+      (d.sc2CommCircuit || '').trim() ||
+      (d.sc2CommVenue || '').trim() ||
+      (d.sc2CourtDate || '').trim() ||
+      (d.sc2CourtCircuit || '').trim() ||
+      (d.sc2CourtVenue || '').trim() ||
+      (d.sc3CommDate || '').trim() ||
+      (d.sc3CommCircuit || '').trim() ||
+      (d.sc3CommVenue || '').trim() ||
+      (d.sc3CourtDate || '').trim() ||
+      (d.sc3CourtCircuit || '').trim() ||
+      (d.sc3CourtVenue || '').trim() ||
       (d.nextHearing1st || '').trim() ||
       (d.nextHearing2nd || '').trim() ||
       (d.nextHearingCass || '').trim() ||
@@ -1298,6 +1345,22 @@ export default function CasesPanel({
     setScCourtTime('09:00');
     setScCourtCircuit('');
     setScCourtVenue('');
+    setSc2CommDate('');
+    setSc2CommTime('09:00');
+    setSc2CommCircuit('');
+    setSc2CommVenue('');
+    setSc2CourtDate('');
+    setSc2CourtTime('09:00');
+    setSc2CourtCircuit('');
+    setSc2CourtVenue('');
+    setSc3CommDate('');
+    setSc3CommTime('09:00');
+    setSc3CommCircuit('');
+    setSc3CommVenue('');
+    setSc3CourtDate('');
+    setSc3CourtTime('09:00');
+    setSc3CourtCircuit('');
+    setSc3CourtVenue('');
     setCourt('');
     setCircuit('');
     setNoHearingSpecified(false);
@@ -1424,6 +1487,22 @@ export default function CasesPanel({
           setScCourtTime(d.scCourtTime || '09:00');
           setScCourtCircuit(d.scCourtCircuit || '');
           setScCourtVenue(d.scCourtVenue || '');
+          setSc2CommDate(d.sc2CommDate || '');
+          setSc2CommTime(d.sc2CommTime || '09:00');
+          setSc2CommCircuit(d.sc2CommCircuit || '');
+          setSc2CommVenue(d.sc2CommVenue || '');
+          setSc2CourtDate(d.sc2CourtDate || '');
+          setSc2CourtTime(d.sc2CourtTime || '09:00');
+          setSc2CourtCircuit(d.sc2CourtCircuit || '');
+          setSc2CourtVenue(d.sc2CourtVenue || '');
+          setSc3CommDate(d.sc3CommDate || '');
+          setSc3CommTime(d.sc3CommTime || '09:00');
+          setSc3CommCircuit(d.sc3CommCircuit || '');
+          setSc3CommVenue(d.sc3CommVenue || '');
+          setSc3CourtDate(d.sc3CourtDate || '');
+          setSc3CourtTime(d.sc3CourtTime || '09:00');
+          setSc3CourtCircuit(d.sc3CourtCircuit || '');
+          setSc3CourtVenue(d.sc3CourtVenue || '');
           setNoHearingSpecified1st(Boolean(d.noHearingSpecified1st));
           setNextHearing1st(d.nextHearing1st || '');
           setNextHearingTime1st(d.nextHearingTime1st || '09:00');
@@ -1507,8 +1586,27 @@ export default function CasesPanel({
     setCourtCass(c.courtCassation || (c.degree === 'نقض' ? c.court : '') || '');
     setVenueCass(c.venueCassation || '');
     setCircuitCass(c.circuitCassation || (c.degree === 'نقض' ? c.circuit : '') || '');
-    setShowAppealSection(!!(c.caseNumberSecondInstance || c.courtSecondInstance || c.degree === 'استئناف'));
-    setShowCassationSection(!!(c.cassationNumber || c.courtCassation || c.degree === 'نقض'));
+    const sc1Tracks = c.type === 'مجلس الدولة' ? getStateCouncilStageTracks(c, 'first') : undefined;
+    const sc2Tracks = c.type === 'مجلس الدولة' ? getStateCouncilStageTracks(c, 'second') : undefined;
+    const sc3Tracks = c.type === 'مجلس الدولة' ? getStateCouncilStageTracks(c, 'supreme') : undefined;
+    setShowAppealSection(!!(
+      c.caseNumberSecondInstance ||
+      c.courtSecondInstance ||
+      c.degree === 'استئناف' ||
+      sc2Tracks?.commissioners?.date ||
+      sc2Tracks?.court?.date ||
+      sc2Tracks?.commissioners?.circuit ||
+      sc2Tracks?.court?.circuit
+    ));
+    setShowCassationSection(!!(
+      c.cassationNumber ||
+      c.courtCassation ||
+      c.degree === 'نقض' ||
+      sc3Tracks?.commissioners?.date ||
+      sc3Tracks?.court?.date ||
+      sc3Tracks?.commissioners?.circuit ||
+      sc3Tracks?.court?.circuit
+    ));
     const standardCaseTypes = ['جنايات', 'جنائي', 'جنح', 'جنح طفل', 'جنح مرور', 'جنح مالية', 'جنح اقتصادية', 'تهرب ضريبي', 'ادارى', 'إداري', 'مخالفات', 'مدني', 'تجاري', 'تجارى', 'عمال', 'تعويضات', 'إيجارات', 'أحوال شخصية', 'صحة توقيع', 'مجلس الدولة', 'تنفيذ', 'إشكالات', 'منازعات تنفيذ'];
     if (c.type && standardCaseTypes.includes(c.type)) {
       setCaseType(c.type as CaseType);
@@ -1517,8 +1615,8 @@ export default function CasesPanel({
       setCaseType('أخرى');
       setCustomCaseType(c.type || '');
     }
-    const scComm = c.type === 'مجلس الدولة' ? c.stateCouncilSessions?.commissioners : undefined;
-    const scCourt = c.type === 'مجلس الدولة' ? c.stateCouncilSessions?.court : undefined;
+    const scComm = sc1Tracks?.commissioners;
+    const scCourt = sc1Tracks?.court;
     setScCommDate(scComm?.date || '');
     setScCommTime(scComm?.time || '09:00');
     setScCommCircuit(scComm?.circuit || '');
@@ -1527,6 +1625,24 @@ export default function CasesPanel({
     setScCourtTime(scCourt?.time || '09:00');
     setScCourtCircuit(scCourt?.circuit || '');
     setScCourtVenue(scCourt?.venue || '');
+
+    setSc2CommDate(sc2Tracks?.commissioners?.date || '');
+    setSc2CommTime(sc2Tracks?.commissioners?.time || '09:00');
+    setSc2CommCircuit(sc2Tracks?.commissioners?.circuit || '');
+    setSc2CommVenue(sc2Tracks?.commissioners?.venue || '');
+    setSc2CourtDate(sc2Tracks?.court?.date || '');
+    setSc2CourtTime(sc2Tracks?.court?.time || '09:00');
+    setSc2CourtCircuit(sc2Tracks?.court?.circuit || '');
+    setSc2CourtVenue(sc2Tracks?.court?.venue || '');
+
+    setSc3CommDate(sc3Tracks?.commissioners?.date || '');
+    setSc3CommTime(sc3Tracks?.commissioners?.time || '09:00');
+    setSc3CommCircuit(sc3Tracks?.commissioners?.circuit || '');
+    setSc3CommVenue(sc3Tracks?.commissioners?.venue || '');
+    setSc3CourtDate(sc3Tracks?.court?.date || '');
+    setSc3CourtTime(sc3Tracks?.court?.time || '09:00');
+    setSc3CourtCircuit(sc3Tracks?.court?.circuit || '');
+    setSc3CourtVenue(sc3Tracks?.court?.venue || '');
     setCourt(c.court);
     setCircuit(c.circuit);
     const isNoHearing = !c.nextHearingDate || !!c.noUpcomingHearing;
@@ -1861,13 +1977,93 @@ export default function CasesPanel({
 
       const actualCaseType = caseType === 'أخرى' && customCaseType ? customCaseType : caseType;
 
+      const resolvedCaseId = currentCaseId || (editingCase ? editingCase.id : `case-${Date.now()}`);
+
+      // Build independent State Council sessions payload ONLY when actualCaseType === 'مجلس الدولة'
+      let stateCouncilSessionsPayload: Case['stateCouncilSessions'] | undefined = undefined;
+      if (actualCaseType === 'مجلس الدولة') {
+        const buildTrackObj = (
+          dateStr: string,
+          timeStr: string,
+          circuitStr: string,
+          venueStr: string,
+          existingSessionId: string | undefined,
+          fallbackSessionId: string
+        ) => {
+          const d = dateStr.trim();
+          const cir = circuitStr.trim();
+          const ven = venueStr.trim();
+          if (!d && !cir && !ven) return undefined;
+          return {
+            ...(d ? { date: d, time: timeStr || '09:00' } : {}),
+            ...(cir ? { circuit: cir } : {}),
+            ...(ven ? { venue: ven } : {}),
+            ...(d ? { sessionId: existingSessionId || fallbackSessionId } : {})
+          };
+        };
+
+        const sc1Comm = buildTrackObj(
+          scCommDate, scCommTime, scCommCircuit, scCommVenue,
+          editingCase?.stateCouncilSessions?.commissioners?.sessionId || editingCase?.stateCouncilSessions?.first?.commissioners?.sessionId,
+          `session-sc-comm-${resolvedCaseId}`
+        );
+        const sc1Court = buildTrackObj(
+          scCourtDate, scCourtTime, scCourtCircuit, scCourtVenue,
+          editingCase?.stateCouncilSessions?.court?.sessionId || editingCase?.stateCouncilSessions?.first?.court?.sessionId,
+          `session-sc-court-${resolvedCaseId}`
+        );
+
+        const sc2Comm = buildTrackObj(
+          sc2CommDate, sc2CommTime, sc2CommCircuit, sc2CommVenue,
+          editingCase?.stateCouncilSessions?.second?.commissioners?.sessionId,
+          `session-sc-second-comm-${resolvedCaseId}`
+        );
+        const sc2Court = buildTrackObj(
+          sc2CourtDate, sc2CourtTime, sc2CourtCircuit, sc2CourtVenue,
+          editingCase?.stateCouncilSessions?.second?.court?.sessionId,
+          `session-sc-second-court-${resolvedCaseId}`
+        );
+
+        const sc3Comm = buildTrackObj(
+          sc3CommDate, sc3CommTime, sc3CommCircuit, sc3CommVenue,
+          editingCase?.stateCouncilSessions?.supreme?.commissioners?.sessionId,
+          `session-sc-supreme-comm-${resolvedCaseId}`
+        );
+        const sc3Court = buildTrackObj(
+          sc3CourtDate, sc3CourtTime, sc3CourtCircuit, sc3CourtVenue,
+          editingCase?.stateCouncilSessions?.supreme?.court?.sessionId,
+          `session-sc-supreme-court-${resolvedCaseId}`
+        );
+
+        if (sc1Comm || sc1Court || sc2Comm || sc2Court || sc3Comm || sc3Court) {
+          stateCouncilSessionsPayload = {
+            ...(sc1Comm ? { commissioners: sc1Comm } : {}),
+            ...(sc1Court ? { court: sc1Court } : {}),
+            ...((sc2Comm || sc2Court) ? {
+              second: {
+                ...(sc2Comm ? { commissioners: sc2Comm } : {}),
+                ...(sc2Court ? { court: sc2Court } : {})
+              }
+            } : {}),
+            ...((sc3Comm || sc3Court) ? {
+              supreme: {
+                ...(sc3Comm ? { commissioners: sc3Comm } : {}),
+                ...(sc3Court ? { court: sc3Court } : {})
+              }
+            } : {})
+          };
+        }
+      }
+
       // Calculate effective litigation degree automatically from active/registered stage
       const autoDegree = computeCaseDegree(
         {
+          type: actualCaseType,
           caseNumberSecondInstance: caseNo2nd,
           courtSecondInstance: court2nd,
           cassationNumber: cassationNumber,
           courtCassation: courtCass,
+          stateCouncilSessions: stateCouncilSessionsPayload,
           isInvestigationActive: isInvestigationActive,
           investigationNumber: investigationNumber
         },
@@ -1880,11 +2076,11 @@ export default function CasesPanel({
       let primaryCircuit = circuit;
 
       if (autoDegree === 'نقض') {
-        primaryCourt = courtCass || 'محكمة النقض';
-        primaryCircuit = circuitCass || 'دائرة النقض';
+        primaryCourt = courtCass || (actualCaseType === 'مجلس الدولة' ? 'المحكمة الإدارية العليا' : 'محكمة النقض');
+        primaryCircuit = circuitCass || (actualCaseType === 'مجلس الدولة' ? (sc3CourtCircuit.trim() || sc3CommCircuit.trim()) : '') || (actualCaseType === 'مجلس الدولة' ? 'دائرة المحكمة الإدارية العليا' : 'دائرة النقض');
       } else if (autoDegree === 'استئناف') {
-        primaryCourt = court2nd || 'محكمة الاستئناف';
-        primaryCircuit = circuit2nd || 'دائرة الاستئناف';
+        primaryCourt = court2nd || (actualCaseType === 'مجلس الدولة' ? 'محكمة ثاني درجة - مجلس الدولة' : 'محكمة الاستئناف');
+        primaryCircuit = circuit2nd || (actualCaseType === 'مجلس الدولة' ? (sc2CourtCircuit.trim() || sc2CommCircuit.trim()) : '') || (actualCaseType === 'مجلس الدولة' ? 'دائرة ثاني درجة' : 'دائرة الاستئناف');
       } else if (autoDegree === 'تحقيق') {
         primaryCourt = investigationAuthority || court1st || 'جهة التحقيق / النيابة العامة';
         primaryCircuit = 'غرفة المشورة / النيابة';
@@ -1969,58 +2165,21 @@ export default function CasesPanel({
         activeStatus = 'قيد التحقيق';
       }
 
-      const resolvedCaseId = currentCaseId || (editingCase ? editingCase.id : `case-${Date.now()}`);
-
-      // Build independent State Council sessions payload ONLY when actualCaseType === 'مجلس الدولة'
-      let stateCouncilSessionsPayload: Case['stateCouncilSessions'] | undefined = undefined;
-      if (actualCaseType === 'مجلس الدولة') {
-        const commDateTrim = scCommDate.trim();
-        const commCircuitTrim = scCommCircuit.trim();
-        const commVenueTrim = scCommVenue.trim();
-        const courtDateTrim = scCourtDate.trim();
-        const courtCircuitTrim = scCourtCircuit.trim();
-        const courtVenueTrim = scCourtVenue.trim();
-
-        const hasCommData = !!(commDateTrim || commCircuitTrim || commVenueTrim);
-        const hasCourtData = !!(courtDateTrim || courtCircuitTrim || courtVenueTrim);
-
-        if (hasCommData || hasCourtData) {
-          stateCouncilSessionsPayload = {};
-          if (hasCommData) {
-            stateCouncilSessionsPayload.commissioners = {
-              ...(commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : {}),
-              ...(commCircuitTrim ? { circuit: commCircuitTrim } : {}),
-              ...(commVenueTrim ? { venue: commVenueTrim } : {}),
-              ...(commDateTrim ? {
-                sessionId: editingCase?.stateCouncilSessions?.commissioners?.sessionId || `session-sc-comm-${resolvedCaseId}`
-              } : {})
-            };
-          }
-          if (hasCourtData) {
-            stateCouncilSessionsPayload.court = {
-              ...(courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : {}),
-              ...(courtCircuitTrim ? { circuit: courtCircuitTrim } : {}),
-              ...(courtVenueTrim ? { venue: courtVenueTrim } : {}),
-              ...(courtDateTrim ? {
-                sessionId: editingCase?.stateCouncilSessions?.court?.sessionId || `session-sc-court-${resolvedCaseId}`
-              } : {})
-            };
-          }
-        }
-
-        // If general/first-instance hearing date wasn't explicitly set, reflect the closest State Council track date
-        if (!activeNextHearing && !activeNoHearing) {
-          const trackCandidates = [
-            commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : null,
-            courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : null
-          ].filter(Boolean) as { date: string; time: string }[];
-          if (trackCandidates.length > 0) {
-            const todayStr = new Date().toISOString().split('T')[0];
-            trackCandidates.sort((a, b) => a.date.localeCompare(b.date));
-            const closest = trackCandidates.find(t => t.date >= todayStr) || trackCandidates[0];
-            activeNextHearing = closest.date;
-            activeNextHearingTime = closest.time;
-          }
+      if (actualCaseType === 'مجلس الدولة' && !activeNextHearing && !activeNoHearing) {
+        const trackCandidates = [
+          scCommDate.trim() ? { date: scCommDate.trim(), time: scCommTime || '09:00' } : null,
+          scCourtDate.trim() ? { date: scCourtDate.trim(), time: scCourtTime || '09:00' } : null,
+          sc2CommDate.trim() ? { date: sc2CommDate.trim(), time: sc2CommTime || '09:00' } : null,
+          sc2CourtDate.trim() ? { date: sc2CourtDate.trim(), time: sc2CourtTime || '09:00' } : null,
+          sc3CommDate.trim() ? { date: sc3CommDate.trim(), time: sc3CommTime || '09:00' } : null,
+          sc3CourtDate.trim() ? { date: sc3CourtDate.trim(), time: sc3CourtTime || '09:00' } : null
+        ].filter(Boolean) as { date: string; time: string }[];
+        if (trackCandidates.length > 0) {
+          const todayStr = new Date().toISOString().split('T')[0];
+          trackCandidates.sort((a, b) => a.date.localeCompare(b.date));
+          const closest = trackCandidates.find(t => t.date >= todayStr) || trackCandidates[0];
+          activeNextHearing = closest.date;
+          activeNextHearingTime = closest.time;
         }
       }
 
@@ -2918,7 +3077,7 @@ export default function CasesPanel({
 - رقم القضية: ${c.caseNumberFirstInstance} لسنة ${c.caseYearFirstInstance}
 - المحكمة: ${c.court}
 - الدائرة المختصة: ${c.circuit}
-- درجة التقاضي الحالية: ${c.degree}
+- درجة التقاضي الحالية: ${getCaseDegreeDisplayLabel(c.degree, c.type)}
 - حالة ملف الدعوى: ${c.status}
 
 *الموقف القضائي والجلسات:*
@@ -3039,11 +3198,11 @@ export default function CasesPanel({
           const eff = getEffectiveStageInfo(c);
 
           let cardAccentBorder = 'border-r-4 border-r-amber-500';
-          if (eff.degreeLabel === 'استئناف') {
+          if (eff.isAppeal || eff.degreeLabel === 'استئناف') {
             cardAccentBorder = 'border-r-4 border-r-sky-600';
-          } else if (eff.degreeLabel === 'نقض') {
+          } else if (eff.isCassation || eff.degreeLabel === 'نقض') {
             cardAccentBorder = 'border-r-4 border-r-indigo-700';
-          } else if (eff.degreeLabel === 'تحقيق') {
+          } else if (eff.isInvestigation || eff.degreeLabel === 'تحقيق') {
             cardAccentBorder = 'border-r-4 border-r-rose-600';
           }
 
@@ -3167,14 +3326,14 @@ export default function CasesPanel({
                       {c.caseNumberSecondInstance && (
                         <div className="mt-2 text-xs text-slate-600 font-bold flex items-center gap-1.5 border-t border-slate-100 pt-1.5 border-dashed">
                           <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                          <span>الاستئناف: <span className="font-mono font-bold text-slate-700">{toAr(c.caseNumberSecondInstance)}</span> لسنة <span className="font-mono font-bold text-slate-700">{toAr(c.caseYearSecondInstance)}</span></span>
+                          <span>{c.type === 'مجلس الدولة' ? 'ثاني درجة' : 'الاستئناف'}: <span className="font-mono font-bold text-slate-700">{toAr(c.caseNumberSecondInstance)}</span> لسنة <span className="font-mono font-bold text-slate-700">{toAr(c.caseYearSecondInstance)}</span></span>
                         </div>
                       )}
 
                       {c.cassationNumber && (
                         <div className="mt-1 text-xs text-indigo-700 font-bold flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                          <span>طعن النقض: <span className="font-mono font-black text-indigo-850">{toAr(c.cassationNumber)}</span> لسنة <span className="font-mono font-black text-indigo-850">{toAr(c.cassationYear)}</span></span>
+                          <span>{c.type === 'مجلس الدولة' ? 'الطعن أمام المحكمة الإدارية العليا' : 'طعن النقض'}: <span className="font-mono font-black text-indigo-850">{toAr(c.cassationNumber)}</span> لسنة <span className="font-mono font-black text-indigo-850">{toAr(c.cassationYear)}</span></span>
                         </div>
                       )}
                     </div>
@@ -4425,17 +4584,31 @@ export default function CasesPanel({
                       <span className="flex items-center gap-1.5">
                         <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
                         <span>
-                          {computeCaseDegree(
-                            {
-                              caseNumberSecondInstance: caseNo2nd,
-                              courtSecondInstance: court2nd,
-                              cassationNumber: cassationNumber,
-                              courtCassation: courtCass,
-                              isInvestigationActive: isInvestigationActive,
-                              investigationNumber: investigationNumber
-                            },
-                            showAppealSection,
-                            showCassationSection
+                          {getCaseDegreeDisplayLabel(
+                            computeCaseDegree(
+                              {
+                                type: caseType === 'أخرى' && customCaseType ? customCaseType : caseType,
+                                caseNumberSecondInstance: caseNo2nd,
+                                courtSecondInstance: court2nd,
+                                cassationNumber: cassationNumber,
+                                courtCassation: courtCass,
+                                stateCouncilSessions: caseType === 'مجلس الدولة' ? {
+                                  second: (sc2CommDate || sc2CourtDate || sc2CommCircuit || sc2CourtCircuit) ? {
+                                    commissioners: { date: sc2CommDate, circuit: sc2CommCircuit },
+                                    court: { date: sc2CourtDate, circuit: sc2CourtCircuit }
+                                  } : undefined,
+                                  supreme: (sc3CommDate || sc3CourtDate || sc3CommCircuit || sc3CourtCircuit) ? {
+                                    commissioners: { date: sc3CommDate, circuit: sc3CommCircuit },
+                                    court: { date: sc3CourtDate, circuit: sc3CourtCircuit }
+                                  } : undefined
+                                } : undefined,
+                                isInvestigationActive: isInvestigationActive,
+                                investigationNumber: investigationNumber
+                              },
+                              showAppealSection,
+                              showCassationSection
+                            ),
+                            caseType === 'أخرى' && customCaseType ? customCaseType : caseType
                           )}
                         </span>
                       </span>
@@ -4532,7 +4705,9 @@ export default function CasesPanel({
                       }}
                       className="rounded border-slate-300 text-amber-500 focus:ring-amber-500 w-4 h-4"
                     />
-                    <span className="text-xs font-bold text-slate-700">تفعيل مرحلة الاستئناف</span>
+                    <span className="text-xs font-bold text-slate-700">
+                      {caseType === 'مجلس الدولة' ? 'تفعيل مرحلة ثاني درجة' : 'تفعيل مرحلة الاستئناف'}
+                    </span>
                   </label>
 
                   <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -4547,7 +4722,9 @@ export default function CasesPanel({
                       }}
                       className="rounded border-slate-300 text-amber-500 focus:ring-amber-500 w-4 h-4"
                     />
-                    <span className="text-xs font-bold text-slate-700">تفعيل مرحلة الطعن بالنقض</span>
+                    <span className="text-xs font-bold text-slate-700">
+                      {caseType === 'مجلس الدولة' ? 'تفعيل مرحلة الطعن أمام المحكمة الإدارية العليا' : 'تفعيل مرحلة الطعن بالنقض'}
+                    </span>
                   </label>
                 </div>
 
@@ -4630,124 +4807,7 @@ export default function CasesPanel({
                 )}
               </FormCard>
 
-              {/* قسم بيانات جلسات الدعوى التلقائي لقضايا مجلس الدولة فقط */}
-              {caseType === 'مجلس الدولة' && (
-                <FormCard title="بيانات جلسات الدعوى" icon={Scale}>
-                  <div className="space-y-4">
-                    <p className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 leading-relaxed">
-                      يتضمن هذا القسم مسارين مستقلين لمتابعة جلسات مجلس الدولة، ويمكنك تسجيل أيٍّ منهما أو كليهما حسب مرحلة الدعوى دون اشتراط تعبئة المسار الآخر.
-                    </p>
-
-                    {/* المسار الأول: جلسة هيئة مفوضي الدولة */}
-                    <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">
-                            ١
-                          </span>
-                          <h4 className="text-xs sm:text-sm font-bold text-teal-950">
-                            جلسة هيئة مفوضي الدولة
-                          </h4>
-                        </div>
-                        <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">
-                          مسار مستقل • اختياري
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                        <FormField label="تاريخ الجلسة">
-                          <input
-                            type="date"
-                            value={scCommDate}
-                            onChange={(e) => setScCommDate(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="ساعة الجلسة" isMono>
-                          <input
-                            type="time"
-                            value={scCommTime}
-                            onChange={(e) => setScCommTime(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="الدائرة">
-                          <input
-                            type="text"
-                            placeholder="مثال: الدائرة الأولى مفوضين"
-                            value={scCommCircuit}
-                            onChange={(e) => setScCommCircuit(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="مقر الانعقاد">
-                          <input
-                            type="text"
-                            placeholder="مثال: مبنى مجلس الدولة بالدقي"
-                            value={scCommVenue}
-                            onChange={(e) => setScCommVenue(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
-                          />
-                        </FormField>
-                      </div>
-                    </div>
-
-                    {/* المسار الثاني: جلسة المحكمة */}
-                    <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">
-                            ٢
-                          </span>
-                          <h4 className="text-xs sm:text-sm font-bold text-sky-950">
-                            جلسة المحكمة
-                          </h4>
-                        </div>
-                        <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">
-                          مسار مستقل • اختياري
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                        <FormField label="تاريخ الجلسة">
-                          <input
-                            type="date"
-                            value={scCourtDate}
-                            onChange={(e) => setScCourtDate(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="ساعة الجلسة" isMono>
-                          <input
-                            type="time"
-                            value={scCourtTime}
-                            onChange={(e) => setScCourtTime(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="الدائرة">
-                          <input
-                            type="text"
-                            placeholder="مثال: الدائرة الثانية قضاء إداري"
-                            value={scCourtCircuit}
-                            onChange={(e) => setScCourtCircuit(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
-                          />
-                        </FormField>
-                        <FormField label="مقر الانعقاد">
-                          <input
-                            type="text"
-                            placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية"
-                            value={scCourtVenue}
-                            onChange={(e) => setScCourtVenue(e.target.value)}
-                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
-                          />
-                        </FormField>
-                      </div>
-                    </div>
-                  </div>
-                </FormCard>
-              )}
+              {/* Stage-scoped dual track block helper is rendered directly inside Stage 1, Stage 2, and Stage 3 FormCards when caseType === 'مجلس الدولة' */}
 
               {/* First Instance Card */}
               <FormCard title="أولاً: مرحلة أول درجة" icon={Gavel}>
@@ -4908,12 +4968,75 @@ export default function CasesPanel({
                     </FormField>
                   </FormGrid>
                 </div>
+
+                {caseType === 'مجلس الدولة' && (
+                  <div className="mt-5 pt-4 border-t border-slate-200/80 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+                        <Scale className="w-4 h-4 text-teal-600" />
+                        <span>بيانات جلسات الدعوى — مرحلة أول درجة</span>
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-1">
+                        مساران مستقلان • اختياري
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 leading-relaxed">
+                      يتضمن هذا القسم مسارين مستقلين لمتابعة جلسات مجلس الدولة في مرحلة أول درجة، ويمكنك تسجيل أيٍّ منهما أو كليهما دون اشتراط تعبئة المسار الآخر.
+                    </p>
+                    <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">١</span>
+                          <h4 className="text-xs sm:text-sm font-bold text-teal-950">جلسة هيئة مفوضي الدولة</h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input type="date" value={scCommDate} onChange={(e) => setScCommDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input type="time" value={scCommTime} onChange={(e) => setScCommTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input type="text" placeholder="مثال: الدائرة الأولى مفوضين" value={scCommCircuit} onChange={(e) => setScCommCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input type="text" placeholder="مثال: مبنى مجلس الدولة بالدقي" value={scCommVenue} onChange={(e) => setScCommVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                        </FormField>
+                      </div>
+                    </div>
+                    <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">٢</span>
+                          <h4 className="text-xs sm:text-sm font-bold text-sky-950">جلسة المحكمة</h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input type="date" value={scCourtDate} onChange={(e) => setScCourtDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input type="time" value={scCourtTime} onChange={(e) => setScCourtTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input type="text" placeholder="مثال: الدائرة الثانية قضاء إداري" value={scCourtCircuit} onChange={(e) => setScCourtCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input type="text" placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية" value={scCourtVenue} onChange={(e) => setScCourtVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                        </FormField>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </FormCard>
 
-              {/* Appeal Card */}
+              {/* Appeal / Second Instance Card */}
               {showAppealSection && (
                 <FormCard
-                  title="ثانياً: مرحلة الاستئناف"
+                  title={caseType === 'مجلس الدولة' ? 'ثانياً: مرحلة ثاني درجة' : 'ثانياً: مرحلة الاستئناف'}
                   icon={Gavel}
                   headerAction={
                     degree !== 'استئناف' && degree !== 'نقض' ? (
@@ -4931,6 +5054,14 @@ export default function CasesPanel({
                           setNoHearingSpecified2nd(false);
                           setStatus2nd('متداولة بجلسات المحكمة');
                           setEnforcementNo2nd('');
+                          setSc2CommDate('');
+                          setSc2CommTime('09:00');
+                          setSc2CommCircuit('');
+                          setSc2CommVenue('');
+                          setSc2CourtDate('');
+                          setSc2CourtTime('09:00');
+                          setSc2CourtCircuit('');
+                          setSc2CourtVenue('');
                         }}
                         className="text-xs text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200/80 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer"
                       >
@@ -4944,7 +5075,7 @@ export default function CasesPanel({
                       <CourtSelect
                         value={court2nd}
                         onChange={setCourt2nd}
-                        placeholder="مثال: استئناف عالي شمال"
+                        placeholder={caseType === 'مجلس الدولة' ? 'مثال: محكمة القضاء الإداري (ثاني درجة)' : 'مثال: استئناف عالي شمال'}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-right"
                       />
                     </FormField>
@@ -4960,23 +5091,23 @@ export default function CasesPanel({
                     <FormField label="الدائرة">
                       <input
                         type="text"
-                        placeholder="الدائرة 5 مستأنف"
+                        placeholder={caseType === 'مجلس الدولة' ? 'الدائرة المختصة (ثاني درجة)' : 'الدائرة 5 مستأنف'}
                         value={circuit2nd}
                         onChange={(e) => setCircuit2nd(e.target.value)}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
                       />
                     </FormField>
-                    <FormField label="رقم الاستئناف" isMono>
+                    <FormField label={caseType === 'مجلس الدولة' ? 'رقم الطعن / الدعوى (ثاني درجة)' : 'رقم الاستئناف'} isMono>
                       <input
                         type="text"
-                        placeholder="رقم الاستئناف"
+                        placeholder={caseType === 'مجلس الدولة' ? 'رقم الطعن' : 'رقم الاستئناف'}
                         value={caseNo2nd}
                         onChange={(e) => setCaseNo2nd(e.target.value)}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-left font-mono"
                         dir="ltr"
                       />
                     </FormField>
-                    <FormField label="سنة الاستئناف" isMono>
+                    <FormField label={caseType === 'مجلس الدولة' ? 'السنة القضائية' : 'سنة الاستئناف'} isMono>
                       <input
                         type="text"
                         placeholder="السنة"
@@ -4988,11 +5119,11 @@ export default function CasesPanel({
                     </FormField>
                   </FormGrid>
 
-                  {/* المتابعة وتاريخ الجلسة القادمة لمرحلة الاستئناف */}
+                  {/* المتابعة وتاريخ الجلسة القادمة لمرحلة الاستئناف / ثاني درجة */}
                   <div className="mt-4 pt-3 border-t border-slate-150 space-y-3">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
                       <Calendar className="w-4 h-4 text-amber-600" />
-                      <span>المتابعة وتاريخ الجلسة القادمة (الاستئناف):</span>
+                      <span>{caseType === 'مجلس الدولة' ? 'المتابعة وتاريخ الجلسة القادمة (ثاني درجة):' : 'المتابعة وتاريخ الجلسة القادمة (الاستئناف):'}</span>
                     </div>
                     <FormGrid cols={4}>
                       <div className="space-y-1.5">
@@ -5082,12 +5213,72 @@ export default function CasesPanel({
                       </FormField>
                     </FormGrid>
                   </div>
+
+                  {caseType === 'مجلس الدولة' && (
+                    <div className="mt-5 pt-4 border-t border-slate-200/80 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+                          <Scale className="w-4 h-4 text-teal-600" />
+                          <span>بيانات جلسات الدعوى — مرحلة ثاني درجة</span>
+                        </div>
+                        <span className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-1">
+                          مساران مستقلان • اختياري
+                        </span>
+                      </div>
+                      <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">١</span>
+                            <h4 className="text-xs sm:text-sm font-bold text-teal-950">جلسة هيئة مفوضي الدولة</h4>
+                          </div>
+                          <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <FormField label="تاريخ الجلسة">
+                            <input type="date" value={sc2CommDate} onChange={(e) => setSc2CommDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="ساعة الجلسة" isMono>
+                            <input type="time" value={sc2CommTime} onChange={(e) => setSc2CommTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="الدائرة">
+                            <input type="text" placeholder="مثال: الدائرة المختصة مفوضين" value={sc2CommCircuit} onChange={(e) => setSc2CommCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="مقر الانعقاد">
+                            <input type="text" placeholder="مثال: مبنى مجلس الدولة بالدقي" value={sc2CommVenue} onChange={(e) => setSc2CommVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">٢</span>
+                            <h4 className="text-xs sm:text-sm font-bold text-sky-950">جلسة المحكمة</h4>
+                          </div>
+                          <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <FormField label="تاريخ الجلسة">
+                            <input type="date" value={sc2CourtDate} onChange={(e) => setSc2CourtDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="ساعة الجلسة" isMono>
+                            <input type="time" value={sc2CourtTime} onChange={(e) => setSc2CourtTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="الدائرة">
+                            <input type="text" placeholder="مثال: دائرة ثاني درجة المختصة" value={sc2CourtCircuit} onChange={(e) => setSc2CourtCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="مقر الانعقاد">
+                            <input type="text" placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية" value={sc2CourtVenue} onChange={(e) => setSc2CourtVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </FormCard>
               )}
 
               {showCassationSection && (
                 <FormCard
-                  title="ثالثاً: مرحلة الطعن بالنقض"
+                  title={caseType === 'مجلس الدولة' ? 'ثالثاً: مرحلة الطعن أمام المحكمة الإدارية العليا' : 'ثالثاً: مرحلة الطعن بالنقض'}
                   icon={Gavel}
                   headerAction={
                     degree !== 'نقض' ? (
@@ -5105,6 +5296,14 @@ export default function CasesPanel({
                           setNoHearingSpecifiedCass(false);
                           setStatusCass('متداولة بجلسات المحكمة');
                           setEnforcementNoCass('');
+                          setSc3CommDate('');
+                          setSc3CommTime('09:00');
+                          setSc3CommCircuit('');
+                          setSc3CommVenue('');
+                          setSc3CourtDate('');
+                          setSc3CourtTime('09:00');
+                          setSc3CourtCircuit('');
+                          setSc3CourtVenue('');
                         }}
                         className="text-xs text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200/80 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer"
                       >
@@ -5114,18 +5313,18 @@ export default function CasesPanel({
                   }
                 >
                   <FormGrid cols={5}>
-                    <FormField label="محكمة النقض (أو المختصة)">
+                    <FormField label={caseType === 'مجلس الدولة' ? 'المحكمة الإدارية العليا (أو المختصة)' : 'محكمة النقض (أو المختصة)'}>
                       <CourtSelect
                         value={courtCass}
                         onChange={setCourtCass}
-                        placeholder="مثال: محكمة النقض العليا"
+                        placeholder={caseType === 'مجلس الدولة' ? 'مثال: المحكمة الإدارية العليا' : 'مثال: محكمة النقض العليا'}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all text-right"
                       />
                     </FormField>
                     <FormField label="مقر الانعقاد">
                       <input
                         type="text"
-                        placeholder="مثال: دار القضاء العالي"
+                        placeholder={caseType === 'مجلس الدولة' ? 'مثال: مبنى مجلس الدولة بالدقي' : 'مثال: دار القضاء العالي'}
                         value={venueCass}
                         onChange={(e) => setVenueCass(e.target.value)}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
@@ -5134,7 +5333,7 @@ export default function CasesPanel({
                     <FormField label="الدائرة">
                       <input
                         type="text"
-                        placeholder="مثال: الدائرة الجنائية"
+                        placeholder={caseType === 'مجلس الدولة' ? 'مثال: الدائرة الأولى عليا' : 'مثال: الدائرة الجنائية'}
                         value={circuitCass}
                         onChange={(e) => setCircuitCass(e.target.value)}
                         className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-[13px] font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
@@ -5162,11 +5361,11 @@ export default function CasesPanel({
                     </FormField>
                   </FormGrid>
 
-                  {/* المتابعة وتاريخ الجلسة القادمة لمرحلة الطعن بالنقض */}
+                  {/* المتابعة وتاريخ الجلسة القادمة لمرحلة الطعن */}
                   <div className="mt-4 pt-3 border-t border-slate-150 space-y-3">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
                       <Calendar className="w-4 h-4 text-amber-600" />
-                      <span>المتابعة وتاريخ الجلسة القادمة (النقض):</span>
+                      <span>{caseType === 'مجلس الدولة' ? 'المتابعة وتاريخ الجلسة القادمة (المحكمة الإدارية العليا):' : 'المتابعة وتاريخ الجلسة القادمة (النقض):'}</span>
                     </div>
                     <FormGrid cols={4}>
                       <div className="space-y-1.5">
@@ -5256,6 +5455,66 @@ export default function CasesPanel({
                       </FormField>
                     </FormGrid>
                   </div>
+
+                  {caseType === 'مجلس الدولة' && (
+                    <div className="mt-5 pt-4 border-t border-slate-200/80 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+                          <Scale className="w-4 h-4 text-teal-600" />
+                          <span>بيانات جلسات الدعوى — الطعن أمام المحكمة الإدارية العليا</span>
+                        </div>
+                        <span className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-1">
+                          مساران مستقلان • اختياري
+                        </span>
+                      </div>
+                      <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">١</span>
+                            <h4 className="text-xs sm:text-sm font-bold text-teal-950">جلسة هيئة مفوضي الدولة</h4>
+                          </div>
+                          <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <FormField label="تاريخ الجلسة">
+                            <input type="date" value={sc3CommDate} onChange={(e) => setSc3CommDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="ساعة الجلسة" isMono>
+                            <input type="time" value={sc3CommTime} onChange={(e) => setSc3CommTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="الدائرة">
+                            <input type="text" placeholder="مثال: هيئة مفوضي الإدارية العليا" value={sc3CommCircuit} onChange={(e) => setSc3CommCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                          <FormField label="مقر الانعقاد">
+                            <input type="text" placeholder="مثال: مبنى مجلس الدولة بالدقي" value={sc3CommVenue} onChange={(e) => setSc3CommVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+                          </FormField>
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">٢</span>
+                            <h4 className="text-xs sm:text-sm font-bold text-sky-950">جلسة المحكمة</h4>
+                          </div>
+                          <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <FormField label="تاريخ الجلسة">
+                            <input type="date" value={sc3CourtDate} onChange={(e) => setSc3CourtDate(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="ساعة الجلسة" isMono>
+                            <input type="time" value={sc3CourtTime} onChange={(e) => setSc3CourtTime(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="الدائرة">
+                            <input type="text" placeholder="مثال: الدائرة الأولى فحص / عليا" value={sc3CourtCircuit} onChange={(e) => setSc3CourtCircuit(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                          <FormField label="مقر الانعقاد">
+                            <input type="text" placeholder="مثال: مبنى مجلس الدولة بالدقي" value={sc3CourtVenue} onChange={(e) => setSc3CourtVenue(e.target.value)} className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all" />
+                          </FormField>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </FormCard>
               )}
 

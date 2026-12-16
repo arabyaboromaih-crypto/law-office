@@ -95,7 +95,8 @@
         "rollPhotoUrl": { "type": "string" },
         "isDetentionRenewal": { "type": "boolean" },
         "sessionType": { "type": "string" },
-        "stateCouncilTrack": { "type": "string" }
+        "stateCouncilTrack": { "type": "string" },
+        "stateCouncilStage": { "type": "string", "enum": ["first", "second", "supreme"] }
       }
     },
     "LegalTask": {

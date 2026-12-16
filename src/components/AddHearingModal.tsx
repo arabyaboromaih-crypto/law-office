@@ -17,10 +17,20 @@ import {
   Lock,
   Layers
 } from 'lucide-react';
-import { Case, User, HearingSession, HearingSessionType } from '../types';
+import { Case, User, HearingSession, HearingSessionType, StateCouncilStageKey } from '../types';
 import { CourtSelect } from '../utils/courts';
-import { getEffectiveStageInfo } from '../utils/stageUtils';
-import { getDetentionSessionId, normalizeHearingDate, getTodayDateString, normalizeTimeTo24Hour, formatSessionTimeDisplay } from '../utils/hearingSync';
+import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
+import {
+  getDetentionSessionId,
+  normalizeHearingDate,
+  getTodayDateString,
+  normalizeTimeTo24Hour,
+  formatSessionTimeDisplay,
+  getStateCouncilStageKeyFromDegree,
+  getStateCouncilStageTracks,
+  getStateCouncilTrackSlot,
+  getStateCouncilAutoSessionId
+} from '../utils/hearingSync';
 
 interface AddHearingModalProps {
   isOpen: boolean;
@@ -64,6 +74,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   const [circuit, setCircuit] = useState<string>('14 مدني');
   const [hall, setHall] = useState<string>('');
   const [scTrack, setScTrack] = useState<'commissioners' | 'court'>('court');
+  const [scStage, setScStage] = useState<StateCouncilStageKey>('first');
   const [scVenue, setScVenue] = useState<string>('');
 
   const [date, setDate] = useState<string>(() => getTodayDateString());
@@ -155,21 +166,34 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     setDetentionAuthority('النيابة العامة');
     setDetentionDuration(15);
     setExpertOffice((target?.expertReferral?.expertOffice || '').trim() || 'مكتب خبراء وزارة العدل');
+    const defaultStage: StateCouncilStageKey =
+      target?.type === 'مجلس الدولة'
+        ? getStateCouncilStageKeyFromDegree(computeCaseDegree(target))
+        : 'first';
+    const stageTracks = target?.type === 'مجلس الدولة' ? getStateCouncilStageTracks(target, defaultStage) : undefined;
     const defaultTrack: 'commissioners' | 'court' =
-      target?.type === 'مجلس الدولة' && target?.stateCouncilSessions?.commissioners?.date && !target?.stateCouncilSessions?.court?.date
+      target?.type === 'مجلس الدولة' && stageTracks?.commissioners?.date && !stageTracks?.court?.date
         ? 'commissioners'
         : 'court';
+    const defaultSlot = target?.type === 'مجلس الدولة' ? getStateCouncilTrackSlot(target, defaultStage, defaultTrack) : undefined;
+    const stageDefaultVenue =
+      defaultStage === 'supreme'
+        ? (target?.venueCassation || target?.venueSecondInstance || target?.venueFirstInstance || '')
+        : defaultStage === 'second'
+        ? (target?.venueSecondInstance || target?.venueFirstInstance || '')
+        : (target?.venueFirstInstance || '');
+
+    setScStage(defaultStage);
     setScTrack(defaultTrack);
     setScVenue(
       target?.type === 'مجلس الدولة'
-        ? (target?.stateCouncilSessions?.[defaultTrack]?.venue || target?.venueFirstInstance || '')
+        ? (defaultSlot?.venue || stageDefaultVenue)
         : ''
     );
 
     applySessionTypeDefaults(requestedType, target);
     if (target?.type === 'مجلس الدولة' && (requestedType === 'جلسة محكمة' || requestedType === 'جلسة عادية')) {
-      const trackInfo = target.stateCouncilSessions?.[defaultTrack];
-      if (trackInfo?.circuit) setCircuit(trackInfo.circuit);
+      if (defaultSlot?.circuit) setCircuit(defaultSlot.circuit);
     }
   }, [defaultCaseId, isOpen, initialSessionType, allowDetentionWithoutInvestigation]);
 
@@ -180,19 +204,67 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     applySessionTypeDefaults(newType, currentCase);
   };
 
+  // Helper to apply State Council stage & track defaults without touching non-SC cases
+  const applyStateCouncilSelection = (
+    target: Case,
+    nextStage: StateCouncilStageKey,
+    nextTrack: 'commissioners' | 'court'
+  ) => {
+    const slot = getStateCouncilTrackSlot(target, nextStage, nextTrack);
+    const stageCourtFallback =
+      nextStage === 'supreme'
+        ? (target.courtCassation || 'المحكمة الإدارية العليا')
+        : nextStage === 'second'
+        ? (target.courtSecondInstance || 'محكمة ثاني درجة - مجلس الدولة')
+        : (target.courtFirstInstance || target.court || 'محكمة القضاء الإداري - مجلس الدولة');
+    const stageCircuitFallback =
+      nextStage === 'supreme'
+        ? (target.circuitCassation || 'دائرة الإدارية العليا')
+        : nextStage === 'second'
+        ? (target.circuitSecondInstance || 'دائرة ثاني درجة')
+        : (target.circuitFirstInstance || target.circuit || 'الدائرة المختصة');
+    const stageVenueFallback =
+      nextStage === 'supreme'
+        ? (target.venueCassation || target.venueSecondInstance || target.venueFirstInstance || '')
+        : nextStage === 'second'
+        ? (target.venueSecondInstance || target.venueFirstInstance || '')
+        : (target.venueFirstInstance || '');
+
+    setScStage(nextStage);
+    setScTrack(nextTrack);
+    setCourt(stageCourtFallback);
+    setCircuit(slot?.circuit || stageCircuitFallback);
+    setScVenue(slot?.venue || stageVenueFallback);
+  };
+
   // Update court/circuit/expert venue when selected case changes
   const handleCaseChange = (caseId: string) => {
     setSelectedCaseId(caseId);
     const target = cases.find(c => c.id === caseId);
     if (target) {
+      const nextStage: StateCouncilStageKey =
+        target.type === 'مجلس الدولة'
+          ? getStateCouncilStageKeyFromDegree(computeCaseDegree(target))
+          : 'first';
+      const stageTracks = target.type === 'مجلس الدولة' ? getStateCouncilStageTracks(target, nextStage) : undefined;
+      const defaultTrack: 'commissioners' | 'court' =
+        target.type === 'مجلس الدولة' && stageTracks?.commissioners?.date && !stageTracks?.court?.date
+          ? 'commissioners'
+          : 'court';
+
       if (target.type === 'مجلس الدولة') {
-        const defaultTrack: 'commissioners' | 'court' =
-          target.stateCouncilSessions?.commissioners?.date && !target.stateCouncilSessions?.court?.date
-            ? 'commissioners'
-            : 'court';
+        setScStage(nextStage);
         setScTrack(defaultTrack);
-        setScVenue(target.stateCouncilSessions?.[defaultTrack]?.venue || target.venueFirstInstance || '');
+        const slot = getStateCouncilTrackSlot(target, nextStage, defaultTrack);
+        const stageVenueFallback =
+          nextStage === 'supreme'
+            ? (target.venueCassation || target.venueSecondInstance || target.venueFirstInstance || '')
+            : nextStage === 'second'
+            ? (target.venueSecondInstance || target.venueFirstInstance || '')
+            : (target.venueFirstInstance || '');
+        setScVenue(slot?.venue || stageVenueFallback);
       } else {
+        setScStage('first');
         setScVenue('');
       }
       const canSelectDetention = !!target.isInvestigationActive || !!allowDetentionWithoutInvestigation;
@@ -201,14 +273,13 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
       } else if (sessionType === 'جلسة خبراء') {
         applySessionTypeDefaults('جلسة خبراء', target);
       } else if (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') {
-        const eff = getEffectiveStageInfo(target);
-        setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
-        setCircuit(
-          (target.type === 'مجلس الدولة' ? target.stateCouncilSessions?.[scTrack]?.circuit : '') ||
-            eff.circuit ||
-            target.circuit ||
-            'الدائرة المختصة'
-        );
+        if (target.type === 'مجلس الدولة') {
+          applyStateCouncilSelection(target, nextStage, defaultTrack);
+        } else {
+          const eff = getEffectiveStageInfo(target);
+          setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
+          setCircuit(eff.circuit || target.circuit || 'الدائرة المختصة');
+        }
       }
     }
   };
@@ -264,22 +335,53 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
       const normDate = normalizeHearingDate(date) || date;
       const existingRen = targetCase.detentionRenewals?.find(r => normalizeHearingDate(r.date || r.renewalDate) === normDate);
       const renId = existingRen?.id || `ren-${targetCase.id}-${normDate}`;
+      const scTrackSlug = scTrack === 'commissioners' ? 'comm' : 'court';
+      const scStageSlug = scStage === 'first' ? '' : `${scStage}-`;
       const sessionId = effectiveIsDetention 
         ? getDetentionSessionId(targetCase.id, normDate)
         : effectiveIsExpert
         ? `session-expert-${targetCase.id}-${Date.now()}`
         : isStateCouncilRegular
-        ? `session-sc-${scTrack === 'commissioners' ? 'comm' : 'court'}-manual-${targetCase.id}-${normDate}-${Date.now()}`
+        ? `session-sc-${scStageSlug}${scTrackSlug}-manual-${targetCase.id}-${normDate}-${Date.now()}`
         : `session-court-manual-${targetCase.id}-${normDate}-${Date.now()}`;
+
+      const scCaseNumber = isStateCouncilRegular
+        ? (scStage === 'supreme'
+            ? (targetCase.cassationNumber || targetCase.caseNumberSecondInstance || targetCase.caseNumberFirstInstance)
+            : scStage === 'second'
+            ? (targetCase.caseNumberSecondInstance || targetCase.caseNumberFirstInstance)
+            : targetCase.caseNumberFirstInstance)
+        : (effectiveIsDetention && targetCase.investigationNumber ? targetCase.investigationNumber : (eff.caseNumber || targetCase.caseNumberFirstInstance));
+      const scCaseYear = isStateCouncilRegular
+        ? (scStage === 'supreme'
+            ? (targetCase.cassationYear || targetCase.caseYearSecondInstance || targetCase.caseYearFirstInstance)
+            : scStage === 'second'
+            ? (targetCase.caseYearSecondInstance || targetCase.caseYearFirstInstance)
+            : targetCase.caseYearFirstInstance)
+        : (effectiveIsDetention && targetCase.investigationYear ? targetCase.investigationYear : (eff.caseYear || targetCase.caseYearFirstInstance));
+      const scCourtFallback =
+        scStage === 'supreme'
+          ? (targetCase.courtCassation || 'المحكمة الإدارية العليا')
+          : scStage === 'second'
+          ? (targetCase.courtSecondInstance || 'محكمة ثاني درجة - مجلس الدولة')
+          : (targetCase.courtFirstInstance || targetCase.court || 'محكمة القضاء الإداري - مجلس الدولة');
 
       const newSess: HearingSession = {
         id: sessionId,
         caseId: targetCase.id,
-        caseNumber: effectiveIsDetention && targetCase.investigationNumber ? targetCase.investigationNumber : (eff.caseNumber || targetCase.caseNumberFirstInstance),
-        caseYear: effectiveIsDetention && targetCase.investigationYear ? targetCase.investigationYear : (eff.caseYear || targetCase.caseYearFirstInstance),
+        caseNumber: scCaseNumber,
+        caseYear: scCaseYear,
         clientName: targetCase.clientName,
         opponentName: effectiveIsDetention ? (targetCase.investigationAuthority || 'النيابة العامة') : (targetCase.opponent?.name || (targetCase.opponentsList && targetCase.opponentsList[0]?.name) || 'غير محدد'),
-        court: finalCourt || (effectiveIsDetention ? (detentionAuthority || 'النيابة العامة') : (effectiveIsExpert ? effectiveExpertOffice : (targetCase.court || 'المحكمة المختصة'))),
+        court: finalCourt && finalCourt !== 'تحديد المحكمة يدوياً'
+          ? finalCourt
+          : (effectiveIsDetention
+              ? (detentionAuthority || 'النيابة العامة')
+              : effectiveIsExpert
+              ? effectiveExpertOffice
+              : isStateCouncilRegular
+              ? scCourtFallback
+              : (targetCase.court || 'المحكمة المختصة')),
         circuit: effectiveIsExpert ? effectiveExpertVenue : (circuit || (effectiveIsDetention ? 'غرفة المشورة / التجديدات' : (targetCase.circuit || 'الدائرة المختصة'))),
         type: targetCase.type,
         date: normDate || date,
@@ -299,6 +401,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         expertOffice: effectiveIsExpert ? effectiveExpertOffice : undefined,
         ...(isStateCouncilRegular ? {
           stateCouncilTrack: scTrack,
+          stateCouncilStage: scStage,
           venue: scVenue.trim() || undefined
         } : {})
       };
@@ -680,21 +783,42 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
               </div>
             )}
 
-            {/* مسار جلسة مجلس الدولة ومقر الانعقاد (حصرياً لقضايا مجلس الدولة عند إضافة جلسة عادية/محكمة) */}
+            {/* مسار جلسة مجلس الدولة ومرحلة التقاضي ومقر الانعقاد (حصرياً لقضايا مجلس الدولة عند إضافة جلسة عادية/محكمة) */}
             {targetCase?.type === 'مجلس الدولة' && (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') && (
-              <div className="bg-[#0E1D33] border-2 border-teal-500/40 rounded-2xl p-4 space-y-3 shadow-md animate-fadeIn">
+              <div className="bg-[#0E1D33] border-2 border-teal-500/40 rounded-2xl p-4 space-y-3.5 shadow-md animate-fadeIn">
                 <div className="flex items-center justify-between gap-2 text-teal-300 font-black text-xs sm:text-sm">
-                  <span>بيانات جلسات دعوى مجلس الدولة — تحديد المسار</span>
+                  <span>بيانات جلسات دعوى مجلس الدولة — تحديد المرحلة والمسار</span>
                 </div>
+
+                {/* تحديد مرحلة التقاضي داخل مجلس الدولة */}
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-black text-amber-300">مرحلة التقاضي</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {([
+                      { key: 'first' as StateCouncilStageKey, label: 'مرحلة أول درجة' },
+                      { key: 'second' as StateCouncilStageKey, label: 'مرحلة ثاني درجة' },
+                      { key: 'supreme' as StateCouncilStageKey, label: 'الطعن أمام المحكمة الإدارية العليا' }
+                    ]).map((st) => (
+                      <button
+                        key={st.key}
+                        type="button"
+                        onClick={() => applyStateCouncilSelection(targetCase, st.key, scTrack)}
+                        className={`px-2.5 py-2 rounded-xl border text-center transition-all cursor-pointer text-[11px] font-black leading-snug ${
+                          scStage === st.key
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-100 ring-1 ring-amber-400/40'
+                            : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setScTrack('commissioners');
-                      const info = targetCase.stateCouncilSessions?.commissioners;
-                      if (info?.circuit) setCircuit(info.circuit);
-                      setScVenue(info?.venue || targetCase.venueFirstInstance || '');
-                    }}
+                    onClick={() => applyStateCouncilSelection(targetCase, scStage, 'commissioners')}
                     className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer flex items-center gap-2.5 ${
                       scTrack === 'commissioners'
                         ? 'bg-teal-500/20 border-teal-400 text-teal-100'
@@ -706,12 +830,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setScTrack('court');
-                      const info = targetCase.stateCouncilSessions?.court;
-                      if (info?.circuit) setCircuit(info.circuit);
-                      setScVenue(info?.venue || targetCase.venueFirstInstance || '');
-                    }}
+                    onClick={() => applyStateCouncilSelection(targetCase, scStage, 'court')}
                     className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer flex items-center gap-2.5 ${
                       scTrack === 'court'
                         ? 'bg-sky-500/20 border-sky-400 text-sky-100'
