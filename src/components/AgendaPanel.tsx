@@ -1935,9 +1935,9 @@ export default function AgendaPanel({
                   } else if (s.sessionType) {
                     sessionTypeBadge = `<span class="type-badge">⚖️ ${actualType.label}</span>`;
                   } else if (isCas) {
-                    sessionTypeBadge = `<span class="type-badge cassation">🏛️ ${isStateCouncil ? 'الطعن أمام المحكمة الإدارية العليا' : 'جلسة طعن بالنقض'}</span>`;
+                    sessionTypeBadge = `<span class="type-badge cassation">🏛️ ${isStateCouncil ? 'أمام المحكمة الإدارية العليا' : 'جلسة طعن بالنقض'}</span>`;
                   } else if (isApp) {
-                    sessionTypeBadge = `<span class="type-badge appeal">📜 ${isStateCouncil ? 'جلسة ثاني درجة' : 'جلسة استئناف'}</span>`;
+                    sessionTypeBadge = `<span class="type-badge appeal">📜 ${isStateCouncil ? 'أمام محكمة القضاء الإداري' : 'جلسة استئناف'}</span>`;
                   }
 
                   // 1. First Instance Details
@@ -1947,10 +1947,10 @@ export default function AgendaPanel({
                   const firstCircuit = c?.circuitFirstInstance || (c && !c.caseNumberSecondInstance && !c.cassationNumber ? c.circuit : '') || (s.circuit || 'الدائرة المختصة');
 
                   // 2. Appeal / Second Instance Details (if exists)
-                  const hasAppeal = !!(c?.caseNumberSecondInstance || c?.courtSecondInstance || (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف'))));
+                  const hasAppeal = !!(c?.caseNumberSecondInstance || c?.courtSecondInstance || (s.court && (s.court.includes('استئناف') || s.court.includes('مستأنف') || s.court.includes('القضاء الإداري'))));
                   const appealNum = c?.caseNumberSecondInstance || (s.court?.includes('استئناف') ? s.caseNumber : '');
                   const appealYear = c?.caseYearSecondInstance || (s.court?.includes('استئناف') ? s.caseYear : '');
-                  const appealCourt = c?.courtSecondInstance || (s.court?.includes('استئناف') ? s.court : (isStateCouncil ? 'محكمة ثاني درجة - مجلس الدولة' : 'محكمة الاستئناف'));
+                  const appealCourt = c?.courtSecondInstance || (s.court?.includes('استئناف') ? s.court : (isStateCouncil ? 'محكمة القضاء الإداري' : 'محكمة الاستئناف'));
                   const appealCircuit = c?.circuitSecondInstance || (s.court?.includes('استئناف') ? s.circuit : '');
 
                   // 3. Cassation / Supreme Administrative Court Details (if exists)
@@ -2008,13 +2008,13 @@ export default function AgendaPanel({
                         <!-- Right Column: Case Litigation Stages & Courts -->
                         <div class="info-card">
                           <div class="card-title">
-                            <span>🏛️ بيانات القيد ومراحل التقاضي</span>
+                            <span>${isStateCouncil ? '🏛️ بيانات القيد وتصنيف المحاكم' : '🏛️ بيانات القيد ومراحل التقاضي'}</span>
                             ${c?.officeFileNo ? `<span style="color:#b45309;font-size:12.5px;font-weight:900;">ملف مكتب: ${c.officeFileNo}</span>` : ''}
                           </div>
 
-                          <!-- First Instance Block -->
+                          <!-- First Instance / Administrative Courts Block -->
                           <div class="data-row">
-                            <span class="data-label"><span class="stage-tag stage-tag-first">أول درجة</span></span>
+                            <span class="data-label"><span class="stage-tag stage-tag-first">${isStateCouncil ? 'أمام المحاكم الإدارية' : 'أول درجة'}</span></span>
                             <span class="data-value highlight-case">رقم ${firstNum} لسنة ${firstYear}</span>
                           </div>
                           <div class="data-row" style="margin-bottom: 6px;">
@@ -2022,11 +2022,11 @@ export default function AgendaPanel({
                             <span class="data-value" style="font-size:12.5px;color:#334155;">${firstCourt} - الدائرة: ${firstCircuit}</span>
                           </div>
 
-                          <!-- Appeal Block (if exists) -->
+                          <!-- Appeal / Administrative Justice Court Block (if exists) -->
                           ${hasAppeal ? `
                             <div class="data-row" style="border-top: 1px dashed #cbd5e1; padding-top: 4px;">
-                              <span class="data-label"><span class="stage-tag stage-tag-appeal">${isStateCouncil ? 'ثاني درجة' : 'الاستئناف'}</span></span>
-                              <span class="data-value highlight-case" style="color:#92400e;">رقم ${appealNum || (isStateCouncil ? 'ثاني درجة' : 'قيد الاستئناف')} لسنة ${appealYear || ''}</span>
+                              <span class="data-label"><span class="stage-tag stage-tag-appeal">${isStateCouncil ? 'أمام محكمة القضاء الإداري' : 'الاستئناف'}</span></span>
+                              <span class="data-value highlight-case" style="color:#92400e;">رقم ${appealNum || (isStateCouncil ? 'قيد القضاء الإداري' : 'قيد الاستئناف')} لسنة ${appealYear || ''}</span>
                             </div>
                             <div class="data-row" style="margin-bottom: 6px;">
                               <span class="data-label" style="font-size:12px;color:#64748b;">المحكمة والدائرة:</span>
@@ -2034,10 +2034,10 @@ export default function AgendaPanel({
                             </div>
                           ` : ''}
 
-                          <!-- Cassation Block (if exists) -->
+                          <!-- Cassation / Supreme Administrative Court Block (if exists) -->
                           ${hasCassation ? `
                             <div class="data-row" style="border-top: 1px dashed #cbd5e1; padding-top: 4px;">
-                              <span class="data-label"><span class="stage-tag stage-tag-cassation">${isStateCouncil ? 'الإدارية العليا' : 'النقض'}</span></span>
+                              <span class="data-label"><span class="stage-tag stage-tag-cassation">${isStateCouncil ? 'أمام المحكمة الإدارية العليا' : 'النقض'}</span></span>
                               <span class="data-value highlight-case" style="color:#6b21a8;">طعن رقم ${cassationNum || 'قيد الطعن'} لسنة ${cassationYear || ''}</span>
                             </div>
                             <div class="data-row" style="margin-bottom: 6px;">

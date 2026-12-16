@@ -260,27 +260,33 @@ export function getStateCouncilTrackKind(
 export function getStateCouncilStageKeyFromDegree(degree?: string): StateCouncilStageKey {
   if (
     degree === 'نقض' ||
+    degree === 'أمام المحكمة الإدارية العليا' ||
     degree === 'الطعن أمام المحكمة الإدارية العليا' ||
     degree === 'المحكمة الإدارية العليا'
   ) {
     return 'supreme';
   }
-  if (degree === 'استئناف' || degree === 'ثاني درجة') {
+  if (
+    degree === 'استئناف' ||
+    degree === 'أمام محكمة القضاء الإداري' ||
+    degree === 'محكمة القضاء الإداري' ||
+    degree === 'ثاني درجة'
+  ) {
     return 'second';
   }
   return 'first';
 }
 
 export function getStateCouncilStageDisplayLabel(stage?: StateCouncilStageKey | null): string {
-  if (stage === 'supreme') return 'الطعن أمام المحكمة الإدارية العليا';
-  if (stage === 'second') return 'ثاني درجة';
-  return 'أول درجة';
+  if (stage === 'supreme') return 'أمام المحكمة الإدارية العليا';
+  if (stage === 'second') return 'أمام محكمة القضاء الإداري';
+  return 'أمام المحاكم الإدارية';
 }
 
 export function getStateCouncilStageShortLabel(stage?: StateCouncilStageKey | null): string {
   if (stage === 'supreme') return 'الإدارية العليا';
-  if (stage === 'second') return 'ثاني درجة';
-  return 'أول درجة';
+  if (stage === 'second') return 'القضاء الإداري';
+  return 'المحاكم الإدارية';
 }
 
 export function getStateCouncilStageTracks(
@@ -349,7 +355,16 @@ export function getStateCouncilStageKind(
   if (courtStr.includes('الإدارية العليا') || courtStr.includes('الادارية العليا') || courtStr.includes('نقض') || subjectStr.includes('الإدارية العليا')) {
     return 'supreme';
   }
-  if (courtStr.includes('ثاني درجة') || courtStr.includes('استئناف') || subjectStr.includes('ثاني درجة') || subjectStr.includes('استئناف')) {
+  if (
+    courtStr.includes('القضاء الإداري') ||
+    courtStr.includes('القضاء الاداري') ||
+    courtStr.includes('ثاني درجة') ||
+    courtStr.includes('استئناف') ||
+    subjectStr.includes('القضاء الإداري') ||
+    subjectStr.includes('القضاء الاداري') ||
+    subjectStr.includes('ثاني درجة') ||
+    subjectStr.includes('استئناف')
+  ) {
     return 'second';
   }
   return scTrack ? 'first' : undefined;
@@ -1251,7 +1266,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
     });
   }
 
-  // 4.5. State Council Dual Independent Sessions across all 3 litigation stages (قضايا مجلس الدولة فقط)
+  // 4.5. State Council Dual Independent Sessions across the 3 court divisions (قضايا مجلس الدولة فقط)
   if (c.type === 'مجلس الدولة' && c.stateCouncilSessions) {
     const scOpponentDisplay = c.opponent?.name ||
       (c.opponentsList && c.opponentsList.length > 0 ? c.opponentsList.map(o => o?.name).filter(Boolean).join('، ') : 'الخصم');
@@ -1266,23 +1281,23 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
     }[] = [
       {
         stage: 'first',
-        stageLabel: 'أول درجة',
+        stageLabel: 'أمام المحاكم الإدارية',
         caseNumber: c.caseNumberFirstInstance || 'غير محدد',
         caseYear: c.caseYearFirstInstance || '',
-        court: c.courtFirstInstance || c.court || 'مجلس الدولة',
+        court: c.courtFirstInstance || 'المحاكم الإدارية',
         defaultCircuit: c.circuitFirstInstance || c.circuit || 'غير محدد'
       },
       {
         stage: 'second',
-        stageLabel: 'ثاني درجة',
+        stageLabel: 'أمام محكمة القضاء الإداري',
         caseNumber: c.caseNumberSecondInstance || c.caseNumberFirstInstance || 'غير محدد',
         caseYear: c.caseYearSecondInstance || c.caseYearFirstInstance || '',
-        court: c.courtSecondInstance || c.court || 'محكمة ثاني درجة - مجلس الدولة',
+        court: c.courtSecondInstance || 'محكمة القضاء الإداري',
         defaultCircuit: c.circuitSecondInstance || c.circuit || 'غير محدد'
       },
       {
         stage: 'supreme',
-        stageLabel: 'الطعن أمام المحكمة الإدارية العليا',
+        stageLabel: 'أمام المحكمة الإدارية العليا',
         caseNumber: c.cassationNumber || c.caseNumberSecondInstance || c.caseNumberFirstInstance || 'غير محدد',
         caseYear: c.cassationYear || c.caseYearSecondInstance || c.caseYearFirstInstance || '',
         court: c.courtCassation || 'المحكمة الإدارية العليا',
@@ -1317,7 +1332,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
             type: c.type,
             date: normCommDate,
             time: comm.time || '09:00',
-            subject: stage === 'first' ? 'جلسة هيئة مفوضي الدولة' : `جلسة هيئة مفوضي الدولة (${stageLabel})`,
+            subject: `جلسة هيئة مفوضي الدولة (${stageLabel})`,
             status: 'pending',
             sessionType: 'جلسة هيئة مفوضي الدولة',
             stateCouncilTrack: 'commissioners',
@@ -1353,7 +1368,7 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
             type: c.type,
             date: normScCourtDate,
             time: scCourt.time || '09:00',
-            subject: stage === 'first' ? 'جلسة المحكمة - مجلس الدولة' : `جلسة المحكمة (${stageLabel})`,
+            subject: `جلسة المحكمة (${stageLabel})`,
             status: 'pending',
             sessionType: 'جلسة المحكمة',
             stateCouncilTrack: 'court',

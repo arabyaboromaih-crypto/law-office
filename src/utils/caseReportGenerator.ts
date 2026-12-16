@@ -197,38 +197,38 @@ export function buildLitigationTimeline(
     }
   }
 
-  // 5. Stage 5: Second Instance / Appeal (الاستئناف أو ثاني درجة لمجلس الدولة - إن وجد)
+  // 5. Stage 5: Second Instance / Administrative Justice Court
   if (c.caseNumberSecondInstance) {
     const isSC = c.type === 'مجلس الدولة';
     stages.push({
       stepNumber: stepCounter++,
       title: isSC
-        ? `دعوى ثاني درجة رقم (${c.caseNumberSecondInstance} لسنة ${c.caseYearSecondInstance || ''})`
+        ? `دعوى أمام محكمة القضاء الإداري رقم (${c.caseNumberSecondInstance} لسنة ${c.caseYearSecondInstance || ''})`
         : `الطعن بالاستئناف رقم (${c.caseNumberSecondInstance} لسنة ${c.caseYearSecondInstance || ''})`,
       date: openingDate,
       status: 'تم',
       badgeColor: 'green',
       icon: '⚖️',
-      category: isSC ? 'ثاني درجة' : 'الاستئناف',
+      category: isSC ? 'أمام محكمة القضاء الإداري' : 'الاستئناف',
       description: isSC
-        ? `مقيد أمام: ${c.courtSecondInstance || 'محكمة ثاني درجة - مجلس الدولة'} - الدائرة (${c.circuitSecondInstance || 'المختصة'}).`
+        ? `مقيد أمام: ${c.courtSecondInstance || 'محكمة القضاء الإداري'} - الدائرة (${c.circuitSecondInstance || 'المختصة'}).`
         : `مقيد أمام محكمة استئناف: ${c.courtSecondInstance || 'الاستئناف العالي'} - الدائرة (${c.circuitSecondInstance || 'المختصة'}).`
     });
   }
 
-  // 6. Stage 6: Cassation / Supreme Administrative Court (النقض أو المحكمة الإدارية العليا - إن وجد)
+  // 6. Stage 6: Cassation / Supreme Administrative Court
   if (c.cassationNumber) {
     const isSC = c.type === 'مجلس الدولة';
     stages.push({
       stepNumber: stepCounter++,
       title: isSC
-        ? `الطعن أمام المحكمة الإدارية العليا رقم (${c.cassationNumber} لسنة ${c.cassationYear || ''})`
+        ? `دعوى أمام المحكمة الإدارية العليا رقم (${c.cassationNumber} لسنة ${c.cassationYear || ''})`
         : `الطعن بالنقض رقم (${c.cassationNumber} لسنة ${c.cassationYear || ''})`,
       date: openingDate,
       status: 'تم',
       badgeColor: 'green',
       icon: '🏛️',
-      category: isSC ? 'الطعن أمام المحكمة الإدارية العليا' : 'النقض',
+      category: isSC ? 'أمام المحكمة الإدارية العليا' : 'النقض',
       description: isSC
         ? `مقيد أمام ${c.courtCassation || 'المحكمة الإدارية العليا'} - الدائرة (${c.circuitCassation || 'المختصة'}).`
         : `مقيد أمام محكمة النقض - الدائرة (${c.circuitCassation || 'الجنائية/المدنية'}).`

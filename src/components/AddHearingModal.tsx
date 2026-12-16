@@ -215,13 +215,13 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
       nextStage === 'supreme'
         ? (target.courtCassation || 'المحكمة الإدارية العليا')
         : nextStage === 'second'
-        ? (target.courtSecondInstance || 'محكمة ثاني درجة - مجلس الدولة')
-        : (target.courtFirstInstance || target.court || 'محكمة القضاء الإداري - مجلس الدولة');
+        ? (target.courtSecondInstance || 'محكمة القضاء الإداري')
+        : (target.courtFirstInstance || target.court || 'المحاكم الإدارية');
     const stageCircuitFallback =
       nextStage === 'supreme'
-        ? (target.circuitCassation || 'دائرة الإدارية العليا')
+        ? (target.circuitCassation || 'دائرة المحكمة الإدارية العليا')
         : nextStage === 'second'
-        ? (target.circuitSecondInstance || 'دائرة ثاني درجة')
+        ? (target.circuitSecondInstance || 'دائرة القضاء الإداري')
         : (target.circuitFirstInstance || target.circuit || 'الدائرة المختصة');
     const stageVenueFallback =
       nextStage === 'supreme'
@@ -363,8 +363,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         scStage === 'supreme'
           ? (targetCase.courtCassation || 'المحكمة الإدارية العليا')
           : scStage === 'second'
-          ? (targetCase.courtSecondInstance || 'محكمة ثاني درجة - مجلس الدولة')
-          : (targetCase.courtFirstInstance || targetCase.court || 'محكمة القضاء الإداري - مجلس الدولة');
+          ? (targetCase.courtSecondInstance || 'محكمة القضاء الإداري')
+          : (targetCase.courtFirstInstance || targetCase.court || 'المحاكم الإدارية');
 
       const newSess: HearingSession = {
         id: sessionId,
@@ -783,21 +783,21 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
               </div>
             )}
 
-            {/* مسار جلسة مجلس الدولة ومرحلة التقاضي ومقر الانعقاد (حصرياً لقضايا مجلس الدولة عند إضافة جلسة عادية/محكمة) */}
+            {/* مسار جلسة مجلس الدولة وتصنيف المحكمة ومقر الانعقاد (حصرياً لقضايا مجلس الدولة عند إضافة جلسة عادية/محكمة) */}
             {targetCase?.type === 'مجلس الدولة' && (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') && (
               <div className="bg-[#0E1D33] border-2 border-teal-500/40 rounded-2xl p-4 space-y-3.5 shadow-md animate-fadeIn">
                 <div className="flex items-center justify-between gap-2 text-teal-300 font-black text-xs sm:text-sm">
-                  <span>بيانات جلسات دعوى مجلس الدولة — تحديد المرحلة والمسار</span>
+                  <span>بيانات جلسات دعوى مجلس الدولة — تحديد القسم الرئيسي والفرعي</span>
                 </div>
 
-                {/* تحديد مرحلة التقاضي داخل مجلس الدولة */}
+                {/* تحديد القسم الرئيسي داخل مجلس الدولة */}
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-black text-amber-300">مرحلة التقاضي</label>
+                  <label className="block text-[11px] font-black text-amber-300">القسم الرئيسي (تصنيف المحكمة)</label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {([
-                      { key: 'first' as StateCouncilStageKey, label: 'مرحلة أول درجة' },
-                      { key: 'second' as StateCouncilStageKey, label: 'مرحلة ثاني درجة' },
-                      { key: 'supreme' as StateCouncilStageKey, label: 'الطعن أمام المحكمة الإدارية العليا' }
+                      { key: 'first' as StateCouncilStageKey, label: '١. أمام المحاكم الإدارية' },
+                      { key: 'second' as StateCouncilStageKey, label: '٢. أمام محكمة القضاء الإداري' },
+                      { key: 'supreme' as StateCouncilStageKey, label: '٣. أمام المحكمة الإدارية العليا' }
                     ]).map((st) => (
                       <button
                         key={st.key}
