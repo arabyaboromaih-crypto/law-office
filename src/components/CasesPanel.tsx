@@ -393,6 +393,15 @@ export default function CasesPanel({
 
   const [caseType, setCaseType] = useState<CaseType>('جنح');
   const [customCaseType, setCustomCaseType] = useState('');
+  // State Council dual independent sessions (قضايا مجلس الدولة فقط)
+  const [scCommDate, setScCommDate] = useState('');
+  const [scCommTime, setScCommTime] = useState('09:00');
+  const [scCommCircuit, setScCommCircuit] = useState('');
+  const [scCommVenue, setScCommVenue] = useState('');
+  const [scCourtDate, setScCourtDate] = useState('');
+  const [scCourtTime, setScCourtTime] = useState('09:00');
+  const [scCourtCircuit, setScCourtCircuit] = useState('');
+  const [scCourtVenue, setScCourtVenue] = useState('');
   const [court, setCourt] = useState('');
   const [circuit, setCircuit] = useState('');
   const [noHearingSpecified, setNoHearingSpecified] = useState(false);
@@ -1131,6 +1140,14 @@ export default function CasesPanel({
     showCassationSection,
     caseType,
     customCaseType,
+    scCommDate,
+    scCommTime,
+    scCommCircuit,
+    scCommVenue,
+    scCourtDate,
+    scCourtTime,
+    scCourtCircuit,
+    scCourtVenue,
     noHearingSpecified1st,
     nextHearing1st,
     nextHearingTime1st,
@@ -1190,6 +1207,12 @@ export default function CasesPanel({
       (d.circuit1st || '').trim() ||
       (d.court2nd || '').trim() ||
       (d.courtCass || '').trim() ||
+      (d.scCommDate || '').trim() ||
+      (d.scCommCircuit || '').trim() ||
+      (d.scCommVenue || '').trim() ||
+      (d.scCourtDate || '').trim() ||
+      (d.scCourtCircuit || '').trim() ||
+      (d.scCourtVenue || '').trim() ||
       (d.nextHearing1st || '').trim() ||
       (d.nextHearing2nd || '').trim() ||
       (d.nextHearingCass || '').trim() ||
@@ -1267,6 +1290,14 @@ export default function CasesPanel({
     setShowCassationSection(false);
     setCaseType('جنح');
     setCustomCaseType('');
+    setScCommDate('');
+    setScCommTime('09:00');
+    setScCommCircuit('');
+    setScCommVenue('');
+    setScCourtDate('');
+    setScCourtTime('09:00');
+    setScCourtCircuit('');
+    setScCourtVenue('');
     setCourt('');
     setCircuit('');
     setNoHearingSpecified(false);
@@ -1385,6 +1416,14 @@ export default function CasesPanel({
           setShowCassationSection(Boolean(d.showCassationSection));
           setCaseType((d.caseType || 'جنح') as CaseType);
           setCustomCaseType(d.customCaseType || '');
+          setScCommDate(d.scCommDate || '');
+          setScCommTime(d.scCommTime || '09:00');
+          setScCommCircuit(d.scCommCircuit || '');
+          setScCommVenue(d.scCommVenue || '');
+          setScCourtDate(d.scCourtDate || '');
+          setScCourtTime(d.scCourtTime || '09:00');
+          setScCourtCircuit(d.scCourtCircuit || '');
+          setScCourtVenue(d.scCourtVenue || '');
           setNoHearingSpecified1st(Boolean(d.noHearingSpecified1st));
           setNextHearing1st(d.nextHearing1st || '');
           setNextHearingTime1st(d.nextHearingTime1st || '09:00');
@@ -1478,6 +1517,16 @@ export default function CasesPanel({
       setCaseType('أخرى');
       setCustomCaseType(c.type || '');
     }
+    const scComm = c.type === 'مجلس الدولة' ? c.stateCouncilSessions?.commissioners : undefined;
+    const scCourt = c.type === 'مجلس الدولة' ? c.stateCouncilSessions?.court : undefined;
+    setScCommDate(scComm?.date || '');
+    setScCommTime(scComm?.time || '09:00');
+    setScCommCircuit(scComm?.circuit || '');
+    setScCommVenue(scComm?.venue || '');
+    setScCourtDate(scCourt?.date || '');
+    setScCourtTime(scCourt?.time || '09:00');
+    setScCourtCircuit(scCourt?.circuit || '');
+    setScCourtVenue(scCourt?.venue || '');
     setCourt(c.court);
     setCircuit(c.circuit);
     const isNoHearing = !c.nextHearingDate || !!c.noUpcomingHearing;
@@ -1840,8 +1889,8 @@ export default function CasesPanel({
         primaryCourt = investigationAuthority || court1st || 'جهة التحقيق / النيابة العامة';
         primaryCircuit = 'غرفة المشورة / النيابة';
       } else {
-        primaryCourt = court1st || court || 'محكمة أول درجة';
-        primaryCircuit = circuit1st || circuit || 'الدائرة المختصة';
+        primaryCourt = court1st || court || (actualCaseType === 'مجلس الدولة' ? 'مجلس الدولة' : 'محكمة أول درجة');
+        primaryCircuit = circuit1st || (actualCaseType === 'مجلس الدولة' ? (scCourtCircuit.trim() || scCommCircuit.trim()) : '') || circuit || 'الدائرة المختصة';
       }
 
       // Build Expert Referral object if enabled
@@ -1920,8 +1969,63 @@ export default function CasesPanel({
         activeStatus = 'قيد التحقيق';
       }
 
+      const resolvedCaseId = currentCaseId || (editingCase ? editingCase.id : `case-${Date.now()}`);
+
+      // Build independent State Council sessions payload ONLY when actualCaseType === 'مجلس الدولة'
+      let stateCouncilSessionsPayload: Case['stateCouncilSessions'] | undefined = undefined;
+      if (actualCaseType === 'مجلس الدولة') {
+        const commDateTrim = scCommDate.trim();
+        const commCircuitTrim = scCommCircuit.trim();
+        const commVenueTrim = scCommVenue.trim();
+        const courtDateTrim = scCourtDate.trim();
+        const courtCircuitTrim = scCourtCircuit.trim();
+        const courtVenueTrim = scCourtVenue.trim();
+
+        const hasCommData = !!(commDateTrim || commCircuitTrim || commVenueTrim);
+        const hasCourtData = !!(courtDateTrim || courtCircuitTrim || courtVenueTrim);
+
+        if (hasCommData || hasCourtData) {
+          stateCouncilSessionsPayload = {};
+          if (hasCommData) {
+            stateCouncilSessionsPayload.commissioners = {
+              ...(commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : {}),
+              ...(commCircuitTrim ? { circuit: commCircuitTrim } : {}),
+              ...(commVenueTrim ? { venue: commVenueTrim } : {}),
+              ...(commDateTrim ? {
+                sessionId: editingCase?.stateCouncilSessions?.commissioners?.sessionId || `session-sc-comm-${resolvedCaseId}`
+              } : {})
+            };
+          }
+          if (hasCourtData) {
+            stateCouncilSessionsPayload.court = {
+              ...(courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : {}),
+              ...(courtCircuitTrim ? { circuit: courtCircuitTrim } : {}),
+              ...(courtVenueTrim ? { venue: courtVenueTrim } : {}),
+              ...(courtDateTrim ? {
+                sessionId: editingCase?.stateCouncilSessions?.court?.sessionId || `session-sc-court-${resolvedCaseId}`
+              } : {})
+            };
+          }
+        }
+
+        // If general/first-instance hearing date wasn't explicitly set, reflect the closest State Council track date
+        if (!activeNextHearing && !activeNoHearing) {
+          const trackCandidates = [
+            commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : null,
+            courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : null
+          ].filter(Boolean) as { date: string; time: string }[];
+          if (trackCandidates.length > 0) {
+            const todayStr = new Date().toISOString().split('T')[0];
+            trackCandidates.sort((a, b) => a.date.localeCompare(b.date));
+            const closest = trackCandidates.find(t => t.date >= todayStr) || trackCandidates[0];
+            activeNextHearing = closest.date;
+            activeNextHearingTime = closest.time;
+          }
+        }
+      }
+
       const caseData: Case = {
-        id: currentCaseId || (editingCase ? editingCase.id : `case-${Date.now()}`),
+        id: resolvedCaseId,
         officeFileNo: officeFileNo || undefined,
         caseNumberFirstInstance: finalCaseNo1st,
         caseYearFirstInstance: finalCaseYear1st,
@@ -1958,6 +2062,7 @@ export default function CasesPanel({
         noHearingSpecifiedCassation: noHearingSpecifiedCass,
         statusCassation: finalStatusCass,
         enforcementNoCassation: finalEnforcementNoCass,
+        stateCouncilSessions: stateCouncilSessionsPayload,
         type: actualCaseType,
         court: primaryCourt,
         circuit: primaryCircuit,
@@ -4524,6 +4629,125 @@ export default function CasesPanel({
                   </div>
                 )}
               </FormCard>
+
+              {/* قسم بيانات جلسات الدعوى التلقائي لقضايا مجلس الدولة فقط */}
+              {caseType === 'مجلس الدولة' && (
+                <FormCard title="بيانات جلسات الدعوى" icon={Scale}>
+                  <div className="space-y-4">
+                    <p className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 leading-relaxed">
+                      يتضمن هذا القسم مسارين مستقلين لمتابعة جلسات مجلس الدولة، ويمكنك تسجيل أيٍّ منهما أو كليهما حسب مرحلة الدعوى دون اشتراط تعبئة المسار الآخر.
+                    </p>
+
+                    {/* المسار الأول: جلسة هيئة مفوضي الدولة */}
+                    <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">
+                            ١
+                          </span>
+                          <h4 className="text-xs sm:text-sm font-bold text-teal-950">
+                            جلسة هيئة مفوضي الدولة
+                          </h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">
+                          مسار مستقل • اختياري
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input
+                            type="date"
+                            value={scCommDate}
+                            onChange={(e) => setScCommDate(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input
+                            type="time"
+                            value={scCommTime}
+                            onChange={(e) => setScCommTime(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input
+                            type="text"
+                            placeholder="مثال: الدائرة الأولى مفوضين"
+                            value={scCommCircuit}
+                            onChange={(e) => setScCommCircuit(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input
+                            type="text"
+                            placeholder="مثال: مبنى مجلس الدولة بالدقي"
+                            value={scCommVenue}
+                            onChange={(e) => setScCommVenue(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                      </div>
+                    </div>
+
+                    {/* المسار الثاني: جلسة المحكمة */}
+                    <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">
+                            ٢
+                          </span>
+                          <h4 className="text-xs sm:text-sm font-bold text-sky-950">
+                            جلسة المحكمة
+                          </h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">
+                          مسار مستقل • اختياري
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input
+                            type="date"
+                            value={scCourtDate}
+                            onChange={(e) => setScCourtDate(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input
+                            type="time"
+                            value={scCourtTime}
+                            onChange={(e) => setScCourtTime(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input
+                            type="text"
+                            placeholder="مثال: الدائرة الثانية قضاء إداري"
+                            value={scCourtCircuit}
+                            onChange={(e) => setScCourtCircuit(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input
+                            type="text"
+                            placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية"
+                            value={scCourtVenue}
+                            onChange={(e) => setScCourtVenue(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                      </div>
+                    </div>
+                  </div>
+                </FormCard>
+              )}
 
               {/* First Instance Card */}
               <FormCard title="أولاً: مرحلة أول درجة" icon={Gavel}>

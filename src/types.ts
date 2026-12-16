@@ -207,6 +207,7 @@ export interface ExpertSession {
   location: string;
   decisionOrAction: string;
   nextSessionDate?: string;
+  nextSessionTime?: string;
   status: 'pending' | 'completed' | 'postponed' | string;
   notes?: string;
   createdByName?: string;
@@ -441,8 +442,27 @@ export interface Case {
   archiveReason?: 'صدر حكم نهائي' | 'تم التنفيذ' | 'الصلح' | 'التنازل' | 'حفظ الأوراق' | 'بناءً على طلب المدير' | string;
   archiveNotes?: string;
 
+  // Dismissed auto-generated session keys (prevents auto-sync resurrection after permanent deletion)
+  dismissedAutoSessionKeys?: string[];
+
+  // State Council dual independent sessions (قضايا مجلس الدولة فقط)
+  stateCouncilSessions?: StateCouncilSessionsInfo;
+
   // Lawyer assignment
   assignedLawyerId?: string;
+}
+
+export interface StateCouncilTrackSessionData {
+  date?: string;
+  time?: string;
+  circuit?: string;
+  venue?: string;
+  sessionId?: string;
+}
+
+export interface StateCouncilSessionsInfo {
+  commissioners?: StateCouncilTrackSessionData;
+  court?: StateCouncilTrackSessionData;
 }
 
 export interface PaymentReceipt {
@@ -515,7 +535,14 @@ export interface Company {
   archiveNotes?: string;
 }
 
-export type HearingSessionType = 'جلسة محكمة' | 'جلسة عادية' | 'جلسة تجديد حبس' | 'جلسة خبراء' | string;
+export type HearingSessionType =
+  | 'جلسة محكمة'
+  | 'جلسة عادية'
+  | 'جلسة تجديد حبس'
+  | 'جلسة خبراء'
+  | 'جلسة هيئة مفوضي الدولة'
+  | 'جلسة المحكمة'
+  | string;
 
 export interface HearingSession {
   id: string;
@@ -526,12 +553,14 @@ export interface HearingSession {
   opponentName: string;
   court: string;
   circuit: string;
+  venue?: string; // مقر الانعقاد
   type: CaseType;
   date: string; // YYYY-MM-DD
   time: string; // HH:MM
   subject: string; // موضوع الجلسة
   status: 'pending' | 'completed' | 'postponed'; // لم تبدأ، تمت، مؤجلة
-  sessionType?: HearingSessionType; // نوع الجلسة (جلسة عادية، جلسة تجديد حبس، جلسة خبراء)
+  sessionType?: HearingSessionType; // نوع الجلسة (جلسة عادية، جلسة تجديد حبس، جلسة خبراء، جلسة هيئة مفوضي الدولة، جلسة المحكمة)
+  stateCouncilTrack?: 'commissioners' | 'court'; // مسار جلسات مجلس الدولة المستقل
   assignedLawyerId?: string;
   assignedLawyerName?: string;
   notes?: string;
@@ -539,6 +568,7 @@ export interface HearingSession {
   // Outcome details
   decision?: string; // قرار المحكمة
   nextHearingDate?: string;
+  nextHearingTime?: string;
   nextHearingCircuit?: string; // الدائرة للجلسة القادمة
   nextHearingSubject?: string; // موضوع الجلسة القادمة
   whatHappened?: string; // ما تم في الجلسة
@@ -1339,7 +1369,20 @@ export type ServiceTicketStatus =
   | 'تم الحجز'
   | 'تم التنفيذ'
   | 'مؤجلة'
+  | 'تم التأجيل'
   | 'ملغاة';
+
+export interface ServiceTicketPostponementRecord {
+  id: string;
+  previousDate: string; // الموعد السابق قبل التأجيل (YYYY-MM-DD أو غير محدد)
+  previousTime?: string;
+  newDate: string;      // الموعد الجديد للتنفيذ (YYYY-MM-DD)
+  newTime?: string;
+  postponedAt: string;  // وقت تسجيل التأجيل
+  postponedById?: string;
+  postponedByName?: string;
+  reason?: string;
+}
 
 export interface ServiceTicketAttachment {
   id: string;
@@ -1373,6 +1416,10 @@ export interface ServiceTicket {
   linkedEntitySubLabel?: string;
   executionDate?: string;
   executionTime?: string;
+  executedDate?: string; // تاريخ إثبات التنفيذ الفعلي (YYYY-MM-DD)
+  executedAt?: string;   // طابع زمني لإثبات التنفيذ
+  previousExecutionDate?: string; // الموعد السابق/الأصلي المحفوظ عند التأجيل
+  postponementHistory?: ServiceTicketPostponementRecord[]; // سجل المواعيد السابقة والتأجيلات
   competentAuthority: string;
   details: string;
   assigneeId: string;

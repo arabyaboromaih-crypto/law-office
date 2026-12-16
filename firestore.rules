@@ -211,13 +211,17 @@ service cloud.firestore {
         && data.ticketType is string && data.ticketType.size() > 0 && data.ticketType.size() <= 200
         && (!('customTicketType' in data) || (data.customTicketType is string && data.customTicketType.size() <= 200))
         && data.title is string && data.title.size() > 0 && data.title.size() <= 400
-        && data.status in ['جديدة', 'قيد التنفيذ', 'تم الحجز', 'تم التنفيذ', 'مؤجلة', 'ملغاة']
+        && data.status in ['جديدة', 'قيد التنفيذ', 'تم الحجز', 'تم التنفيذ', 'مؤجلة', 'تم التأجيل', 'ملغاة']
         && (!('linkedEntityType' in data) || data.linkedEntityType in ['case', 'client', 'company', ''])
         && (!('linkedEntityId' in data) || (data.linkedEntityId is string && data.linkedEntityId.size() <= 150))
         && (!('linkedEntityName' in data) || (data.linkedEntityName is string && data.linkedEntityName.size() <= 400))
         && (!('linkedEntitySubLabel' in data) || (data.linkedEntitySubLabel is string && data.linkedEntitySubLabel.size() <= 400))
         && (!('executionDate' in data) || (data.executionDate is string && data.executionDate.size() <= 30))
         && (!('executionTime' in data) || (data.executionTime is string && data.executionTime.size() <= 20))
+        && (!('executedDate' in data) || (data.executedDate is string && data.executedDate.size() <= 30))
+        && (!('executedAt' in data) || (data.executedAt is string && data.executedAt.size() <= 80))
+        && (!('previousExecutionDate' in data) || (data.previousExecutionDate is string && data.previousExecutionDate.size() <= 30))
+        && (!('postponementHistory' in data) || (data.postponementHistory is list && data.postponementHistory.size() <= 100))
         && (!('competentAuthority' in data) || (data.competentAuthority is string && data.competentAuthority.size() <= 300))
         && (!('details' in data) || (data.details is string && data.details.size() <= 5000))
         && (!('assigneeId' in data) || (data.assigneeId is string && data.assigneeId.size() <= 150))

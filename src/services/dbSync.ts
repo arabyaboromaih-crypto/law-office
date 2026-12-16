@@ -14,13 +14,15 @@ import {
   getDocsFromServer,
   runTransaction,
   query,
-  where
+  where,
+  FieldValue
 } from "firebase/firestore";
 import type {
   AgendaTicket,
   AgendaTicketStatus,
   AuditLog,
   Client,
+  HearingSession,
   RequestNoticeAttachment,
   RequestNoticeProcedureType,
   RequestNoticeRecord,
@@ -29,7 +31,10 @@ import type {
   ServiceTicketStatus,
   ServiceTicketTypeOption
 } from "../types";
-import { normalizeServiceTicketDate } from "../utils/agendaServiceTicketsSync";
+import {
+  normalizeServiceTicketDate,
+  sanitizeServiceTicketPostponementHistory
+} from "../utils/agendaServiceTicketsSync";
 
 export enum OperationType {
   CREATE = "create",
@@ -152,6 +157,9 @@ export function sanitizeForFirestore<T>(data: T): T {
   if (data === null || typeof data !== 'object') {
     return data;
   }
+  if (data instanceof FieldValue || typeof (data as any)._methodName === 'string') {
+    return data;
+  }
   if (Array.isArray(data)) {
     return data
       .filter(item => item !== undefined)
@@ -254,6 +262,54 @@ export async function updateFirestoreDoc(collectionName: string, docId: string, 
     await setDoc(docRef, sanitized, { merge: true });
   } catch (error) {
     console.error(`Firestore update error for ${path}:`, error);
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+// Save and verify a HearingSession in Firestore using its stable ID (full document replacement + server read-back)
+export async function saveSessionDoc(session: HearingSession): Promise<HearingSession> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('تعذر حفظ تعديلات الجلسة: لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال بالشبكة والمحاولة مرة أخرى.');
+  }
+  if (!session || !session.id) {
+    throw new Error('معرّف الجلسة غير صالح أو مفقود.');
+  }
+
+  const docId = String(session.id).trim();
+  const path = `sessions/${docId}`;
+  const docRef = doc(db, 'sessions', docId);
+  const sanitized = sanitizeForFirestore({ ...session, id: docId }) as HearingSession;
+
+  try {
+    // Full overwrite preserves the exact stable doc ID while cleanly removing cleared optional fields
+    await setDoc(docRef, sanitized);
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const serverSnap = await getDocFromServer(docRef);
+      if (!serverSnap.exists()) {
+        throw new Error('لم يتم تأكيد وجود سجل الجلسة في قاعدة البيانات بعد الحفظ.');
+      }
+      const serverData = { id: serverSnap.id, ...(serverSnap.data() as any) } as HearingSession;
+      if (
+        serverData.date !== sanitized.date ||
+        serverData.time !== sanitized.time ||
+        (sanitized.court || '') !== (serverData.court || '') ||
+        (sanitized.circuit || '') !== (serverData.circuit || '')
+      ) {
+        await setDoc(docRef, sanitized);
+        const recheckSnap = await getDocFromServer(docRef);
+        if (!recheckSnap.exists()) {
+          throw new Error('لم يتم تأكيد تطابق تعديلات الجلسة على الخادم.');
+        }
+        return { id: recheckSnap.id, ...(recheckSnap.data() as any) } as HearingSession;
+      }
+      return serverData;
+    }
+
+    return sanitized;
+  } catch (error) {
+    console.error(`Firestore session save error for ${path}:`, error);
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw error;
   }
@@ -1646,6 +1702,7 @@ const VALID_SERVICE_TICKET_STATUSES: ServiceTicketStatus[] = [
   'تم الحجز',
   'تم التنفيذ',
   'مؤجلة',
+  'تم التأجيل',
   'ملغاة'
 ];
 
@@ -1774,6 +1831,33 @@ export async function saveServiceTicketDoc(
       ? ticket.linkedEntityType
       : '';
 
+  const rawPostponementHistory =
+    ticket.postponementHistory !== undefined
+      ? ticket.postponementHistory
+      : options.isEdit && existingById?.postponementHistory
+      ? existingById.postponementHistory
+      : [];
+  const sanitizedPostponementHistory = sanitizeServiceTicketPostponementHistory(rawPostponementHistory);
+
+  const resolvedExecutedDate =
+    ticket.executedDate !== undefined
+      ? normalizeServiceTicketDate(ticket.executedDate)
+      : options.isEdit && existingById?.executedDate
+      ? normalizeServiceTicketDate(existingById.executedDate)
+      : '';
+  const resolvedExecutedAt =
+    ticket.executedAt !== undefined
+      ? String(ticket.executedAt || '').trim()
+      : options.isEdit && existingById?.executedAt
+      ? String(existingById.executedAt || '').trim()
+      : '';
+  const resolvedPreviousExecutionDate =
+    ticket.previousExecutionDate !== undefined
+      ? normalizeServiceTicketDate(ticket.previousExecutionDate)
+      : options.isEdit && existingById?.previousExecutionDate
+      ? normalizeServiceTicketDate(existingById.previousExecutionDate)
+      : '';
+
   const sanitized = sanitizeForFirestore({
     ...ticket,
     ticketNumber: String(ticket.ticketNumber || '').trim(),
@@ -1787,6 +1871,10 @@ export async function saveServiceTicketDoc(
     linkedEntitySubLabel: normalizedLinkedType ? String(ticket.linkedEntitySubLabel || '').trim() : '',
     executionDate: normalizeServiceTicketDate(ticket.executionDate),
     executionTime: String(ticket.executionTime || '').trim(),
+    executedDate: resolvedExecutedDate,
+    executedAt: resolvedExecutedAt,
+    previousExecutionDate: resolvedPreviousExecutionDate,
+    postponementHistory: sanitizedPostponementHistory,
     competentAuthority: String(ticket.competentAuthority || '').trim(),
     details: String(ticket.details || '').trim(),
     assigneeId: String(ticket.assigneeId || '').trim(),

@@ -11,25 +11,32 @@ import {
 } from '../types';
 import { uploadToR2, getProxiedUrl } from '../utils/fileStorage';
 import { useBackHandler } from '../utils/navigationManager';
-import { normalizeHearingDate } from '../utils/hearingSync';
+import { normalizeHearingDate, normalizeTimeTo24Hour, formatSessionTimeDisplay } from '../utils/hearingSync';
 import { recordUserActivity } from '../utils/activityLogger';
+import { DeleteSessionPasswordModal } from './DeleteSessionPasswordModal';
 
 interface ExpertReferralPanelProps {
   localCase: Case;
   currentUser: AppUser;
   users: AppUser[];
+  caseSessions?: HearingSession[];
   onUpdateCase: (updated: Case) => Promise<void> | void;
   logAction: (action: string, details: string) => Promise<void> | void;
+  onAddSession?: (session: HearingSession) => Promise<void> | void;
   onUpdateSession?: (session: HearingSession) => Promise<void> | void;
+  onDeleteSession?: (sessionId: string) => Promise<void> | void;
 }
 
 export default function ExpertReferralPanel({
   localCase,
   currentUser,
   users,
+  caseSessions = [],
   onUpdateCase,
   logAction,
-  onUpdateSession
+  onAddSession,
+  onUpdateSession,
+  onDeleteSession
 }: ExpertReferralPanelProps) {
   const expertData: ExpertReferralInfo = localCase.expertReferral || {
     isReferred: true,
@@ -46,6 +53,7 @@ export default function ExpertReferralPanel({
   const [showReturnToCourtConfirm, setShowReturnToCourtConfirm] = useState(false);
   const [returnNotes, setReturnNotes] = useState('');
   const [showReturnToExpertConfirm, setShowReturnToExpertConfirm] = useState(false);
+  const [pendingDeleteExpertSession, setPendingDeleteExpertSession] = useState<ExpertSession | null>(null);
 
   useBackHandler(showEditInfoModal, () => setShowEditInfoModal(false));
   useBackHandler(showSessionModal, () => setShowSessionModal(false));
@@ -55,8 +63,10 @@ export default function ExpertReferralPanel({
   useBackHandler(showReportModal, () => setShowReportModal(false));
   useBackHandler(showReturnToCourtConfirm, () => setShowReturnToCourtConfirm(false));
   useBackHandler(showReturnToExpertConfirm, () => setShowReturnToExpertConfirm(false));
+  useBackHandler(!!pendingDeleteExpertSession, () => setPendingDeleteExpertSession(null));
   const [reopenReason, setReopenReason] = useState('');
   const [uploadingDocId, setUploadingDocId] = useState<string | null>(null);
+  const [isSavingSession, setIsSavingSession] = useState(false);
 
   // Edit Referral Info Form State
   const [infoForm, setInfoForm] = useState({
@@ -79,15 +89,17 @@ export default function ExpertReferralPanel({
     location: string;
     decisionOrAction: string;
     nextSessionDate: string;
+    nextSessionTime: string;
     status: string;
     notes: string;
   }>({
     date: new Date().toISOString().split('T')[0],
     time: '10:00',
     sessionType: 'مناقشة',
-    location: 'مكتب الخبراء',
+    location: (expertData.expertOffice || '').trim(),
     decisionOrAction: '',
     nextSessionDate: '',
+    nextSessionTime: '10:00',
     status: 'pending',
     notes: ''
   });
@@ -166,6 +178,7 @@ export default function ExpertReferralPanel({
   // Handler: Add / Edit Session
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingSession) return;
     if (!sessionForm.date) {
       alert('يرجى تحديد تاريخ الجلسة.');
       return;
@@ -175,30 +188,38 @@ export default function ExpertReferralPanel({
     let actionName = '';
 
     const normDate = normalizeHearingDate(sessionForm.date);
+    const normOldDate = editingSession ? normalizeHearingDate(editingSession.date) : '';
+    const normTime = normalizeTimeTo24Hour(sessionForm.time, '10:00');
     const normNextDate = sessionForm.nextSessionDate ? normalizeHearingDate(sessionForm.nextSessionDate) : undefined;
+    const normNextTime = normNextDate ? normalizeTimeTo24Hour(sessionForm.nextSessionTime || sessionForm.time, '10:00') : undefined;
+    const resolvedLocation = sessionForm.location.trim() || (expertData.expertOffice || '').trim() || 'مكتب الخبراء';
+    let savedExpertSessionId = editingSession?.id || '';
 
     if (editingSession) {
       currentSessions = currentSessions.map(s => s.id === editingSession.id ? {
         ...s,
         date: normDate,
-        time: sessionForm.time,
+        time: normTime,
         sessionType: sessionForm.sessionType,
-        location: sessionForm.location,
+        location: resolvedLocation,
         decisionOrAction: sessionForm.decisionOrAction,
         nextSessionDate: normNextDate,
+        nextSessionTime: normNextTime,
         status: sessionForm.status,
         notes: sessionForm.notes
       } : s);
       actionName = `تعديل جلسة خبرة بتاريخ ${normDate}`;
     } else {
+      savedExpertSessionId = `exp-sess-${Date.now()}`;
       const newSess: ExpertSession = {
-        id: `exp-sess-${Date.now()}`,
+        id: savedExpertSessionId,
         date: normDate,
-        time: sessionForm.time,
+        time: normTime,
         sessionType: sessionForm.sessionType as any,
-        location: sessionForm.location,
+        location: resolvedLocation,
         decisionOrAction: sessionForm.decisionOrAction,
         nextSessionDate: normNextDate,
+        nextSessionTime: normNextTime,
         status: sessionForm.status as any,
         notes: sessionForm.notes,
         createdByName: currentUser.fullName,
@@ -215,9 +236,9 @@ export default function ExpertReferralPanel({
         currentSessions.push({
           id: `exp-sess-${localCase.id}-${normNextDate}`,
           date: normNextDate,
-          time: sessionForm.time || '10:00',
+          time: normNextTime || '10:00',
           sessionType: 'مناقشة ومتابعة',
-          location: sessionForm.location || expertData.expertOffice || 'مكتب الخبراء',
+          location: resolvedLocation || (expertData.expertOffice || '').trim() || 'مكتب الخبراء',
           decisionOrAction: '',
           nextSessionDate: undefined,
           status: 'pending',
@@ -240,29 +261,133 @@ export default function ExpertReferralPanel({
       expertReferral: updatedReferral
     };
 
-    await onUpdateCase(updatedCase);
-    await logAction('جلسات الخبراء', `${actionName} لقضية ${localCase.caseNumberFirstInstance}`);
-    setShowSessionModal(false);
-    setEditingSession(null);
+    // Match the original agenda session BEFORE updating Case so date changes update the existing stable doc ID
+    const matchedAgendaSession = caseSessions.find(s =>
+      s.expertSessionId === savedExpertSessionId ||
+      s.id === `session-expert-${localCase.id}-${savedExpertSessionId}` ||
+      (normOldDate && normalizeHearingDate(s.date) === normOldDate && (s.isExpertSession || s.sessionType === 'جلسة خبراء' || s.id.includes('expert'))) ||
+      (normalizeHearingDate(s.date) === normDate && (s.isExpertSession || s.sessionType === 'جلسة خبراء' || s.id.includes('expert')))
+    );
+    const syncedOffice = (expertData.expertOffice || '').trim() || resolvedLocation;
+
+    try {
+      setIsSavingSession(true);
+      if (editingSession && matchedAgendaSession && onUpdateSession) {
+        await onUpdateSession({
+          ...matchedAgendaSession,
+          id: matchedAgendaSession.id,
+          date: normDate,
+          time: normTime,
+          court: syncedOffice || matchedAgendaSession.court,
+          circuit: resolvedLocation,
+          expertOffice: syncedOffice || matchedAgendaSession.expertOffice,
+          expertSessionId: savedExpertSessionId || matchedAgendaSession.expertSessionId,
+          isExpertSession: true,
+          sessionType: 'جلسة خبراء',
+          decision: sessionForm.decisionOrAction.trim() || undefined,
+          nextHearingDate: normNextDate || undefined,
+          nextHearingTime: normNextTime || undefined,
+          status: (sessionForm.status as any) || matchedAgendaSession.status,
+          notes: sessionForm.notes.trim() || undefined
+        });
+        await onUpdateCase(updatedCase);
+      } else {
+        await onUpdateCase(updatedCase);
+        if (matchedAgendaSession && onUpdateSession) {
+          await onUpdateSession({
+            ...matchedAgendaSession,
+            id: matchedAgendaSession.id,
+            date: normDate,
+            time: normTime,
+            court: syncedOffice || matchedAgendaSession.court,
+            circuit: resolvedLocation,
+            expertOffice: syncedOffice || matchedAgendaSession.expertOffice,
+            expertSessionId: savedExpertSessionId || matchedAgendaSession.expertSessionId,
+            isExpertSession: true,
+            sessionType: 'جلسة خبراء',
+            decision: sessionForm.decisionOrAction.trim() || undefined,
+            nextHearingDate: normNextDate || undefined,
+            nextHearingTime: normNextTime || undefined,
+            status: (sessionForm.status as any) || matchedAgendaSession.status,
+            notes: sessionForm.notes.trim() || undefined
+          });
+        } else if (!editingSession && onAddSession) {
+          await onAddSession({
+            id: `session-expert-${localCase.id}-${savedExpertSessionId}`,
+            caseId: localCase.id,
+            caseNumber: localCase.caseNumberFirstInstance || localCase.investigationNumber || '',
+            caseYear: localCase.caseYearFirstInstance || localCase.investigationYear || '',
+            clientName: localCase.clientName,
+            opponentName: localCase.opponent?.name || 'غير محدد',
+            court: syncedOffice,
+            circuit: resolvedLocation,
+            type: localCase.type || 'مدني',
+            date: normDate,
+            time: normTime,
+            subject: `جلسة خبراء (${sessionForm.sessionType || 'مناقشة'})`,
+            status: (sessionForm.status as any) || 'pending',
+            decision: sessionForm.decisionOrAction.trim() || undefined,
+            nextHearingDate: normNextDate || undefined,
+            nextHearingTime: normNextTime || undefined,
+            notes: sessionForm.notes.trim() || undefined,
+            assignedLawyerId: localCase.assignedLawyerId,
+            assignedLawyerName: users.find(u => u.id === localCase.assignedLawyerId)?.fullName,
+            isExpertSession: true,
+            sessionType: 'جلسة خبراء',
+            expertOffice: syncedOffice || undefined,
+            expertSessionId: savedExpertSessionId
+          });
+        }
+      }
+
+      await logAction('جلسات الخبراء', `${actionName} لقضية ${localCase.caseNumberFirstInstance}`);
+      setShowSessionModal(false);
+      setEditingSession(null);
+      alert(editingSession ? 'تم حفظ تعديلات جلسة الخبير في قاعدة البيانات بنجاح' : 'تم حفظ جلسة الخبير بنجاح');
+    } catch (err: any) {
+      console.error('Failed to save expert session:', err);
+      alert(`تعذر حفظ جلسة الخبير: ${err?.message || 'حدث خطأ أثناء الحفظ في قاعدة البيانات.'}`);
+    } finally {
+      setIsSavingSession(false);
+    }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
-    if (!confirm('هل أنت تأكد من حذف هذه الجلسة من ملف الخبراء؟')) return;
+  const handleConfirmDeleteExpertSession = async () => {
+    const target = pendingDeleteExpertSession;
+    if (!target) return;
 
-    const currentSessions = (expertData.sessions || []).filter(s => s.id !== sessionId);
-    const updatedReferral: ExpertReferralInfo = {
-      ...expertData,
-      sessions: currentSessions,
-      actionLogs: appendActionLog('حذف جلسة خبرة', 'تم إلغاء وإزالة جلسة خبرة من السجل.')
-    };
+    const normTargetDate = normalizeHearingDate(target.date);
+    const matchedAgendaSession = caseSessions.find(s =>
+      s.expertSessionId === target.id ||
+      s.id === `session-expert-${localCase.id}-${target.id}` ||
+      (normTargetDate && normalizeHearingDate(s.date) === normTargetDate && (s.isExpertSession || s.sessionType === 'جلسة خبراء' || s.id.includes('expert')))
+    );
 
-    const updatedCase: Case = {
-      ...localCase,
-      expertReferral: updatedReferral
-    };
+    if (matchedAgendaSession && onDeleteSession) {
+      await onDeleteSession(matchedAgendaSession.id);
+    } else {
+      const currentSessions = (expertData.sessions || []).filter(s => s.id !== target.id);
+      const existingDismissed = new Set(localCase.dismissedAutoSessionKeys || []);
+      existingDismissed.add(`expert:${target.id}`);
+      if (normTargetDate) {
+        existingDismissed.add(`kind:expert:${normTargetDate}`);
+      }
+      const updatedReferral: ExpertReferralInfo = {
+        ...expertData,
+        sessions: currentSessions,
+        actionLogs: appendActionLog('حذف جلسة خبرة', 'تم إلغاء وإزالة جلسة خبرة من السجل.')
+      };
 
-    await onUpdateCase(updatedCase);
-    await logAction('حذف جلسة خبرة', `تم حذف جلسة خبرة لقضية ${localCase.caseNumberFirstInstance}`);
+      const updatedCase: Case = {
+        ...localCase,
+        expertReferral: updatedReferral,
+        dismissedAutoSessionKeys: Array.from(existingDismissed)
+      };
+
+      await onUpdateCase(updatedCase);
+    }
+
+    await logAction('حذف جلسة خبرة', `تم حذف جلسة خبرة بتاريخ ${target.date} لقضية ${localCase.caseNumberFirstInstance}`);
   };
 
   // Handler: Add Document
@@ -750,9 +875,10 @@ export default function ExpertReferralPanel({
                   date: new Date().toISOString().split('T')[0],
                   time: '10:00',
                   sessionType: 'مناقشة',
-                  location: expertData.expertOffice || 'مكتب الخبراء',
+                  location: (expertData.expertOffice || '').trim(),
                   decisionOrAction: '',
                   nextSessionDate: '',
+                  nextSessionTime: '10:00',
                   status: 'pending',
                   notes: ''
                 });
@@ -777,9 +903,9 @@ export default function ExpertReferralPanel({
               <thead className="bg-slate-900 text-slate-200 font-black text-[11px]">
                 <tr>
                   <th className="p-3">#</th>
-                  <th className="p-3">تاريخ ووقت الجلسة</th>
+                  <th className="p-3">تاريخ وساعة الجلسة</th>
                   <th className="p-3">نوع الجلسة</th>
-                  <th className="p-3">مكان الجلسة</th>
+                  <th className="p-3">مقر المباشرة</th>
                   <th className="p-3">القرار أو الإجراء المتخذ</th>
                   <th className="p-3">الجلسة التالية</th>
                   <th className="p-3">الحالة</th>
@@ -791,19 +917,19 @@ export default function ExpertReferralPanel({
                   <tr key={sess.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="p-3 font-mono text-slate-400 font-bold">{index + 1}</td>
                     <td className="p-3 font-mono font-bold text-slate-900">
-                      {sess.date} {sess.time && `@ ${sess.time}`}
+                      {sess.date} {sess.time && <span className="text-amber-700 font-sans">({formatSessionTimeDisplay(sess.time)})</span>}
                     </td>
                     <td className="p-3">
                       <span className="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-black px-2.5 py-0.5 rounded-md">
                         {sess.sessionType}
                       </span>
                     </td>
-                    <td className="p-3">{sess.location || 'مكتب الخبراء'}</td>
+                    <td className="p-3">{sess.location || expertData.expertOffice || 'مكتب الخبراء'}</td>
                     <td className="p-3 max-w-xs font-medium text-slate-800">
                       {sess.decisionOrAction || <span className="text-slate-400 italic">بانتظار الإجراء</span>}
                     </td>
                     <td className="p-3 font-mono text-amber-600 font-bold">
-                      {sess.nextSessionDate || '-'}
+                      {sess.nextSessionDate ? `${sess.nextSessionDate}${sess.nextSessionTime ? ` (${formatSessionTimeDisplay(sess.nextSessionTime)})` : ''}` : '-'}
                     </td>
                     <td className="p-3">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
@@ -824,11 +950,12 @@ export default function ExpertReferralPanel({
                               setEditingSession(sess);
                               setSessionForm({
                                 date: sess.date,
-                                time: sess.time || '10:00',
+                                time: normalizeTimeTo24Hour(sess.time, '10:00'),
                                 sessionType: sess.sessionType,
-                                location: sess.location,
+                                location: (sess.location || '').trim() || (expertData.expertOffice || '').trim(),
                                 decisionOrAction: sess.decisionOrAction || '',
                                 nextSessionDate: sess.nextSessionDate || '',
+                                nextSessionTime: normalizeTimeTo24Hour(sess.nextSessionTime || sess.time, '10:00'),
                                 status: sess.status,
                                 notes: sess.notes || ''
                               });
@@ -839,13 +966,16 @@ export default function ExpertReferralPanel({
                           >
                             <Edit3 className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => handleDeleteSession(sess.id)}
-                            className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
-                            title="حذف الجلسة"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {currentUser?.permissions?.deleteSession !== false && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteExpertSession(sess)}
+                              className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
+                              title="حذف الجلسة"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     )}
@@ -1208,9 +1338,9 @@ export default function ExpertReferralPanel({
             </div>
 
             <form onSubmit={handleSaveSession} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">تاريخ الجلسة</label>
+                  <label className="block text-slate-700 font-bold mb-1">يوم وتاريخ الجلسة</label>
                   <input
                     type="date"
                     required
@@ -1220,7 +1350,12 @@ export default function ExpertReferralPanel({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">وقت الجلسة</label>
+                  <label className="block text-slate-700 font-bold mb-1 flex items-center justify-between gap-1">
+                    <span>ساعة جلسة الخبراء</span>
+                    {sessionForm.time && (
+                      <span className="text-[10px] text-amber-700 font-bold">{formatSessionTimeDisplay(sessionForm.time)}</span>
+                    )}
+                  </label>
                   <input
                     type="time"
                     value={sessionForm.time}
@@ -1230,7 +1365,7 @@ export default function ExpertReferralPanel({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">نوع الجلسة</label>
                   <select
@@ -1260,10 +1395,15 @@ export default function ExpertReferralPanel({
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">مكان انعقاد الجلسة</label>
+                <label className="block text-slate-700 font-bold mb-1 flex items-center justify-between gap-2">
+                  <span>مقر المباشرة / مكان انعقاد الجلسة</span>
+                  <span className={`text-[10px] font-bold ${expertData.expertOffice ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {expertData.expertOffice ? 'مرتبط تلقائياً بمكتب الخبراء' : 'لا توجد بيانات إحالة — إدخال يدوي'}
+                  </span>
+                </label>
                 <input
                   type="text"
-                  placeholder="مقر مكتب الخبراء أو موقع العين محل النزاع"
+                  placeholder={expertData.expertOffice ? `مكتب الخبراء: ${expertData.expertOffice}` : 'لا توجد بيانات إحالة — أدخل مقر المباشرة يدوياً'}
                   value={sessionForm.location}
                   onChange={(e) => setSessionForm({ ...sessionForm, location: e.target.value })}
                   className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white"
@@ -1281,29 +1421,47 @@ export default function ExpertReferralPanel({
                 />
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">موعد الجلسة التالية (إن وجد)</label>
-                <input
-                  type="date"
-                  value={sessionForm.nextSessionDate}
-                  onChange={(e) => setSessionForm({ ...sessionForm, nextSessionDate: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white font-mono"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">يوم وتاريخ الجلسة التالية (إن وجد)</label>
+                  <input
+                    type="date"
+                    value={sessionForm.nextSessionDate}
+                    onChange={(e) => setSessionForm({ ...sessionForm, nextSessionDate: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1 flex items-center justify-between gap-1">
+                    <span>ساعة الجلسة التالية</span>
+                    {sessionForm.nextSessionTime && (
+                      <span className="text-[10px] text-amber-700 font-bold">{formatSessionTimeDisplay(sessionForm.nextSessionTime)}</span>
+                    )}
+                  </label>
+                  <input
+                    type="time"
+                    value={sessionForm.nextSessionTime}
+                    onChange={(e) => setSessionForm({ ...sessionForm, nextSessionTime: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white font-mono"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={isSavingSession}
                   onClick={() => setShowSessionModal(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl"
+                  className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl disabled:opacity-50"
                 >
                   إلغاء
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-slate-900 text-amber-400 font-black rounded-xl"
+                  disabled={isSavingSession}
+                  className="px-5 py-2 bg-slate-900 text-amber-400 font-black rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  حفظ الجلسة
+                  {isSavingSession ? 'جاري الحفظ...' : 'حفظ الجلسة'}
                 </button>
               </div>
             </form>
@@ -1703,6 +1861,30 @@ export default function ExpertReferralPanel({
           </div>
         </div>
       )}
+
+      <DeleteSessionPasswordModal
+        isOpen={!!pendingDeleteExpertSession}
+        session={pendingDeleteExpertSession ? {
+          id: pendingDeleteExpertSession.id,
+          caseId: localCase.id,
+          caseNumber: localCase.caseNumberFirstInstance || localCase.investigationNumber || '',
+          caseYear: localCase.caseYearFirstInstance || localCase.investigationYear || '',
+          clientName: localCase.clientName,
+          opponentName: localCase.opponent?.name || '',
+          court: expertData.expertOffice || 'مكتب الخبراء',
+          circuit: pendingDeleteExpertSession.location || expertData.expertOffice || 'مكتب الخبراء',
+          type: localCase.type || 'مدني',
+          date: pendingDeleteExpertSession.date,
+          time: pendingDeleteExpertSession.time || '10:00',
+          subject: `جلسة خبراء (${pendingDeleteExpertSession.sessionType || 'مباشرة'})`,
+          status: (pendingDeleteExpertSession.status as any) || 'pending',
+          isExpertSession: true,
+          sessionType: 'جلسة خبراء'
+        } : null}
+        currentUser={currentUser}
+        onClose={() => setPendingDeleteExpertSession(null)}
+        onConfirmDelete={handleConfirmDeleteExpertSession}
+      />
 
     </div>
   );

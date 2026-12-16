@@ -171,7 +171,7 @@ export default function Dashboard({
     setEditSessionLawyer(s.assignedLawyerId || '');
   };
 
-  const handleEditSessionSubmit = (e: React.FormEvent) => {
+  const handleEditSessionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSession || !onUpdateSession) return;
 
@@ -188,9 +188,14 @@ export default function Dashboard({
       assignedLawyerName: assignedUser ? assignedUser.fullName : undefined
     };
 
-    onUpdateSession(updated);
-    setEditingSession(null);
-    alert('تم تعديل بيانات الجلسة بنجاح!');
+    try {
+      await onUpdateSession(updated);
+      setEditingSession(null);
+      alert('تم تعديل بيانات الجلسة في قاعدة البيانات بنجاح!');
+    } catch (err: any) {
+      console.error('Failed to update session from Dashboard:', err);
+      alert(`تعذر حفظ تعديلات الجلسة: ${err?.message || 'يرجى المحاولة مرة أخرى'}`);
+    }
   };
 
   // Calculations

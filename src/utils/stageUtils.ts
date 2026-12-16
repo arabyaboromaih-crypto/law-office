@@ -48,12 +48,13 @@ export function computeCaseDegree(
 
 export const isExpertSession = (s?: HearingSession) => {
   if (!s) return false;
+  if (s.stateCouncilTrack || s.sessionType === 'جلسة هيئة مفوضي الدولة' || s.sessionType === 'جلسة المحكمة') return false;
   if (s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية') return false;
   if (s.sessionType === 'جلسة خبراء') return true;
   if (s.sessionType === 'جلسة تجديد حبس') return false;
   if (s.isExpertSession === false) return false;
   if (s.isExpertSession === true) return true;
-  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-'))) return false;
+  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-') || s.id.startsWith('session-sc-'))) return false;
   if (s.id && s.id.includes('session-expert')) return true;
   return !!(s.court && s.court.includes('خبراء')) || !!(s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
 };
@@ -98,21 +99,43 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
 
   // 0. Check Expert Session (جلسة خبراء)
   if (session && isExpertSession(session)) {
+    const isGenericExpertVenue = (val?: string) => {
+      const t = (val || '').trim();
+      return !t || t === 'مكتب الخبراء' || t === 'جلسة خبراء' || t === 'جلسة خبراء أولى' || t === 'مقر المباشرة غير محدد' || t === 'غير محدد';
+    };
+    const referralOffice = (c.expertReferral?.expertOffice || '').trim();
+    const rawCircuit = (session.circuit || '').trim();
+    const rawCourt = (session.court || '').trim();
+    const resolvedCircuit =
+      (!isGenericExpertVenue(rawCircuit) ? rawCircuit : '') ||
+      referralOffice ||
+      (c.expertReferral?.courtOrCircuit || '').trim() ||
+      'مقر المباشرة غير محدد';
+    const resolvedCourt =
+      (!isGenericExpertVenue(rawCourt) ? rawCourt : '') ||
+      referralOffice ||
+      'مكتب خبراء وزارة العدل';
+
     return {
       degreeLabel: 'خبراء',
       caseNumber: c.caseNumberFirstInstance || session.caseNumber || '',
       caseYear: c.caseYearFirstInstance || session.caseYear || '',
-      court: session.court || c.expertReferral?.expertOffice || 'مكتب خبراء وزارة العدل',
-      circuit: session.circuit || c.expertReferral?.courtOrCircuit || 'جلسة خبراء',
+      court: resolvedCourt,
+      circuit: resolvedCircuit,
       isAppeal: false,
       isCassation: false,
       isInvestigation: false,
       isFirstInstance: false,
-      stageNameAr: 'مكتب خبراء وزارة العدل',
+      stageNameAr: referralOffice || 'مكتب خبراء وزارة العدل',
       badgeText: 'جلسة خبراء',
       badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300'
     };
   }
+
+  const sessionCourt = (session?.court || '').trim();
+  const hasExplicitSessionCourt = !!sessionCourt && sessionCourt !== 'غير محدد';
+  const sessionCircuit = (session?.circuit || '').trim();
+  const hasExplicitSessionCircuit = !!sessionCircuit && sessionCircuit !== 'غير محدد';
 
   // 1. Check Cassation (النقض): If cassationNumber exists OR degree is 'نقض' OR courtCassation exists OR session court mentions 'نقض'
   const isCassationSession = !!(session && session.court && session.court.includes('نقض'));
@@ -121,8 +144,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
   if (hasCassation) {
     const caseNumber = c.cassationNumber || (isCassationSession ? session?.caseNumber : '') || c.caseNumberFirstInstance || '';
     const caseYear = c.cassationYear || (isCassationSession ? session?.caseYear : '') || c.caseYearFirstInstance || '';
-    const court = c.courtCassation || (isCassationSession ? session?.court : '') || (c.court && c.court.includes('نقض') ? c.court : 'محكمة النقض');
-    const circuit = c.circuitCassation || session?.circuit || c.circuit || 'الدائرة الجنائية / المدنية';
+    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtCassation || (c.court && c.court.includes('نقض') ? c.court : 'محكمة النقض');
+    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitCassation || c.circuit || 'الدائرة الجنائية / المدنية';
 
     return {
       degreeLabel: 'نقض',
@@ -150,8 +173,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
   if (hasAppeal) {
     const caseNumber = c.caseNumberSecondInstance || (isAppealSession ? session?.caseNumber : '') || c.caseNumberFirstInstance || '';
     const caseYear = c.caseYearSecondInstance || (isAppealSession ? session?.caseYear : '') || c.caseYearFirstInstance || '';
-    const court = c.courtSecondInstance || (isAppealSession ? session?.court : '') || (c.court && (c.court.includes('استئناف') || c.court.includes('مستأنف')) ? c.court : 'محكمة الاستئناف');
-    const circuit = c.circuitSecondInstance || session?.circuit || c.circuit || 'دائرة الاستئناف';
+    const court = (hasExplicitSessionCourt ? sessionCourt : '') || c.courtSecondInstance || (c.court && (c.court.includes('استئناف') || c.court.includes('مستأنف')) ? c.court : 'محكمة الاستئناف');
+    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitSecondInstance || c.circuit || 'دائرة الاستئناف';
 
     return {
       degreeLabel: 'استئناف',
@@ -172,16 +195,19 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
   // 3. Check Investigation / Detention Renewal (التحقيق والتجديد - مشروط حصرياً بتفعيل مرحلة التحقيق وعدم كون الجلسة محكمة صراحة)
   const isInvestigation = !!c.isInvestigationActive;
   const isExplicitCourtSession = !!(session && (
+    session.stateCouncilTrack ||
+    session.sessionType === 'جلسة هيئة مفوضي الدولة' ||
+    session.sessionType === 'جلسة المحكمة' ||
     session.sessionType === 'جلسة محكمة' ||
     session.isDetentionRenewal === false ||
-    (session.id && (session.id.startsWith('session-court-') || session.id.startsWith('session-court-manual-')) && session.sessionType !== 'جلسة تجديد حبس')
+    (session.id && (session.id.startsWith('session-court-') || session.id.startsWith('session-court-manual-') || session.id.startsWith('session-sc-')) && session.sessionType !== 'جلسة تجديد حبس')
   ));
 
   if (isInvestigation && !isExplicitCourtSession) {
     const caseNumber = c.investigationNumber || session?.caseNumber || c.caseNumberFirstInstance || '';
     const caseYear = c.investigationYear || session?.caseYear || c.caseYearFirstInstance || '';
-    const court = session?.detentionAuthority || c.investigationAuthority || session?.court || c.court || 'النيابة العامة';
-    const circuit = session?.circuit || c.circuit || 'غرفة المشورة / النيابة';
+    const court = (hasExplicitSessionCourt ? sessionCourt : '') || session?.detentionAuthority || c.investigationAuthority || c.court || 'النيابة العامة';
+    const circuit = (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuit || 'غرفة المشورة / النيابة';
 
     return {
       degreeLabel: 'تحقيق',
@@ -204,8 +230,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     degreeLabel: c.degree || 'أول درجة',
     caseNumber: c.caseNumberFirstInstance || session?.caseNumber || '',
     caseYear: c.caseYearFirstInstance || session?.caseYear || '',
-    court: c.courtFirstInstance || session?.court || c.court || 'غير محدد',
-    circuit: c.circuitFirstInstance || session?.circuit || c.circuit || 'غير محدد',
+    court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtFirstInstance || c.court || 'غير محدد',
+    circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitFirstInstance || c.circuit || 'غير محدد',
     isAppeal: false,
     isCassation: false,
     isInvestigation: false,

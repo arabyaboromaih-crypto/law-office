@@ -58,7 +58,12 @@ import {
   normalizeRequestNoticeComparable,
   sanitizeServiceTicketAttachments
 } from '../services/dbSync';
-import { normalizeServiceTicketDate } from '../utils/agendaServiceTicketsSync';
+import {
+  buildPostponedServiceTicketUpdate,
+  isServiceTicketPostponedStatus,
+  normalizeServiceTicketDate,
+  sanitizeServiceTicketPostponementHistory
+} from '../utils/agendaServiceTicketsSync';
 import {
   REQUEST_NOTICE_ALLOWED_EXTENSIONS,
   downloadFile,
@@ -96,6 +101,7 @@ const SERVICE_TICKET_STATUS_OPTIONS: ServiceTicketStatus[] = [
   'قيد التنفيذ',
   'تم الحجز',
   'تم التنفيذ',
+  'تم التأجيل',
   'مؤجلة',
   'ملغاة'
 ];
@@ -193,6 +199,7 @@ function getServiceTicketStatusBadgeClasses(status: ServiceTicketStatus | string
     case 'قيد التنفيذ':
       return 'bg-blue-50 text-blue-700 border-blue-200';
     case 'مؤجلة':
+    case 'تم التأجيل':
       return 'bg-amber-50 text-amber-800 border-amber-200';
     case 'ملغاة':
       return 'bg-rose-50 text-rose-700 border-rose-200';
@@ -838,7 +845,12 @@ export default function ServiceTicketsTab({
     }
 
     const nowIso = new Date().toISOString();
-    const ticketToSave: ServiceTicket = {
+    const normExecutionDate = normalizeServiceTicketDate(formState.executionDate);
+    const prevExecutionDate = normalizeServiceTicketDate(editingTicket?.executionDate);
+    const isCompletedStatus = formState.status === 'تم التنفيذ';
+    const isPostponedStatus = isServiceTicketPostponedStatus(formState.status);
+
+    let ticketToSave: ServiceTicket = {
       id: targetId,
       ticketNumber: trimmedNumber,
       ticketTypeCategory: formState.ticketTypeCategory,
@@ -849,8 +861,18 @@ export default function ServiceTicketsTab({
       linkedEntityId: formState.linkedEntityType ? formState.linkedEntityId : '',
       linkedEntityName: formState.linkedEntityType ? formState.linkedEntityName : '',
       linkedEntitySubLabel: formState.linkedEntityType ? formState.linkedEntitySubLabel : '',
-      executionDate: normalizeServiceTicketDate(formState.executionDate),
+      executionDate: normExecutionDate,
       executionTime: formState.executionTime.trim(),
+      executedDate: isCompletedStatus
+        ? editingTicket?.executedDate || getTodayCairoDate()
+        : editingTicket?.executedDate || '',
+      executedAt: isCompletedStatus
+        ? editingTicket?.executedAt || nowIso
+        : editingTicket?.executedAt || '',
+      previousExecutionDate: editingTicket?.previousExecutionDate || '',
+      postponementHistory: sanitizeServiceTicketPostponementHistory(
+        editingTicket?.postponementHistory
+      ),
       competentAuthority: formState.competentAuthority.trim(),
       details: formState.details.trim(),
       assigneeId: formState.assigneeId,
@@ -866,6 +888,27 @@ export default function ServiceTicketsTab({
       updatedById: currentUser?.id || '',
       updatedByName: currentUser?.fullName || ''
     };
+
+    if (
+      editingTicket &&
+      isPostponedStatus &&
+      normExecutionDate &&
+      normExecutionDate !== prevExecutionDate
+    ) {
+      ticketToSave = buildPostponedServiceTicketUpdate(
+        {
+          ...ticketToSave,
+          executionDate: editingTicket.executionDate || prevExecutionDate,
+          executionTime: editingTicket.executionTime || ''
+        },
+        {
+          newDate: normExecutionDate,
+          newTime: formState.executionTime.trim(),
+          actingUser: currentUser
+        }
+      );
+      ticketToSave.status = formState.status;
+    }
 
     isSubmittingRef.current = true;
     setIsSaving(true);
@@ -1222,7 +1265,7 @@ export default function ServiceTicketsTab({
                       </td>
 
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {ticket.executionDate || formattedTime ? (
+                        {ticket.executionDate || formattedTime || ticket.previousExecutionDate ? (
                           <div className="space-y-0.5">
                             {ticket.executionDate && (
                               <div className="font-mono tabular-nums text-xs font-bold text-slate-800 flex items-center gap-1">
@@ -1234,6 +1277,16 @@ export default function ServiceTicketsTab({
                               <div className="font-mono tabular-nums text-[11px] font-semibold text-slate-600 flex items-center gap-1">
                                 <Clock className="w-3 h-3 text-slate-400 shrink-0" />
                                 <span>{formattedTime}</span>
+                              </div>
+                            )}
+                            {ticket.previousExecutionDate && (
+                              <div className="font-mono tabular-nums text-[10px] font-bold text-amber-800">
+                                السابق: {ticket.previousExecutionDate}
+                              </div>
+                            )}
+                            {ticket.status === 'تم التنفيذ' && ticket.executedDate && (
+                              <div className="font-mono tabular-nums text-[10px] font-bold text-emerald-700">
+                                نُفّذ في: {ticket.executedDate}
                               </div>
                             )}
                           </div>
@@ -2082,6 +2135,47 @@ export default function ServiceTicketsTab({
                     </div>
                   </div>
                 </div>
+
+                {viewingTicket.status === 'تم التنفيذ' && viewingTicket.executedDate && (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-black text-emerald-900 inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span>تاريخ إثبات التنفيذ الفعلي:</span>
+                    </span>
+                    <span className="font-mono tabular-nums font-black text-emerald-950">
+                      {viewingTicket.executedDate}
+                    </span>
+                  </div>
+                )}
+
+                {Array.isArray(viewingTicket.postponementHistory) &&
+                  viewingTicket.postponementHistory.length > 0 && (
+                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2 text-xs">
+                      <div className="font-black text-amber-950 flex items-center justify-between gap-2">
+                        <span>سجل التأجيلات والمواعيد السابقة</span>
+                        <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                          {viewingTicket.postponementHistory.length}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {viewingTicket.postponementHistory.map((item) => (
+                          <div
+                            key={item.id}
+                            className="bg-white/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="font-mono tabular-nums font-bold text-slate-800">
+                              السابق: {item.previousDate || 'غير محدد'} ← الجديد: {item.newDate}
+                            </span>
+                            {item.postponedByName && (
+                              <span className="text-slate-500 font-semibold">
+                                بواسطة: {item.postponedByName}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
               </div>
 
               {/* Linked Entity */}

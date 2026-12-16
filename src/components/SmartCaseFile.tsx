@@ -7,7 +7,7 @@ import {
   Upload, X, Send, FilePlus, Receipt, Coins, MessageSquare, AlertTriangle, File,
   UserCheck, CheckCircle, Search, ChevronDown, PlusCircle, UserPlus, ShieldAlert,
   Camera, Edit, Lock, Paperclip, Save, Loader2, Link2, Megaphone, ExternalLink, BookmarkCheck,
-  Filter, RotateCcw, Tag, Monitor, Briefcase, ChevronUp, Archive, Ticket, ClipboardList
+  Filter, RotateCcw, Tag, Monitor, Briefcase, ChevronUp, Archive, Ticket, ClipboardList, MapPin
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
@@ -30,7 +30,8 @@ import WhatsAppShareButton from './WhatsAppShareButton';
 import SearchableClientDropdown from './SearchableClientDropdown';
 import { isExpertSession, isDetentionSession } from './SessionCard';
 import { getEffectiveStageInfo, computeCaseDegree } from '../utils/stageUtils';
-import { deduplicateSessions, normalizeHearingDate, getTodayDateString, resolveSessionActualType, isExplicitDetentionSessionRecord } from '../utils/hearingSync';
+import { deduplicateSessions, normalizeHearingDate, getTodayDateString, resolveSessionActualType, isExplicitDetentionSessionRecord, normalizeTimeTo24Hour, formatSessionTimeDisplay, getStateCouncilTrackKind } from '../utils/hearingSync';
+import { DeleteSessionPasswordModal } from './DeleteSessionPasswordModal';
 import { buildCaseShareText, copyTextToClipboard } from '../utils/caseShareUtils';
 import { recordUserActivity, getCaseDisplayLabel, getAuditCairoParts } from '../utils/activityLogger';
 import {
@@ -477,6 +478,7 @@ export default function SmartCaseFile({
               {activeTab === 'overview' && (
                 <OverviewTab 
                   localCase={localCase} 
+                  caseSessions={caseSessions}
                   users={users} 
                   currentUser={currentUser}
                   clients={clients}
@@ -532,7 +534,11 @@ export default function SmartCaseFile({
                   localCase={localCase}
                   currentUser={currentUser}
                   users={users}
+                  caseSessions={caseSessions}
                   onUpdateCase={handleUpdateCaseSynced}
+                  onAddSession={onAddSession}
+                  onUpdateSession={onUpdateSession}
+                  onDeleteSession={onDeleteSession}
                   logAction={logAction}
                 />
               )}
@@ -696,6 +702,7 @@ export default function SmartCaseFile({
 // ======================== SUB COMPONENT: OVERVIEW TAB ========================
 function OverviewTab({ 
   localCase, 
+  caseSessions = [],
   users, 
   currentUser,
   clients = [],
@@ -711,6 +718,7 @@ function OverviewTab({
   onOpenNoteModal
 }: { 
   localCase: Case; 
+  caseSessions?: HearingSession[];
   users: AppUser[]; 
   currentUser: AppUser;
   clients?: Client[];
@@ -825,6 +833,17 @@ function OverviewTab({
   const [assignedLawyerId, setAssignedLawyerId] = useState(localCase.assignedLawyerId || '');
   const [courtBench, setCourtBench] = useState((localCase as any).courtBench || '');
 
+  // State Council Dual Session Tracks (خاص بقضايا مجلس الدولة فقط)
+  const [scCommDate, setScCommDate] = useState(localCase.stateCouncilSessions?.commissioners?.date || '');
+  const [scCommTime, setScCommTime] = useState(localCase.stateCouncilSessions?.commissioners?.time || '09:00');
+  const [scCommCircuit, setScCommCircuit] = useState(localCase.stateCouncilSessions?.commissioners?.circuit || '');
+  const [scCommVenue, setScCommVenue] = useState(localCase.stateCouncilSessions?.commissioners?.venue || '');
+
+  const [scCourtDate, setScCourtDate] = useState(localCase.stateCouncilSessions?.court?.date || '');
+  const [scCourtTime, setScCourtTime] = useState(localCase.stateCouncilSessions?.court?.time || '09:00');
+  const [scCourtCircuit, setScCourtCircuit] = useState(localCase.stateCouncilSessions?.court?.circuit || '');
+  const [scCourtVenue, setScCourtVenue] = useState(localCase.stateCouncilSessions?.court?.venue || '');
+
   const [formClients, setFormClients] = useState<CaseClient[]>(() => {
     if (localCase.clientsList && localCase.clientsList.length > 0) {
       return localCase.clientsList;
@@ -927,6 +946,17 @@ function OverviewTab({
       setNotes(localCase.notes || '');
       setAssignedLawyerId(localCase.assignedLawyerId || '');
       setCourtBench((localCase as any).courtBench || '');
+
+      const scComm = localCase.type === 'مجلس الدولة' ? localCase.stateCouncilSessions?.commissioners : undefined;
+      const scCourt = localCase.type === 'مجلس الدولة' ? localCase.stateCouncilSessions?.court : undefined;
+      setScCommDate(scComm?.date || '');
+      setScCommTime(scComm?.time || '09:00');
+      setScCommCircuit(scComm?.circuit || '');
+      setScCommVenue(scComm?.venue || '');
+      setScCourtDate(scCourt?.date || '');
+      setScCourtTime(scCourt?.time || '09:00');
+      setScCourtCircuit(scCourt?.circuit || '');
+      setScCourtVenue(scCourt?.venue || '');
 
       setIsInvestigationActive(!!localCase.isInvestigationActive);
       setInvestigationNumber(localCase.investigationNumber || '');
@@ -1167,6 +1197,57 @@ function OverviewTab({
       activeStatus = 'قيد التحقيق';
     }
 
+    let stateCouncilSessionsPayload: Case['stateCouncilSessions'] | undefined = undefined;
+    if (actualCaseType === 'مجلس الدولة') {
+      const commDateTrim = scCommDate.trim();
+      const commCircuitTrim = scCommCircuit.trim();
+      const commVenueTrim = scCommVenue.trim();
+      const courtDateTrim = scCourtDate.trim();
+      const courtCircuitTrim = scCourtCircuit.trim();
+      const courtVenueTrim = scCourtVenue.trim();
+
+      const hasCommData = !!(commDateTrim || commCircuitTrim || commVenueTrim);
+      const hasCourtData = !!(courtDateTrim || courtCircuitTrim || courtVenueTrim);
+
+      if (hasCommData || hasCourtData) {
+        stateCouncilSessionsPayload = {};
+        if (hasCommData) {
+          stateCouncilSessionsPayload.commissioners = {
+            ...(commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : {}),
+            ...(commCircuitTrim ? { circuit: commCircuitTrim } : {}),
+            ...(commVenueTrim ? { venue: commVenueTrim } : {}),
+            ...(commDateTrim ? {
+              sessionId: localCase.stateCouncilSessions?.commissioners?.sessionId || `session-sc-comm-${localCase.id}`
+            } : {})
+          };
+        }
+        if (hasCourtData) {
+          stateCouncilSessionsPayload.court = {
+            ...(courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : {}),
+            ...(courtCircuitTrim ? { circuit: courtCircuitTrim } : {}),
+            ...(courtVenueTrim ? { venue: courtVenueTrim } : {}),
+            ...(courtDateTrim ? {
+              sessionId: localCase.stateCouncilSessions?.court?.sessionId || `session-sc-court-${localCase.id}`
+            } : {})
+          };
+        }
+      }
+
+      if (!activeNextHearing && !activeNoHearing) {
+        const trackCandidates = [
+          commDateTrim ? { date: commDateTrim, time: scCommTime || '09:00' } : null,
+          courtDateTrim ? { date: courtDateTrim, time: scCourtTime || '09:00' } : null
+        ].filter(Boolean) as { date: string; time: string }[];
+        if (trackCandidates.length > 0) {
+          const todayStr = getTodayDateString();
+          trackCandidates.sort((a, b) => a.date.localeCompare(b.date));
+          const closest = trackCandidates.find(t => t.date >= todayStr) || trackCandidates[0];
+          activeNextHearing = closest.date;
+          activeNextHearingTime = closest.time;
+        }
+      }
+    }
+
     const updated: Case = {
       ...localCase,
       officeFileNo: officeFileNo || undefined,
@@ -1205,6 +1286,7 @@ function OverviewTab({
       noHearingSpecifiedCassation: noHearingSpecifiedCass,
       statusCassation: finalStatusCass,
       enforcementNoCassation: finalEnforcementNoCass,
+      stateCouncilSessions: stateCouncilSessionsPayload,
       type: actualCaseType as any,
       court: primaryCourt,
       circuit: primaryCircuit,
@@ -1475,6 +1557,119 @@ function OverviewTab({
               </div>
             </div>
           </div>
+
+          {/* بيانات جلسات الدعوى - مجلس الدولة (مساران مستقلان) */}
+          {localCase.type === 'مجلس الدولة' && (() => {
+            const pickTrackSession = (track: 'commissioners' | 'court') => {
+              const matching = caseSessions.filter(s => getStateCouncilTrackKind(s, localCase) === track);
+              if (matching.length === 0) return undefined;
+              const todayStr = getTodayDateString();
+              const upcoming = matching.find(s => (normalizeHearingDate(s.date) || s.date) >= todayStr && s.status !== 'completed');
+              return upcoming || matching[matching.length - 1];
+            };
+
+            const commSess = pickTrackSession('commissioners');
+            const commMeta = localCase.stateCouncilSessions?.commissioners;
+            const commDate = commSess?.date || commMeta?.date || '';
+            const commTime = commSess?.time || commMeta?.time || '';
+            const commCircuit = commSess?.circuit || commMeta?.circuit || '';
+            const commVenue = commSess?.venue || commMeta?.venue || '';
+
+            const courtTrackSess = pickTrackSession('court');
+            const courtMeta = localCase.stateCouncilSessions?.court;
+            const courtTrackDate = courtTrackSess?.date || courtMeta?.date || '';
+            const courtTrackTime = courtTrackSess?.time || courtMeta?.time || '';
+            const courtTrackCircuit = courtTrackSess?.circuit || courtMeta?.circuit || '';
+            const courtTrackVenue = courtTrackSess?.venue || courtMeta?.venue || '';
+
+            return (
+              <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+                  <h4 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-teal-600" />
+                    <span>بيانات جلسات الدعوى (مجلس الدولة)</span>
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.('sessions')}
+                    className="text-[11px] font-bold text-teal-700 hover:text-teal-900 underline cursor-pointer"
+                  >
+                    فتح تبويب الجلسات والقرارات
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* ١. قسم جلسة هيئة مفوضي الدولة */}
+                  <div className="bg-teal-50/60 border border-teal-200/90 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 border-b border-teal-200/70 pb-2">
+                      <span className="text-xs font-black text-teal-950 flex items-center gap-1.5">
+                        <span className="w-5 h-5 rounded-md bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center">١</span>
+                        <span>جلسة هيئة مفوضي الدولة</span>
+                      </span>
+                      {commDate ? (
+                        <span className="text-[10px] font-bold bg-white text-teal-800 border border-teal-200 px-2 py-0.5 rounded-lg font-mono">
+                          {commDate}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-slate-500 bg-white/80 border border-slate-200 px-2 py-0.5 rounded-lg">
+                          غير محدد
+                        </span>
+                      )}
+                    </div>
+                    {(commDate || commCircuit || commVenue) ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                        <p><strong>تاريخ الجلسة:</strong> <span className="font-mono font-bold">{commDate || 'غير محدد'}</span></p>
+                        <p><strong>ساعة الجلسة:</strong> <span className="font-bold">{commDate ? (formatSessionTimeDisplay(commTime) || commTime || '09:00 ص') : 'غير محدد'}</span></p>
+                        <p><strong>الدائرة:</strong> {commCircuit || 'غير محدد'}</p>
+                        <p><strong>مقر الانعقاد:</strong> {commVenue || 'غير محدد'}</p>
+                        {commSess?.decision && (
+                          <p className="sm:col-span-2 bg-white/90 border border-teal-200 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-teal-950">
+                            <strong>آخر قرار:</strong> {commSess.decision}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 font-medium">لم يتم تحديد جلسة هيئة مفوضي الدولة بعد.</p>
+                    )}
+                  </div>
+
+                  {/* ٢. قسم جلسة المحكمة */}
+                  <div className="bg-sky-50/60 border border-sky-200/90 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 border-b border-sky-200/70 pb-2">
+                      <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                        <span className="w-5 h-5 rounded-md bg-sky-600 text-white text-[10px] font-bold flex items-center justify-center">٢</span>
+                        <span>جلسة المحكمة</span>
+                      </span>
+                      {courtTrackDate ? (
+                        <span className="text-[10px] font-bold bg-white text-sky-800 border border-sky-200 px-2 py-0.5 rounded-lg font-mono">
+                          {courtTrackDate}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-slate-500 bg-white/80 border border-slate-200 px-2 py-0.5 rounded-lg">
+                          غير محدد
+                        </span>
+                      )}
+                    </div>
+                    {(courtTrackDate || courtTrackCircuit || courtTrackVenue) ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                        <p><strong>تاريخ الجلسة:</strong> <span className="font-mono font-bold">{courtTrackDate || 'غير محدد'}</span></p>
+                        <p><strong>ساعة الجلسة:</strong> <span className="font-bold">{courtTrackDate ? (formatSessionTimeDisplay(courtTrackTime) || courtTrackTime || '09:00 ص') : 'غير محدد'}</span></p>
+                        <p><strong>الدائرة:</strong> {courtTrackCircuit || 'غير محدد'}</p>
+                        <p><strong>مقر الانعقاد:</strong> {courtTrackVenue || 'غير محدد'}</p>
+                        {courtTrackSess?.decision && (
+                          <p className="sm:col-span-2 bg-white/90 border border-sky-200 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-sky-950">
+                            <strong>آخر قرار:</strong> {courtTrackSess.decision}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 font-medium">لم يتم تحديد جلسة المحكمة بعد.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Investigation Stage Section (مرحلة التحقيق والتجديد لدى النيابة العامة) */}
           {(!!localCase.isInvestigationActive ||
@@ -2271,6 +2466,109 @@ function OverviewTab({
                   </FormGrid>
                 </div>
               </FormCard>
+
+              {/* قسم بيانات جلسات الدعوى لقضايا مجلس الدولة فقط */}
+              {caseType === 'مجلس الدولة' && (
+                <FormCard title="بيانات جلسات الدعوى" icon={Scale}>
+                  <div className="space-y-4">
+                    <p className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 leading-relaxed">
+                      يتضمن هذا القسم مسارين مستقلين لمتابعة جلسات مجلس الدولة، ويمكن تسجيل أيٍّ منهما أو كليهما دون اشتراط تعبئة المسار الآخر.
+                    </p>
+
+                    <div className="p-4 rounded-2xl border border-teal-200/90 bg-teal-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-teal-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">١</span>
+                          <h4 className="text-xs sm:text-sm font-bold text-teal-950">جلسة هيئة مفوضي الدولة</h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-teal-800 bg-white/90 border border-teal-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input
+                            type="date"
+                            value={scCommDate}
+                            onChange={(e) => setScCommDate(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input
+                            type="time"
+                            value={scCommTime}
+                            onChange={(e) => setScCommTime(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input
+                            type="text"
+                            placeholder="مثال: الدائرة الأولى مفوضين"
+                            value={scCommCircuit}
+                            onChange={(e) => setScCommCircuit(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input
+                            type="text"
+                            placeholder="مثال: مبنى مجلس الدولة بالدقي"
+                            value={scCommVenue}
+                            onChange={(e) => setScCommVenue(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-teal-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </FormField>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl border border-sky-200/90 bg-sky-50/45 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">٢</span>
+                          <h4 className="text-xs sm:text-sm font-bold text-sky-950">جلسة المحكمة</h4>
+                        </div>
+                        <span className="text-[11px] font-semibold text-sky-800 bg-white/90 border border-sky-200 px-2.5 py-0.5 rounded-lg">مسار مستقل • اختياري</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <FormField label="تاريخ الجلسة">
+                          <input
+                            type="date"
+                            value={scCourtDate}
+                            onChange={(e) => setScCourtDate(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="ساعة الجلسة" isMono>
+                          <input
+                            type="time"
+                            value={scCourtTime}
+                            onChange={(e) => setScCourtTime(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="الدائرة">
+                          <input
+                            type="text"
+                            placeholder="مثال: الدائرة الثانية قضاء إداري"
+                            value={scCourtCircuit}
+                            onChange={(e) => setScCourtCircuit(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                        <FormField label="مقر الانعقاد">
+                          <input
+                            type="text"
+                            placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية"
+                            value={scCourtVenue}
+                            onChange={(e) => setScCourtVenue(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-2 bg-white border border-sky-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all"
+                          />
+                        </FormField>
+                      </div>
+                    </div>
+                  </div>
+                </FormCard>
+              )}
 
               {showAppealSection && (
                 <FormCard title="ثانياً: مرحلة الاستئناف" icon={Gavel}>
@@ -3364,6 +3662,9 @@ function SessionsTab({
   const [editSessDate, setEditSessDate] = useState('');
   const [editSessTime, setEditSessTime] = useState('');
   const [editSessSubject, setEditSessSubject] = useState('');
+  const [editSessLawyer, setEditSessLawyer] = useState('');
+  const [isSavingSession, setIsSavingSession] = useState(false);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<HearingSession | null>(null);
 
   useBackHandler(showAddTypeMenu, () => setShowAddTypeMenu(false));
   useBackHandler(showAddForm, () => setShowAddForm(false));
@@ -3371,15 +3672,54 @@ function SessionsTab({
     setEditingSession(null);
     setIsEditingFullSession(false);
   });
+  useBackHandler(!!pendingDeleteSession, () => setPendingDeleteSession(null));
   const [decision, setDecision] = useState('');
   const [nextHearingDate, setNextHearingDate] = useState('');
+  const [editNextHearingTime, setEditNextHearingTime] = useState('10:00');
   const [sessionStatus, setSessionStatus] = useState<'pending' | 'completed' | 'postponed'>('pending');
   const [outcomeCourt, setOutcomeCourt] = useState('');
   const [outcomeCircuit, setOutcomeCircuit] = useState('');
+  const [outcomeVenue, setOutcomeVenue] = useState('');
   const [whatHappened, setWhatHappened] = useState('');
   const [requirements, setRequirements] = useState('');
   const [rollPhotoName, setRollPhotoName] = useState('');
   const [isRollUploaded, setIsRollUploaded] = useState(false);
+
+  const isGenericExpertVenueText = (val?: string) => {
+    const t = (val || '').trim();
+    return !t || t === 'مكتب خبراء وزارة العدل' || t === 'مكتب الخبراء' || t === 'مكتب خبراء' || t === 'غير محدد';
+  };
+
+  const openSessionModalWithSession = (sess: HearingSession, fullEdit: boolean) => {
+    const isExp = isExpertSession(sess);
+    const scTrack = !isExp && !isDetentionSession(sess, localCase) ? getStateCouncilTrackKind(sess, localCase) : undefined;
+    const referralOffice = (localCase.expertReferral?.expertOffice || '').trim();
+    const resolvedVenue = isExp
+      ? (!isGenericExpertVenueText(sess.circuit) ? (sess.circuit || '').trim() : (referralOffice || (sess.circuit || '').trim() || ''))
+      : (sess.circuit || localCase.circuit || '');
+    const resolvedCourt = isExp
+      ? ((sess.expertOffice || '').trim() || referralOffice || (!isGenericExpertVenueText(sess.court) ? (sess.court || '').trim() : '') || sess.court || '')
+      : (sess.court || localCase.court || '');
+    const normalizedTime = normalizeTimeTo24Hour(sess.time, isExp ? '10:00' : '09:00');
+
+    setEditingSession(sess);
+    setIsEditingFullSession(fullEdit);
+    setEditSessDate(sess.date || '');
+    setEditSessTime(normalizedTime);
+    setEditSessSubject(sess.subject || '');
+    setEditSessLawyer(sess.assignedLawyerId || localCase.assignedLawyerId || '');
+    setDecision(sess.decision || '');
+    setNextHearingDate(sess.nextHearingDate || '');
+    setEditNextHearingTime(normalizeTimeTo24Hour(sess.nextHearingTime || sess.time, '10:00'));
+    setSessionStatus(sess.status || 'pending');
+    setOutcomeCourt(resolvedCourt);
+    setOutcomeCircuit(resolvedVenue);
+    setOutcomeVenue(sess.venue || (scTrack ? localCase.stateCouncilSessions?.[scTrack]?.venue : '') || '');
+    setWhatHappened(sess.whatHappened || '');
+    setRequirements(sess.requirements || '');
+    setRollPhotoName(sess.rollPhotoUrl ? (sess.rollPhotoUrl === 'roll_attached_url' ? `صورة رول وقرار جلسة ${sess.date}.jpg` : sess.rollPhotoUrl) : '');
+    setIsRollUploaded(!!sess.rollPhotoUrl);
+  };
 
   const isModalReadOnly = !!editingSession && (!!editingSession.decision || editingSession.status === 'completed') && !currentUser?.permissions?.editSessionDecision;
 
@@ -3429,23 +3769,48 @@ function SessionsTab({
   };
 
   const handleSaveDecision = async () => {
-    if (!editingSession) return;
+    if (!editingSession || isSavingSession) return;
 
+    const isExp = isExpertSession(editingSession);
+    const isDet = isDetentionSession(editingSession, localCase);
     const finalDate = (isEditingFullSession && editSessDate)
       ? (normalizeHearingDate(editSessDate) || editSessDate)
       : (normalizeHearingDate(editingSession.date) || editingSession.date);
-    const finalTime = (isEditingFullSession && editSessTime) ? editSessTime.trim() : (editingSession.time || '09:00');
-    const finalSubject = (isEditingFullSession && editSessSubject) ? editSessSubject.trim() : editingSession.subject;
+    if (isEditingFullSession && !finalDate) {
+      alert('يرجى تحديد تاريخ الجلسة.');
+      return;
+    }
+
+    const finalTime = normalizeTimeTo24Hour(
+      (isEditingFullSession && editSessTime) ? editSessTime.trim() : editingSession.time,
+      isExp ? '10:00' : '09:00'
+    );
+    const finalSubject = isEditingFullSession ? editSessSubject.trim() : editingSession.subject;
+    if (isEditingFullSession && !finalSubject) {
+      alert('يرجى إدخال موضوع الجلسة.');
+      return;
+    }
+
+    const assignedUser = users.find(u => u.id === editSessLawyer);
+    const resolvedLawyerId = isEditingFullSession
+      ? (editSessLawyer || undefined)
+      : editingSession.assignedLawyerId;
+    const resolvedLawyerName = isEditingFullSession
+      ? (assignedUser ? assignedUser.fullName : (editSessLawyer ? editingSession.assignedLawyerName : undefined))
+      : editingSession.assignedLawyerName;
 
     // Pure metadata edit on a preventive detention session: update session fields ONLY without recording or altering any decision
-    if (isEditingFullSession && isDetentionSession(editingSession, localCase)) {
+    if (isEditingFullSession && isDet) {
       const updatedSess: HearingSession = {
         ...editingSession,
+        id: editingSession.id,
         date: finalDate,
         time: finalTime,
         subject: finalSubject,
-        court: outcomeCourt || editingSession.court,
-        circuit: outcomeCircuit || editingSession.circuit,
+        court: outcomeCourt.trim() || editingSession.court,
+        circuit: outcomeCircuit.trim() || editingSession.circuit,
+        assignedLawyerId: resolvedLawyerId,
+        assignedLawyerName: resolvedLawyerName,
         decision: editingSession.decision || undefined,
         nextHearingDate: editingSession.nextHearingDate || undefined,
         status: editingSession.decision
@@ -3453,45 +3818,82 @@ function SessionsTab({
           : editingSession.status === 'postponed'
           ? 'postponed'
           : 'pending',
-        whatHappened: whatHappened ? whatHappened.trim() : editingSession.whatHappened,
-        requirements: requirements ? requirements.trim() : editingSession.requirements,
+        whatHappened: whatHappened.trim() || undefined,
+        requirements: requirements.trim() || undefined,
         rollPhotoUrl: editingSession.rollPhotoUrl
       };
 
-      await onUpdateSession(updatedSess);
-      setEditingSession(null);
-      setIsEditingFullSession(false);
+      try {
+        setIsSavingSession(true);
+        await onUpdateSession(updatedSess);
+        setEditingSession(null);
+        setIsEditingFullSession(false);
+        alert('تم حفظ تعديلات جلسة تجديد الحبس في قاعدة البيانات بنجاح');
+      } catch (err: any) {
+        console.error('Failed to update detention session in SmartCaseFile:', err);
+        alert(`تعذر حفظ تعديلات الجلسة: ${err?.message || 'حدث خطأ أثناء الاتصال بقاعدة البيانات.'}`);
+      } finally {
+        setIsSavingSession(false);
+      }
       return;
     }
 
-    const isDet = isDetentionSession(editingSession, localCase);
     const cleanDec = decision ? decision.trim() : undefined;
+    if (!isEditingFullSession && !cleanDec) {
+      alert('يرجى إدخال منطوق أو قرار الجلسة قبل الحفظ.');
+      return;
+    }
+
     const cleanNextDate = nextHearingDate ? nextHearingDate.trim() : undefined;
     const effectiveStatus: 'completed' | 'postponed' = isDet
       ? 'completed'
       : ((sessionStatus === 'postponed' || !!cleanNextDate) ? 'postponed' : 'completed');
 
+    const defaultPlaceholderPhotoName = `صورة رول وقرار جلسة ${editingSession.date}.jpg`;
+    const resolvedRollPhoto = isRollUploaded
+      ? (rollPhotoName && rollPhotoName !== defaultPlaceholderPhotoName
+          ? rollPhotoName
+          : (editingSession.rollPhotoUrl || 'roll_attached_url'))
+      : undefined;
+
     const updatedSess: HearingSession = {
       ...editingSession,
+      id: editingSession.id,
       date: finalDate,
       time: finalTime,
       subject: finalSubject,
       status: (cleanDec || cleanNextDate) ? effectiveStatus : (sessionStatus || editingSession.status || 'pending'),
-      court: outcomeCourt || editingSession.court,
-      circuit: outcomeCircuit || editingSession.circuit,
+      court: outcomeCourt.trim() || editingSession.court,
+      circuit: outcomeCircuit.trim() || editingSession.circuit,
+      venue: !isDet && !isExp ? (outcomeVenue.trim() || undefined) : editingSession.venue,
+      assignedLawyerId: resolvedLawyerId,
+      assignedLawyerName: resolvedLawyerName,
+      ...(isExp ? {
+        expertOffice: outcomeCourt.trim() || editingSession.expertOffice || localCase.expertReferral?.expertOffice
+      } : {}),
       decision: cleanDec,
       nextHearingDate: cleanNextDate ? (normalizeHearingDate(cleanNextDate) || cleanNextDate) : undefined,
-      whatHappened: whatHappened ? whatHappened.trim() : undefined,
-      requirements: requirements ? requirements.trim() : undefined,
-      rollPhotoUrl: isRollUploaded ? 'roll_attached_url' : undefined,
+      nextHearingTime: isExp && cleanNextDate
+        ? normalizeTimeTo24Hour(editNextHearingTime, '10:00')
+        : undefined,
+      whatHappened: whatHappened.trim() || undefined,
+      requirements: requirements.trim() || undefined,
+      rollPhotoUrl: resolvedRollPhoto,
       ...(isDet ? { isDetentionRenewal: true, sessionType: 'جلسة تجديد حبس' } : {})
     };
 
-    // Centralized robust engine in App.tsx updates session in Firestore, preserves original session, schedules next session if postponed, and updates parent case
-    await onUpdateSession(updatedSess);
-
-    setEditingSession(null);
-    setIsEditingFullSession(false);
+    try {
+      setIsSavingSession(true);
+      await onUpdateSession(updatedSess);
+      setEditingSession(null);
+      setIsEditingFullSession(false);
+      alert(isEditingFullSession ? 'تم حفظ تعديلات الجلسة في قاعدة البيانات بنجاح' : 'تم حفظ قرار الجلسة في قاعدة البيانات بنجاح');
+    } catch (err: any) {
+      console.error('Failed to update session in SmartCaseFile:', err);
+      alert(`تعذر حفظ بيانات الجلسة: ${err?.message || 'حدث خطأ أثناء الاتصال بقاعدة البيانات.'}`);
+    } finally {
+      setIsSavingSession(false);
+    }
   };
 
   return (
@@ -3682,24 +4084,28 @@ function SessionsTab({
             const existingExp = workingCase.expertReferral || { isReferred: true, sessions: [] };
             const existingExpSessions = existingExp.sessions || [];
             const hasExpOnDate = existingExpSessions.some(es => normalizeHearingDate(es.date) === normNewDate);
+            const normalizedExpTime = normalizeTimeTo24Hour(newSess.time, '10:00');
+            const referralOffice = (existingExp.expertOffice || '').trim();
+            const resolvedLocation = (newSess.circuit || '').trim() || referralOffice || (newSess.court || '').trim() || 'مكتب الخبراء';
+            const resolvedOffice = referralOffice || (newSess.expertOffice || '').trim() || (newSess.court || '').trim() || 'مكتب خبراء وزارة العدل';
             const nextCaseState: Case = {
               ...workingCase,
               isReferredToExperts: true,
               noUpcomingHearing: false,
               nextHearingDate: shouldUpdateNext ? normNewDate : workingCase.nextHearingDate,
-              nextHearingTime: shouldUpdateNext ? newSess.time : workingCase.nextHearingTime,
+              nextHearingTime: shouldUpdateNext ? normalizedExpTime : workingCase.nextHearingTime,
               expertReferral: {
                 ...existingExp,
                 isReferred: true,
-                expertOffice: newSess.expertOffice || existingExp.expertOffice || newSess.court || 'مكتب خبراء وزارة العدل',
+                expertOffice: resolvedOffice,
                 sessions: hasExpOnDate ? existingExpSessions : [
                   ...existingExpSessions,
                   {
                     id: newSess.expertSessionId || `exp-sess-${workingCase.id}-${normNewDate}`,
                     date: normNewDate,
-                    time: newSess.time || '10:00',
+                    time: normalizedExpTime,
                     sessionType: 'جلسة خبراء',
-                    location: newSess.circuit || newSess.court || 'مكتب الخبراء',
+                    location: resolvedLocation,
                     decisionOrAction: '',
                     status: 'pending',
                     notes: newSess.subject || 'جلسة خبراء مضافة من ملف القضية'
@@ -3754,12 +4160,31 @@ function SessionsTab({
             setShowAddForm(false);
             await logAction('إضافة جلسة تجديد حبس', `تمت جدولة جلسة تجديد حبس احتياطي بتاريخ ${normNewDate}`, nextCaseState);
           } else {
+            let nextScSessions = workingCase.stateCouncilSessions;
+            if (workingCase.type === 'مجلس الدولة' && newSess.stateCouncilTrack) {
+              const trackKey = newSess.stateCouncilTrack;
+              nextScSessions = {
+                ...(workingCase.stateCouncilSessions || {}),
+                [trackKey]: {
+                  ...(workingCase.stateCouncilSessions?.[trackKey] || {}),
+                  date: normNewDate,
+                  time: normalizeTimeTo24Hour(newSess.time, '09:00'),
+                  ...(newSess.circuit ? { circuit: newSess.circuit } : {}),
+                  ...(newSess.venue ? { venue: newSess.venue } : {}),
+                  sessionId: workingCase.stateCouncilSessions?.[trackKey]?.sessionId || newSess.id
+                }
+              };
+            }
             const nextCaseState: Case = {
               ...workingCase,
+              ...(nextScSessions ? { stateCouncilSessions: nextScSessions } : {}),
               nextHearingDate: shouldUpdateNext ? normNewDate : workingCase.nextHearingDate,
               nextHearingTime: shouldUpdateNext ? newSess.time : workingCase.nextHearingTime,
               noUpcomingHearing: (normNewDate >= todayStr || !workingCase.noUpcomingHearing) ? false : workingCase.noUpcomingHearing
             };
+            if (workingCase.type === 'مجلس الدولة' && newSess.stateCouncilTrack) {
+              await onUpdateCase(nextCaseState);
+            }
             setLocalCase?.(nextCaseState);
             setShowAddForm(false);
             await logAction('إضافة جلسة', `تمت جدولة جلسة جديدة بتاريخ ${normNewDate}`, nextCaseState);
@@ -3817,10 +4242,10 @@ function SessionsTab({
                     <Edit className="w-4 h-4 text-amber-700" />
                     <span>تعديل بيانات الجلسة (الموعد والموضوع)</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        تاريخ انعقاد الجلسة <span className="text-rose-500">*</span>
+                        يوم وتاريخ انعقاد الجلسة <span className="text-rose-500">*</span>
                       </label>
                       <input
                         type="date"
@@ -3831,13 +4256,19 @@ function SessionsTab({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">وقت الجلسة</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between gap-1">
+                        <span>{isExpertSession(editingSession) ? 'ساعة جلسة الخبراء' : 'ساعة الجلسة'}</span>
+                        {editSessTime && (
+                          <span className="text-[10px] font-bold text-amber-700">
+                            {formatSessionTimeDisplay(editSessTime)}
+                          </span>
+                        )}
+                      </label>
                       <input
-                        type="text"
-                        placeholder="09:00 ص"
+                        type="time"
                         value={editSessTime}
                         onChange={(e) => setEditSessTime(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-right"
+                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-right"
                       />
                     </div>
                   </div>
@@ -3854,9 +4285,24 @@ function SessionsTab({
                       className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-right"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      المحامي المكلف بالحضور
+                    </label>
+                    <select
+                      value={editSessLawyer}
+                      onChange={(e) => setEditSessLawyer(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-right"
+                    >
+                      <option value="">اختر محامياً</option>
+                      {users.filter(u => u.status !== 'terminated' && u.status !== 'suspended').map(u => (
+                        <option key={u.id} value={u.id}>{u.fullName} ({u.title || 'محامٍ'})</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
-              <div className={`grid grid-cols-2 gap-3 p-3 rounded-xl border ${
+              <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border ${
                 isDetentionSession(editingSession, localCase)
                   ? 'bg-rose-50/60 border-rose-200'
                   : 'bg-amber-500/5 border-amber-500/10'
@@ -3876,6 +4322,14 @@ function SessionsTab({
                       readOnly
                       className="w-full px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-xs text-right font-semibold text-slate-600"
                     />
+                  ) : isExpertSession(editingSession) ? (
+                    <input
+                      type="text"
+                      value={outcomeCourt}
+                      onChange={(e) => setOutcomeCourt(e.target.value)}
+                      placeholder="مكتب الخبراء المختص"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-right font-semibold"
+                    />
                   ) : (
                     <CourtSelect
                       value={outcomeCourt}
@@ -3883,8 +4337,6 @@ function SessionsTab({
                       placeholder={
                         isDetentionSession(editingSession, localCase)
                           ? 'مثال: قاضي المعارضات / غرفة المشورة'
-                          : isExpertSession(editingSession)
-                          ? 'مكتب الخبراء المختص'
                           : 'المحكمة المنعقدة أمامها'
                       }
                       className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-right font-semibold"
@@ -3892,12 +4344,19 @@ function SessionsTab({
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {isDetentionSession(editingSession, localCase)
-                      ? 'الدائرة أو الغرفة'
-                      : isExpertSession(editingSession)
-                      ? 'مكان أو مقر المباشرة'
-                      : 'الدائرة (يدوياً)'}
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between gap-1">
+                    <span>
+                      {isDetentionSession(editingSession, localCase)
+                        ? 'الدائرة أو الغرفة'
+                        : isExpertSession(editingSession)
+                        ? 'مقر المباشرة'
+                        : 'الدائرة (يدوياً)'}
+                    </span>
+                    {isExpertSession(editingSession) && (
+                      <span className={`text-[10px] font-bold ${localCase.expertReferral?.expertOffice ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {localCase.expertReferral?.expertOffice ? 'مرتبط بمكتب الخبراء' : 'إدخال يدوي'}
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
@@ -3910,12 +4369,26 @@ function SessionsTab({
                       isDetentionSession(editingSession, localCase)
                         ? 'غرفة المشورة / جلسة التجديد'
                         : isExpertSession(editingSession)
-                        ? 'مقر الخبير أو موقع المعاينة'
+                        ? (localCase.expertReferral?.expertOffice ? `مكتب الخبراء: ${localCase.expertReferral.expertOffice}` : 'لا توجد بيانات إحالة — أدخل المقر يدوياً')
                         : 'الدائرة القضائية'
                     }
                   />
                 </div>
               </div>
+
+              {!isDetentionSession(editingSession, localCase) && !isExpertSession(editingSession) && (localCase.type === 'مجلس الدولة' || !!getStateCouncilTrackKind(editingSession, localCase)) && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">مقر الانعقاد (مجلس الدولة)</label>
+                  <input
+                    type="text"
+                    value={outcomeVenue}
+                    onChange={(e) => setOutcomeVenue(e.target.value)}
+                    disabled={isModalReadOnly}
+                    placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية / الدقي"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-50 disabled:text-slate-500"
+                  />
+                </div>
+              )}
 
               {!(isEditingFullSession && isDetentionSession(editingSession, localCase)) && (
                 <>
@@ -3937,17 +4410,17 @@ function SessionsTab({
                       }
                       value={decision}
                       onChange={(e) => setDecision(e.target.value)}
-                      required
+                      required={!isEditingFullSession && !isModalReadOnly}
                       rows={2.5}
                       disabled={isModalReadOnly}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-right disabled:bg-slate-100 disabled:text-slate-600"
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {isExpertSession(editingSession) ? 'موعد جلسة الخبير القادمة (إن وجد)' : 'تاريخ الجلسة القادمة (إن وجد)'}
+                        {isExpertSession(editingSession) ? 'يوم وتاريخ جلسة الخبير القادمة (إن وجد)' : 'تاريخ الجلسة القادمة (إن وجد)'}
                       </label>
                       <input
                         type="date"
@@ -3957,6 +4430,41 @@ function SessionsTab({
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono text-right disabled:bg-slate-100 disabled:text-slate-600"
                       />
                     </div>
+                    {isExpertSession(editingSession) ? (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between gap-1">
+                          <span>ساعة جلسة الخبير القادمة</span>
+                          {editNextHearingTime && (
+                            <span className="text-[10px] font-bold text-amber-700">
+                              {formatSessionTimeDisplay(editNextHearingTime)}
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="time"
+                          value={editNextHearingTime}
+                          onChange={(e) => setEditNextHearingTime(e.target.value)}
+                          disabled={isModalReadOnly}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono text-right disabled:bg-slate-100 disabled:text-slate-600"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">حالة الجلسة الحالية</label>
+                        <select
+                          value={sessionStatus}
+                          onChange={e => setSessionStatus(e.target.value as any)}
+                          disabled={isModalReadOnly}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-right disabled:bg-slate-100 disabled:text-slate-600"
+                        >
+                          <option value="pending">لم تبدأ بعد</option>
+                          <option value="completed">تمت بنجاح وحكم بها</option>
+                          <option value="postponed">تأجلت لجلسة قادمة</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                  {isExpertSession(editingSession) && (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">حالة الجلسة الحالية</label>
                       <select
@@ -3966,11 +4474,11 @@ function SessionsTab({
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-right disabled:bg-slate-100 disabled:text-slate-600"
                       >
                         <option value="pending">لم تبدأ بعد</option>
-                        <option value="completed">{isExpertSession(editingSession) ? 'تمت المباشرة وسجل الإجراء' : 'تمت بنجاح وحكم بها'}</option>
-                        <option value="postponed">{isExpertSession(editingSession) ? 'تحددت جلسة خبرة لاحقة' : 'تأجلت لجلسة قادمة'}</option>
+                        <option value="completed">تمت المباشرة وسجل الإجراء</option>
+                        <option value="postponed">تحددت جلسة خبرة لاحقة</option>
                       </select>
                     </div>
-                  </div>
+                  )}
                 </>
               )}
 
@@ -4069,20 +4577,24 @@ function SessionsTab({
                 <div className="flex gap-3">
                   <button
                     type="button"
+                    disabled={isSavingSession}
                     onClick={() => {
                       setEditingSession(null);
                       setIsEditingFullSession(false);
                     }}
-                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-4 py-2 rounded-lg font-semibold cursor-pointer"
+                    className="bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs px-4 py-2 rounded-lg font-semibold cursor-pointer"
                   >
                     {isModalReadOnly && !(isEditingFullSession && isDetentionSession(editingSession, localCase)) ? 'إغلاق' : 'إلغاء'}
                   </button>
                   {(!isModalReadOnly || (isEditingFullSession && isDetentionSession(editingSession, localCase))) && (
                     <button
                       type="submit"
-                      className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs px-4 py-2 rounded-lg shadow-md cursor-pointer"
+                      disabled={isSavingSession}
+                      className="bg-amber-500 hover:bg-amber-600 disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-bold text-xs px-4 py-2 rounded-lg shadow-md cursor-pointer"
                     >
-                      {(isEditingFullSession && isDetentionSession(editingSession, localCase))
+                      {isSavingSession
+                        ? 'جاري الحفظ...'
+                        : (isEditingFullSession && isDetentionSession(editingSession, localCase))
                         ? 'حفظ تعديلات جلسة التجديد'
                         : 'حفظ وتحديث ملف القضية التلقائي'}
                     </button>
@@ -4095,242 +4607,330 @@ function SessionsTab({
       )}
 
       {/* Sessions list */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-        {caseSessions.length === 0 ? (
-          <div className="p-8 text-center text-slate-400 text-xs font-medium">لم يتم جدولة أي جلسات قضائية لهذا الملف حتى الآن.</div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {caseSessions.map((sess) => {
-              const todayStr = getTodayDateString();
-              const isToday = sess.date === todayStr;
-              const isPast = sess.date < todayStr;
-              const isFuture = sess.date > todayStr;
-              const isDecisionRecorded = !!sess.decision || sess.status === 'completed';
-              const isPostponed = sess.status === 'postponed' || (sess.decision && sess.nextHearingDate);
+      {(() => {
+        const renderSessionRow = (sess: HearingSession) => {
+          const todayStr = getTodayDateString();
+          const isToday = sess.date === todayStr;
+          const isPast = sess.date < todayStr;
+          const isFuture = sess.date > todayStr;
+          const isDecisionRecorded = !!sess.decision || sess.status === 'completed';
+          const isPostponed = sess.status === 'postponed' || (sess.decision && sess.nextHearingDate);
 
-              // Check if another session for this case on this same date ALREADY has a recorded decision
-              const hasRecordedDecisionOnSameDate = caseSessions.some(
-                s => s.id !== sess.id && s.date === sess.date && (!!s.decision || s.status === 'completed')
-              );
+          const sessScTrack = getStateCouncilTrackKind(sess, localCase);
+          // Check if another session for this case & same kind/track on this same date ALREADY has a recorded decision
+          const hasRecordedDecisionOnSameDate = caseSessions.some((s) => {
+            if (s.id === sess.id || s.date !== sess.date || (!s.decision && s.status !== 'completed')) return false;
+            const otherTrack = getStateCouncilTrackKind(s, localCase);
+            if (sessScTrack && otherTrack && sessScTrack !== otherTrack) return false;
+            return true;
+          });
 
-              // Status Badge (Exact same style as AgendaPanel)
-              let statusBadge = null;
-              if (isDecisionRecorded) {
-                statusBadge = (
-                  <span className="text-xs text-emerald-600 font-bold bg-emerald-100/60 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-emerald-300">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>🟢 تم تسجيل القرار</span>
-                  </span>
-                );
-              } else if (isPostponed) {
-                statusBadge = (
-                  <span className="text-xs text-slate-600 font-bold bg-slate-100 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-slate-300">
-                    <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                    <span>⚪ جلسة مؤجلة</span>
-                  </span>
-                );
-              } else if (isToday) {
-                statusBadge = (
-                  <span className="text-xs text-amber-600 font-bold bg-amber-100/80 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-amber-300">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                    <span>🟡 الجلسة اليوم (يمكن تسجيل القرار)</span>
-                  </span>
-                );
-              } else if (isFuture) {
-                statusBadge = (
-                  <span className="text-xs text-blue-600 font-bold bg-blue-50 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-blue-200">
-                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                    <span>🔵 جلسة مستقبلية</span>
-                  </span>
-                );
-              } else if (isPast) {
-                statusBadge = (
-                  <span className="text-xs text-slate-600 font-bold bg-slate-100 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-slate-300">
-                    <span className="w-2 h-2 rounded-full bg-slate-500"></span>
-                    <span>⚪ جلسة سابقة (بانتظار تسجيل القرار)</span>
-                  </span>
-                );
-              }
+          // Status Badge (Exact same style as AgendaPanel)
+          let statusBadge = null;
+          if (isDecisionRecorded) {
+            statusBadge = (
+              <span className="text-xs text-emerald-600 font-bold bg-emerald-100/60 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-emerald-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>🟢 تم تسجيل القرار</span>
+              </span>
+            );
+          } else if (isPostponed) {
+            statusBadge = (
+              <span className="text-xs text-slate-600 font-bold bg-slate-100 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-slate-300">
+                <span className="w-2 h-2 rounded-full bg-slate-400"></span>
+                <span>⚪ جلسة مؤجلة</span>
+              </span>
+            );
+          } else if (isToday) {
+            statusBadge = (
+              <span className="text-xs text-amber-600 font-bold bg-amber-100/80 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                <span>🟡 الجلسة اليوم (يمكن تسجيل القرار)</span>
+              </span>
+            );
+          } else if (isFuture) {
+            statusBadge = (
+              <span className="text-xs text-blue-600 font-bold bg-blue-50 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-blue-200">
+                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                <span>🔵 جلسة مستقبلية</span>
+              </span>
+            );
+          } else if (isPast) {
+            statusBadge = (
+              <span className="text-xs text-slate-600 font-bold bg-slate-100 px-3 py-1.5 rounded-lg flex items-center gap-1.5 border border-slate-300">
+                <span className="w-2 h-2 rounded-full bg-slate-500"></span>
+                <span>⚪ جلسة سابقة (بانتظار تسجيل القرار)</span>
+              </span>
+            );
+          }
 
-              const actualType = resolveSessionActualType(sess, localCase);
+          const actualType = resolveSessionActualType(sess, localCase);
+          const resolvedVenueText =
+            (sess.venue || '').trim() ||
+            (sessScTrack ? (localCase.stateCouncilSessions?.[sessScTrack]?.venue || '').trim() : '');
 
-              return (
-                <div key={sess.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/55 transition-colors">
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-black bg-slate-100 text-slate-600 font-mono">
-                        📅 {sess.date} ({sess.time})
-                      </span>
-                      {actualType.kind === 'detention' ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800">
-                          <Lock className="w-2.5 h-2.5 text-rose-600" />
-                          <span>{actualType.label}</span>
-                          {sess.detentionRenewalNumber && (
-                            <span className="bg-rose-200 text-rose-950 px-1 rounded text-[9px]">#{sess.detentionRenewalNumber}</span>
-                          )}
-                        </span>
-                      ) : actualType.kind === 'expert' ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800">
-                          <Scale className="w-2.5 h-2.5 text-indigo-600" />
-                          <span>{actualType.label}</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900">
-                          <Gavel className="w-2.5 h-2.5 text-amber-700" />
-                          <span>{actualType.label}</span>
+          return (
+            <div key={sess.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/55 transition-colors">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded text-[10px] font-black bg-slate-100 text-slate-600 font-mono">
+                    📅 {sess.date} ({formatSessionTimeDisplay(sess.time) || sess.time || '09:00'})
+                  </span>
+                  {actualType.kind === 'detention' ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800">
+                      <Lock className="w-2.5 h-2.5 text-rose-600" />
+                      <span>{actualType.label}</span>
+                      {sess.detentionRenewalNumber && (
+                        <span className="bg-rose-200 text-rose-950 px-1 rounded text-[9px]">#{sess.detentionRenewalNumber}</span>
+                      )}
+                    </span>
+                  ) : actualType.kind === 'expert' ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800">
+                      <Scale className="w-2.5 h-2.5 text-indigo-600" />
+                      <span>{actualType.label}</span>
+                    </span>
+                  ) : sessScTrack === 'commissioners' ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-800">
+                      <Scale className="w-2.5 h-2.5 text-teal-700" />
+                      <span>جلسة هيئة مفوضي الدولة</span>
+                    </span>
+                  ) : sessScTrack === 'court' ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800">
+                      <Gavel className="w-2.5 h-2.5 text-sky-700" />
+                      <span>جلسة المحكمة</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900">
+                      <Gavel className="w-2.5 h-2.5 text-amber-700" />
+                      <span>{actualType.label}</span>
+                    </span>
+                  )}
+                  {statusBadge}
+                </div>
+                <p className="text-xs font-black text-slate-800">مطلوب الجلسة: {sess.subject}</p>
+                {(() => {
+                  const effSess = getEffectiveStageInfo(localCase, sess);
+                  if (actualType.kind === 'expert') {
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-indigo-700">
+                        <span>الجهة: {effSess.court}</span>
+                        <span>مقر المباشرة: {!isGenericExpertVenueText(sess.circuit) ? sess.circuit : (localCase.expertReferral?.expertOffice || effSess.circuit)}</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-600">
+                      <span>{actualType.kind === 'detention' ? 'الجهة / المحكمة:' : 'المحكمة:'} <strong className="text-slate-800">{effSess.court || 'غير محدد'}</strong></span>
+                      <span>{actualType.kind === 'detention' ? 'الدائرة / الغرفة:' : 'الدائرة:'} <strong className="text-slate-800">{effSess.circuit || 'غير محدد'}</strong></span>
+                      {resolvedVenueText && (
+                        <span className="inline-flex items-center gap-1 text-teal-800">
+                          <MapPin className="w-3 h-3 text-teal-600" />
+                          <span>مقر الانعقاد: <strong className="text-slate-900">{resolvedVenueText}</strong></span>
                         </span>
                       )}
-                      {statusBadge}
                     </div>
-                    <p className="text-xs font-black text-slate-800">مطلوب الجلسة: {sess.subject}</p>
-                    {sess.decision && (
-                      <p className="text-xs font-medium text-amber-700 bg-amber-50/50 p-2 rounded-lg border border-amber-100/50">
-                        <strong>{actualType.kind === 'expert' ? 'قرار الخبير:' : actualType.kind === 'detention' ? 'قرار التجديد:' : 'قرار المحكمة:'}</strong> {sess.decision}
-                        {sess.nextHearingDate && ` (مؤجل لجلسة: ${sess.nextHearingDate})`}
-                      </p>
+                  );
+                })()}
+                {sess.decision && (
+                  <p className="text-xs font-medium text-amber-700 bg-amber-50/50 p-2 rounded-lg border border-amber-100/50">
+                    <strong>{actualType.kind === 'expert' ? 'قرار الخبير:' : actualType.kind === 'detention' ? 'قرار التجديد:' : 'قرار المحكمة:'}</strong> {sess.decision}
+                    {sess.nextHearingDate && ` (مؤجل لجلسة: ${sess.nextHearingDate})`}
+                  </p>
+                )}
+                {sess.assignedLawyerName && (
+                  <p className="text-[10px] text-slate-400 font-bold">المحامي الحاضر: {sess.assignedLawyerName}</p>
+                )}
+              </div>
+              <div className="shrink-0 flex flex-wrap items-center gap-2 self-end md:self-center">
+                {currentUser?.permissions?.editSession && (
+                  <button
+                    onClick={() => openSessionModalWithSession(sess, true)}
+                    className={`font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
+                      isDetentionSession(sess, localCase)
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-200'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                    title={isDetentionSession(sess, localCase) ? "تعديل بيانات جلسة تجديد الحبس" : "تعديل تفاصيل الجلسة يدوياً"}
+                  >
+                    {isDetentionSession(sess, localCase) ? (
+                      <Lock className="w-3.5 h-3.5 text-rose-700" />
+                    ) : (
+                      <Edit className="w-3.5 h-3.5" />
                     )}
-                    {sess.assignedLawyerName && (
-                      <p className="text-[10px] text-slate-400 font-bold">المحامي الحاضر: {sess.assignedLawyerName}</p>
-                    )}
-                  </div>
-                  <div className="shrink-0 flex flex-wrap items-center gap-2 self-end md:self-center">
-                    {/* 1. Edit button: show if permissions allow (identical to AgendaPanel) */}
-                    {currentUser?.permissions?.editSession && (
+                    {isDetentionSession(sess, localCase) ? 'تعديل التجديد' : 'تعديل الجلسة'}
+                  </button>
+                )}
+
+                {(() => {
+                  const isDet = isDetentionSession(sess, localCase);
+                  if (isDecisionRecorded) {
+                    return (
                       <button
-                        onClick={() => {
-                          setEditingSession(sess);
-                          setIsEditingFullSession(true);
-                          setEditSessDate(sess.date || '');
-                          setEditSessTime(sess.time || '09:00');
-                          setEditSessSubject(sess.subject || '');
-                          setDecision(sess.decision || '');
-                          setNextHearingDate(sess.nextHearingDate || '');
-                          setSessionStatus(sess.status || 'pending');
-                          setOutcomeCourt(sess.court || localCase.court || '');
-                          setOutcomeCircuit(sess.circuit || localCase.circuit || '');
-                          setWhatHappened(sess.whatHappened || '');
-                          setRequirements(sess.requirements || '');
-                          setRollPhotoName(sess.rollPhotoUrl ? `صورة رول وقرار جلسة ${sess.date}.jpg` : '');
-                          setIsRollUploaded(!!sess.rollPhotoUrl);
-                        }}
-                        className={`font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
-                          isDetentionSession(sess, localCase)
-                            ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-200'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        onClick={() => openSessionModalWithSession(sess, false)}
+                        className={`border font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
+                          isDet
+                            ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300'
+                            : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
                         }`}
-                        title={isDetentionSession(sess, localCase) ? "تعديل بيانات جلسة تجديد الحبس" : "تعديل تفاصيل الجلسة يدوياً"}
+                        title={isDet ? "عرض واستعراض قرار جلسة التجديد" : "عرض واستعراض قرار الجلسة وتفاصيله"}
                       >
-                        {isDetentionSession(sess, localCase) ? (
-                          <Lock className="w-3.5 h-3.5 text-rose-700" />
-                        ) : (
-                          <Edit className="w-3.5 h-3.5" />
-                        )}
-                        {isDetentionSession(sess, localCase) ? 'تعديل التجديد' : 'تعديل الجلسة'}
+                        {isDet ? <Lock className="w-3.5 h-3.5 text-rose-800" /> : <FileText className="w-3.5 h-3.5 text-emerald-800" />}
+                        {isDet ? 'استعراض قرار التجديد' : 'استعراض القرار'}
                       </button>
-                    )}
-
-                    {/* 2. Record or View Decision Button (deduplicated) */}
-                    {(() => {
-                      const isDet = isDetentionSession(sess, localCase);
-                      if (isDecisionRecorded) {
-                        return (
-                          <button
-                            onClick={() => {
-                              setEditingSession(sess);
-                              setIsEditingFullSession(false);
-                              setEditSessDate(sess.date || '');
-                              setEditSessTime(sess.time || '09:00');
-                              setEditSessSubject(sess.subject || '');
-                              setDecision(sess.decision || '');
-                              setNextHearingDate(sess.nextHearingDate || '');
-                              setSessionStatus(sess.status || 'pending');
-                              setOutcomeCourt(sess.court || localCase.court || '');
-                              setOutcomeCircuit(sess.circuit || localCase.circuit || '');
-                              setWhatHappened(sess.whatHappened || '');
-                              setRequirements(sess.requirements || '');
-                              setRollPhotoName(sess.rollPhotoUrl ? `صورة رول وقرار جلسة ${sess.date}.jpg` : '');
-                              setIsRollUploaded(!!sess.rollPhotoUrl);
-                            }}
-                            className={`border font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
-                              isDet
-                                ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300'
-                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
-                            }`}
-                            title={isDet ? "عرض واستعراض قرار جلسة التجديد" : "عرض واستعراض قرار الجلسة وتفاصيله"}
-                          >
-                            {isDet ? <Lock className="w-3.5 h-3.5 text-rose-800" /> : <FileText className="w-3.5 h-3.5 text-emerald-800" />}
-                            {isDet ? 'استعراض قرار التجديد' : 'استعراض القرار'}
-                          </button>
-                        );
-                      } else if (hasRecordedDecisionOnSameDate) {
-                        return (
-                          <span className="text-xs text-amber-800 font-bold bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg flex items-center gap-1">
-                            <span>⚠️ تم تسجيل قرار اليوم لهذه القضية</span>
-                          </span>
-                        );
-                      } else if (isToday || isPast) {
-                        return currentUser?.permissions?.recordSessionDecision ? (
-                          <button
-                            onClick={() => {
-                              setEditingSession(sess);
-                              setIsEditingFullSession(false);
-                              setEditSessDate(sess.date || '');
-                              setEditSessTime(sess.time || '09:00');
-                              setEditSessSubject(sess.subject || '');
-                              setDecision(sess.decision || '');
-                              setNextHearingDate(sess.nextHearingDate || '');
-                              setSessionStatus(sess.status || 'pending');
-                              setOutcomeCourt(sess.court || localCase.court || '');
-                              setOutcomeCircuit(sess.circuit || localCase.circuit || '');
-                              setWhatHappened(sess.whatHappened || '');
-                              setRequirements(sess.requirements || '');
-                              setRollPhotoName(sess.rollPhotoUrl ? `صورة رول وقرار جلسة ${sess.date}.jpg` : '');
-                              setIsRollUploaded(!!sess.rollPhotoUrl);
-                            }}
-                            className={`font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
-                              isDet
-                                ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
-                            }`}
-                          >
-                            {isDet ? <Lock className="w-3.5 h-3.5 text-white" /> : isExpertSession(sess) ? <Scale className="w-3.5 h-3.5" /> : <Gavel className="w-3.5 h-3.5" />}
-                            {isDet ? 'تسجيل قرار التجديد' : 'تسجيل قرار الجلسة'}
-                          </button>
-                        ) : null;
-                      } else {
-                        return (
-                          <span className="text-xs text-slate-400 font-medium bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg flex items-center gap-1">
-                            <span>⏳ لم يحن موعد الجلسة بعد</span>
-                          </span>
-                        );
-                      }
-                    })()}
-
-                    {/* 3. Delete Session Button */}
-                    {currentUser?.permissions?.deleteSession !== false && (
+                    );
+                  } else if (hasRecordedDecisionOnSameDate) {
+                    return (
+                      <span className="text-xs text-amber-800 font-bold bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg flex items-center gap-1">
+                        <span>⚠️ تم تسجيل قرار اليوم لهذه القضية</span>
+                      </span>
+                    );
+                  } else if (isToday || isPast) {
+                    return currentUser?.permissions?.recordSessionDecision ? (
                       <button
-                        onClick={async () => {
-                          const confirmDelete = window.confirm(`هل أنت تأكد من حذف هذه الجلسة المنعقدة بتاريخ (${sess.date}) نهائياً من السجل؟`);
-                          if (!confirmDelete) return;
-                          if (onDeleteSession) {
-                            await onDeleteSession(sess.id);
-                            await logAction('حذف جلسة', `تم حذف الجلسة المنعقدة بتاريخ ${sess.date}`);
-                          }
-                        }}
-                        className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
-                        title="حذف الجلسة نهائياً من السجل"
+                        onClick={() => openSessionModalWithSession(sess, false)}
+                        className={`font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
+                          isDet
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                            : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                        }`}
                       >
-                        <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                        حذف الجلسة
+                        {isDet ? <Lock className="w-3.5 h-3.5 text-white" /> : isExpertSession(sess) ? <Scale className="w-3.5 h-3.5" /> : <Gavel className="w-3.5 h-3.5" />}
+                        {isDet ? 'تسجيل قرار التجديد' : 'تسجيل قرار الجلسة'}
                       </button>
-                    )}
+                    ) : null;
+                  } else {
+                    return (
+                      <span className="text-xs text-slate-400 font-medium bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg flex items-center gap-1">
+                        <span>⏳ لم يحن موعد الجلسة بعد</span>
+                      </span>
+                    );
+                  }
+                })()}
+
+                {currentUser?.permissions?.deleteSession !== false && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteSession(sess)}
+                    className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs py-2 px-3 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                    title="حذف الجلسة نهائياً من السجل"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                    حذف الجلسة
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        };
+
+        if (localCase.type === 'مجلس الدولة') {
+          const commissionersSessions = caseSessions.filter(
+            s => !isExpertSession(s) && !isDetentionSession(s, localCase) && getStateCouncilTrackKind(s, localCase) === 'commissioners'
+          );
+          const courtTrackSessions = caseSessions.filter(
+            s => !isExpertSession(s) && !isDetentionSession(s, localCase) && getStateCouncilTrackKind(s, localCase) === 'court'
+          );
+          const otherSessions = caseSessions.filter(
+            s => isExpertSession(s) || isDetentionSession(s, localCase) || !getStateCouncilTrackKind(s, localCase)
+          );
+
+          return (
+            <div className="space-y-5">
+              {/* القسم المستقل الأول: جلسات هيئة مفوضي الدولة */}
+              <div className="bg-white rounded-3xl border border-teal-200 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 bg-teal-50/70 border-b border-teal-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-teal-600 text-white text-xs font-bold flex items-center justify-center">١</span>
+                    <h4 className="text-xs sm:text-sm font-black text-teal-950">جلسات هيئة مفوضي الدولة ({commissionersSessions.length})</h4>
+                  </div>
+                  {(localCase.stateCouncilSessions?.commissioners?.circuit || localCase.stateCouncilSessions?.commissioners?.venue) && (
+                    <span className="text-[11px] font-bold text-teal-800">
+                      {[
+                        localCase.stateCouncilSessions?.commissioners?.circuit ? `الدائرة: ${localCase.stateCouncilSessions.commissioners.circuit}` : '',
+                        localCase.stateCouncilSessions?.commissioners?.venue ? `مقر الانعقاد: ${localCase.stateCouncilSessions.commissioners.venue}` : ''
+                      ].filter(Boolean).join(' • ')}
+                    </span>
+                  )}
+                </div>
+                {commissionersSessions.length === 0 ? (
+                  <div className="p-6 text-center text-slate-400 text-xs font-medium">
+                    لم يتم جدولة جلسات أمام هيئة مفوضي الدولة بعد.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {commissionersSessions.map(renderSessionRow)}
+                  </div>
+                )}
+              </div>
+
+              {/* القسم المستقل الثاني: جلسات المحكمة */}
+              <div className="bg-white rounded-3xl border border-sky-200 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 bg-sky-50/70 border-b border-sky-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-sky-600 text-white text-xs font-bold flex items-center justify-center">٢</span>
+                    <h4 className="text-xs sm:text-sm font-black text-sky-950">جلسات المحكمة ({courtTrackSessions.length})</h4>
+                  </div>
+                  {(localCase.stateCouncilSessions?.court?.circuit || localCase.stateCouncilSessions?.court?.venue) && (
+                    <span className="text-[11px] font-bold text-sky-800">
+                      {[
+                        localCase.stateCouncilSessions?.court?.circuit ? `الدائرة: ${localCase.stateCouncilSessions.court.circuit}` : '',
+                        localCase.stateCouncilSessions?.court?.venue ? `مقر الانعقاد: ${localCase.stateCouncilSessions.court.venue}` : ''
+                      ].filter(Boolean).join(' • ')}
+                    </span>
+                  )}
+                </div>
+                {courtTrackSessions.length === 0 ? (
+                  <div className="p-6 text-center text-slate-400 text-xs font-medium">
+                    لم يتم جدولة جلسات أمام المحكمة بعد.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {courtTrackSessions.map(renderSessionRow)}
+                  </div>
+                )}
+              </div>
+
+              {/* جلسات أخرى (خبراء أو إضافية) إن وجدت */}
+              {otherSessions.length > 0 && (
+                <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="px-5 py-3 bg-slate-50 border-b border-slate-200/80">
+                    <h4 className="text-xs font-black text-slate-800">جلسات أخرى مرتبطة بالملف ({otherSessions.length})</h4>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {otherSessions.map(renderSessionRow)}
                   </div>
                 </div>
-              );
-            })}
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+            {caseSessions.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs font-medium">لم يتم جدولة أي جلسات قضائية لهذا الملف حتى الآن.</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {caseSessions.map(renderSessionRow)}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
+
+      <DeleteSessionPasswordModal
+        isOpen={!!pendingDeleteSession}
+        session={pendingDeleteSession}
+        currentUser={currentUser}
+        onClose={() => setPendingDeleteSession(null)}
+        onConfirmDelete={async () => {
+          if (!pendingDeleteSession) return;
+          if (onDeleteSession) {
+            await onDeleteSession(pendingDeleteSession.id);
+            await logAction('حذف جلسة', `تم حذف الجلسة المنعقدة بتاريخ ${pendingDeleteSession.date}`);
+          }
+        }}
+      />
 
       {/* Historical Detention Renewals & Expert Sessions fallback if any records exist on case object */}
       {isArchivedView && Array.isArray(localCase.detentionRenewals) && localCase.detentionRenewals.length > 0 && (
@@ -5192,6 +5792,16 @@ function CaseLinksTab({
                   )}
                   {ticket.assigneeName && (
                     <span>المسؤول عن التنفيذ: <strong className="text-slate-800">{ticket.assigneeName}</strong></span>
+                  )}
+                  {ticket.status === 'تم التنفيذ' && ticket.executedDate && (
+                    <span className="text-emerald-700 font-bold">
+                      تاريخ التنفيذ: <strong className="font-mono">{ticket.executedDate}</strong>
+                    </span>
+                  )}
+                  {ticket.previousExecutionDate && (
+                    <span className="text-amber-800 font-bold">
+                      الموعد السابق: <strong className="font-mono">{ticket.previousExecutionDate}</strong>
+                    </span>
                   )}
                 </div>
 

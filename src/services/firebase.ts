@@ -10,6 +10,7 @@ import {
   disableNetwork
 } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
+import { getAuth } from "firebase/auth";
 import firebaseAppletConfig from "../../firebase-applet-config.json";
 
 // Silence internal Firestore retry notices and transient connection logs
@@ -68,6 +69,7 @@ try {
 }
 
 export const db = firestoreInstance;
+export const auth = getAuth(app);
 export const storage = getStorage(app);
 storage.maxUploadRetryTime = 6000;      // 6 seconds max upload retry
 storage.maxOperationRetryTime = 6000;   // 6 seconds max operation retry

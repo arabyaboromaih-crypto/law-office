@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { HearingSession, Case, User } from '../types';
 import { 
   Calendar as CalendarIcon, Clock, Gavel, CheckCircle2, AlertCircle, 
-  FileText, Edit, FolderOpen, Trash2, Sparkles, UserCheck, ShieldAlert, Scale, Lock 
+  FileText, Edit, FolderOpen, Trash2, Sparkles, UserCheck, ShieldAlert, Scale, Lock, MapPin 
 } from 'lucide-react';
 import { toAr } from '../utils/arabicNumbers';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
-import { normalizeHearingDate, isCaseReferredToCourt, resolveSessionActualType } from '../utils/hearingSync';
+import { normalizeHearingDate, isCaseReferredToCourt, resolveSessionActualType, formatSessionTimeDisplay, getStateCouncilTrackKind } from '../utils/hearingSync';
+import { DeleteSessionPasswordModal } from './DeleteSessionPasswordModal';
 
 export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case | null, allCases?: Case[]): boolean => {
   if (!s) return false;
@@ -53,12 +54,13 @@ export const isDetentionSession = (s?: HearingSession | null, parentCase?: Case 
 
 export const isExpertSession = (s: HearingSession) => {
   if (!s) return false;
+  if (s.stateCouncilTrack || s.sessionType === 'جلسة هيئة مفوضي الدولة' || s.sessionType === 'جلسة المحكمة') return false;
   if (s.sessionType === 'جلسة محكمة' || s.sessionType === 'جلسة عادية') return false;
   if (s.sessionType === 'جلسة خبراء') return true;
   if (s.sessionType === 'جلسة تجديد حبس') return false;
   if (s.isExpertSession === false) return false;
   if (s.isExpertSession === true) return true;
-  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-'))) return false;
+  if (s.id && (s.id.includes('session-court-') || s.id.startsWith('session-court-manual-') || s.id.startsWith('session-detention-') || s.id.startsWith('session-sc-'))) return false;
   if (s.id && s.id.includes('session-expert')) return true;
   return !!(s.court && s.court.includes('خبراء')) || !!(s.subject && (s.subject.includes('خبرة') || s.subject.includes('خبير')));
 };
@@ -106,6 +108,29 @@ export const renderSessionCategoryBadge = (session: HearingSession, parentCase?:
     );
   }
 
+  const scTrack = getStateCouncilTrackKind(session, parentCase);
+  if (scTrack === 'commissioners') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-teal-50 border border-teal-300 text-teal-900 shadow-2xs shrink-0">
+        <span className="w-5 h-5 rounded-full bg-teal-100 border border-teal-300 flex items-center justify-center shrink-0">
+          <Scale className="w-3 h-3 text-teal-700" />
+        </span>
+        <span className="whitespace-nowrap">جلسة هيئة مفوضي الدولة</span>
+      </span>
+    );
+  }
+
+  if (scTrack === 'court') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full bg-sky-50 border border-sky-300 text-sky-900 shadow-2xs shrink-0">
+        <span className="w-5 h-5 rounded-full bg-sky-100 border border-sky-300 flex items-center justify-center shrink-0">
+          <Gavel className="w-3 h-3 text-sky-700" />
+        </span>
+        <span className="whitespace-nowrap">جلسة المحكمة</span>
+      </span>
+    );
+  }
+
   return (
     <span className={`inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1 rounded-full border shadow-2xs shrink-0 ${eff.badgeStyle}`}>
       <span className="w-5 h-5 rounded-full bg-white/80 border border-current flex items-center justify-center shrink-0">
@@ -148,11 +173,14 @@ export default function SessionCard({
   onOpenDetentionModal,
   showCaseFileButton = true
 }: SessionCardProps) {
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
   const parentCase = cases.find(c => c.id === session.caseId);
   const eff = getEffectiveStageInfo(parentCase, session);
   const resolvedType = resolveSessionActualType(session, parentCase);
   const isDetention = resolvedType.kind === 'detention' || isDetentionSession(session, parentCase, cases);
   const isExpert = !isDetention && resolvedType.kind === 'expert';
+  const scTrack = (!isDetention && !isExpert) ? getStateCouncilTrackKind(session, parentCase) : undefined;
+  const resolvedVenue = (session.venue || (scTrack ? parentCase?.stateCouncilSessions?.[scTrack]?.venue : '') || '').trim();
 
   const handleOpenCase = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -186,6 +214,7 @@ export default function SessionCard({
   const hasRecordedDecisionOnSameDate = !isDetention && !isDecisionRecorded && !isPostponed && sessions.some(
     s => s.id !== session.id && s.caseId === session.caseId && (normalizeHearingDate(s.date) || s.date) === normSessDate &&
     (isExpertSession(s) === isExpert) &&
+    getStateCouncilTrackKind(s, parentCase) === scTrack &&
     (s.status === 'completed' || s.status === 'postponed' || (!!s.decision && s.decision.trim() !== ''))
   );
 
@@ -251,7 +280,11 @@ export default function SessionCard({
               ? 'bg-gradient-to-r from-rose-50/30 via-white to-white border-r-4 border-r-rose-500 border-slate-200/90 shadow-3xs hover:shadow-2xs'
               : isExpert
                 ? 'bg-white border-r-4 border-r-indigo-600 border-slate-200/90 shadow-3xs hover:shadow-2xs'
-                : 'bg-white border-r-4 border-r-slate-800 border-slate-200/90 shadow-3xs hover:shadow-2xs'
+                : scTrack === 'commissioners'
+                  ? 'bg-white border-r-4 border-r-teal-600 border-slate-200/90 shadow-3xs hover:shadow-2xs'
+                  : scTrack === 'court'
+                    ? 'bg-white border-r-4 border-r-sky-600 border-slate-200/90 shadow-3xs hover:shadow-2xs'
+                    : 'bg-white border-r-4 border-r-slate-800 border-slate-200/90 shadow-3xs hover:shadow-2xs'
       }`}
     >
       {/* 1. Header: Badges, Date/Time, Case Link & Case File Button */}
@@ -271,7 +304,7 @@ export default function SessionCard({
                   ? 'bg-amber-500 text-slate-950 font-black' 
                   : 'bg-blue-100 text-blue-900 border border-blue-200'
             }`}>
-              🕒 {session.time}
+              🕒 {formatSessionTimeDisplay(session.time) || session.time || '10:00 ص'}
             </span>
           </div>
 
@@ -344,6 +377,15 @@ export default function SessionCard({
             </span>
           </div>
         </div>
+        {(resolvedVenue || scTrack) && (
+          <div className="mt-2.5 pt-2 border-t border-slate-200/70 flex flex-wrap items-center gap-1.5 text-xs">
+            <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span className="text-slate-500 font-semibold shrink-0">مقر الانعقاد:</span>
+            <span className="text-slate-950 font-black break-words min-w-0">
+              {resolvedVenue || 'غير محدد'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 3. Detention Info (if detention session) */}
@@ -594,11 +636,8 @@ export default function SessionCard({
           {/* Delete Session Button */}
           {onDeleteSession && currentUser?.permissions?.deleteSession !== false && (
             <button
-              onClick={() => {
-                const confirmDelete = window.confirm(`هل أنت تأكد من حذف جلسة القضية (${session.caseNumber || ''}) المنعقدة بتاريخ (${session.date}) نهائياً؟`);
-                if (!confirmDelete) return;
-                onDeleteSession(session.id);
-              }}
+              type="button"
+              onClick={() => setShowDeleteModal(true)}
               className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/90 font-bold text-xs py-2 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-3xs active:scale-95 shrink-0"
               title="حذف الجلسة نهائياً من الأجندة"
             >
@@ -610,6 +649,18 @@ export default function SessionCard({
           )}
         </div>
       </div>
+
+      {onDeleteSession && (
+        <DeleteSessionPasswordModal
+          isOpen={showDeleteModal}
+          session={session}
+          currentUser={currentUser}
+          onClose={() => setShowDeleteModal(false)}
+          onConfirmDelete={async () => {
+            await onDeleteSession(session.id);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ServiceTicket, ServiceTicketStatus } from '../types';
+import { ServiceTicket, ServiceTicketPostponementRecord, ServiceTicketStatus } from '../types';
+import { getTodayDateString } from './hearingSync';
 
 export type AgendaFilterCategory =
   | 'all'
@@ -12,6 +13,102 @@ export type AgendaFilterCategory =
   | 'regular'
   | 'requests_followup'
   | 'service_tickets';
+
+export function isServiceTicketPostponedStatus(status?: string | null): boolean {
+  return status === 'تم التأجيل' || status === 'مؤجلة';
+}
+
+export function sanitizeServiceTicketPostponementHistory(
+  history?: ServiceTicketPostponementRecord[] | null
+): ServiceTicketPostponementRecord[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const seen = new Set<string>();
+  const cleaned: ServiceTicketPostponementRecord[] = [];
+  for (const item of history) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || `post_${cleaned.length}_${item.postponedAt || ''}`).trim();
+    if (!id || seen.has(id)) continue;
+    const newDate = normalizeServiceTicketDate(item.newDate) || String(item.newDate || '').trim();
+    if (!newDate) continue;
+    seen.add(id);
+    cleaned.push({
+      id: id.slice(0, 128),
+      previousDate: normalizeServiceTicketDate(item.previousDate) || String(item.previousDate || '').trim(),
+      previousTime: String(item.previousTime || '').trim().slice(0, 20),
+      newDate: newDate.slice(0, 30),
+      newTime: String(item.newTime || '').trim().slice(0, 20),
+      postponedAt: String(item.postponedAt || '').trim().slice(0, 80),
+      postponedById: String(item.postponedById || '').trim().slice(0, 150),
+      postponedByName: String(item.postponedByName || '').trim().slice(0, 300),
+      reason: String(item.reason || '').trim().slice(0, 500)
+    });
+  }
+  return cleaned.slice(-100);
+}
+
+export function buildExecutedServiceTicketUpdate(
+  ticket: ServiceTicket,
+  actingUser?: { id?: string; fullName?: string } | null
+): ServiceTicket {
+  const nowIso = new Date().toISOString();
+  const todayCairo = getTodayDateString();
+  return {
+    ...ticket,
+    status: 'تم التنفيذ',
+    executedDate: todayCairo,
+    executedAt: nowIso,
+    updatedAt: nowIso,
+    updatedById: actingUser?.id || ticket.updatedById || '',
+    updatedByName: actingUser?.fullName || ticket.updatedByName || ''
+  };
+}
+
+export function buildPostponedServiceTicketUpdate(
+  ticket: ServiceTicket,
+  params: {
+    newDate: string;
+    newTime?: string;
+    reason?: string;
+    actingUser?: { id?: string; fullName?: string } | null;
+  }
+): ServiceTicket {
+  const normalizedNewDate = normalizeServiceTicketDate(params.newDate);
+  if (!normalizedNewDate) {
+    throw new Error('يرجى تحديد الموعد الجديد للتنفيذ.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const previousDate =
+    normalizeServiceTicketDate(ticket.executionDate) || String(ticket.executionDate || '').trim();
+  const previousTime = String(ticket.executionTime || '').trim();
+  const resolvedNewTime =
+    params.newTime !== undefined ? String(params.newTime || '').trim() : previousTime;
+  const existingHistory = sanitizeServiceTicketPostponementHistory(ticket.postponementHistory);
+
+  const entry: ServiceTicketPostponementRecord = {
+    id: `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    previousDate,
+    previousTime,
+    newDate: normalizedNewDate,
+    newTime: resolvedNewTime,
+    postponedAt: nowIso,
+    postponedById: params.actingUser?.id || '',
+    postponedByName: params.actingUser?.fullName || '',
+    reason: String(params.reason || '').trim()
+  };
+
+  return {
+    ...ticket,
+    status: 'تم التأجيل',
+    executionDate: normalizedNewDate,
+    executionTime: resolvedNewTime,
+    previousExecutionDate: previousDate || ticket.previousExecutionDate || '',
+    postponementHistory: [...existingHistory, entry].slice(-100),
+    updatedAt: nowIso,
+    updatedById: params.actingUser?.id || ticket.updatedById || '',
+    updatedByName: params.actingUser?.fullName || ticket.updatedByName || ''
+  };
+}
 
 function convertArabicIndicDigits(value: string): string {
   const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
@@ -127,8 +224,12 @@ export function filterServiceTicketsForAgenda(
 
   return uniqueTickets
     .filter((ticket) => {
-      if (statusFilter !== 'all' && ticket.status !== statusFilter) {
-        return false;
+      if (statusFilter !== 'all') {
+        if (isServiceTicketPostponedStatus(statusFilter)) {
+          if (!isServiceTicketPostponedStatus(ticket.status)) return false;
+        } else if (ticket.status !== statusFilter) {
+          return false;
+        }
       }
 
       if (filterLawyer && filterLawyer !== 'الكل') {
@@ -156,7 +257,9 @@ export function filterServiceTicketsForAgenda(
           ticket.notes,
           ticket.status,
           ticket.executionDate,
-          ticket.executionTime
+          ticket.executionTime,
+          ticket.executedDate,
+          ticket.previousExecutionDate
         ]
           .filter(Boolean)
           .join(' ')
@@ -228,6 +331,7 @@ export function getServiceTicketAgendaStatusMeta(status: ServiceTicketStatus | s
         chipClass: 'bg-blue-100 hover:bg-blue-200 text-blue-950 border-blue-300'
       };
     case 'مؤجلة':
+    case 'تم التأجيل':
       return {
         badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
         cardAccent: 'bg-amber-50/30 border-amber-200 hover:border-amber-400',

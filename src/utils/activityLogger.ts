@@ -1547,12 +1547,25 @@ export function diffServiceTickets(prev: ServiceTicket | undefined, next: Servic
     { key: 'linkedEntityName', label: 'الارتباط' },
     { key: 'executionDate', label: 'تاريخ التنفيذ / الحجز' },
     { key: 'executionTime', label: 'ساعة التنفيذ / الحجز' },
+    { key: 'executedDate', label: 'تاريخ إثبات التنفيذ' },
+    { key: 'previousExecutionDate', label: 'الموعد السابق قبل التأجيل' },
     { key: 'competentAuthority', label: 'الجهة المختصة' },
     { key: 'details', label: 'التفاصيل' },
     { key: 'assigneeName', label: 'المسؤول عن التنفيذ' },
     { key: 'status', label: 'الحالة' },
     { key: 'notes', label: 'الملاحظات' },
   ]);
+
+  const prevHistory = prev.postponementHistory || [];
+  const nextHistory = next.postponementHistory || [];
+  if (prevHistory.length !== nextHistory.length) {
+    diffs.push({
+      field: 'postponementHistory',
+      label: 'سجل التأجيلات',
+      before: `${prevHistory.length} تأجيل`,
+      after: `${nextHistory.length} تأجيل`,
+    });
+  }
 
   const prevAtts = prev.attachments || [];
   const nextAtts = next.attachments || [];

@@ -20,7 +20,7 @@ import {
 import { Case, User, HearingSession, HearingSessionType } from '../types';
 import { CourtSelect } from '../utils/courts';
 import { getEffectiveStageInfo } from '../utils/stageUtils';
-import { getDetentionSessionId, normalizeHearingDate, getTodayDateString } from '../utils/hearingSync';
+import { getDetentionSessionId, normalizeHearingDate, getTodayDateString, normalizeTimeTo24Hour, formatSessionTimeDisplay } from '../utils/hearingSync';
 
 interface AddHearingModalProps {
   isOpen: boolean;
@@ -63,10 +63,11 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
   const [customCourtBadge, setCustomCourtBadge] = useState<string>('محكمه ماموريه شمال اسد');
   const [circuit, setCircuit] = useState<string>('14 مدني');
   const [hall, setHall] = useState<string>('');
+  const [scTrack, setScTrack] = useState<'commissioners' | 'court'>('court');
+  const [scVenue, setScVenue] = useState<string>('');
 
   const [date, setDate] = useState<string>(() => getTodayDateString());
   const [time, setTime] = useState<string>('09:00');
-  const [timeAmPm, setTimeAmPm] = useState<string>('ص');
 
   const [subject, setSubject] = useState<string>('');
   const [assignedLawyerId, setAssignedLawyerId] = useState<string>('');
@@ -124,11 +125,12 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     } else if (targetType === 'جلسة خبراء') {
       setIsExpert(true);
       setIsDetention(false);
-      setCourt(currentCase?.expertReferral?.expertOffice || 'مكتب خبراء وزارة العدل');
-      setCircuit(currentCase?.expertReferral?.courtOrCircuit || 'مكتب الخبراء');
-      if (currentCase?.expertReferral?.expertOffice) {
-        setExpertOffice(currentCase.expertReferral.expertOffice);
-      }
+      const referralOffice = (currentCase?.expertReferral?.expertOffice || '').trim();
+      const referralCircuit = (currentCase?.expertReferral?.courtOrCircuit || '').trim();
+      setExpertOffice(referralOffice || 'مكتب خبراء وزارة العدل');
+      setCourt(referralOffice || 'مكتب خبراء وزارة العدل');
+      setCircuit(referralOffice || referralCircuit || '');
+      setTime((prev) => (prev === '09:00' ? '10:00' : prev || '10:00'));
     }
   };
 
@@ -145,17 +147,30 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
 
     setIsTypeDropdownOpen(false);
     setDate(getTodayDateString());
-    setTime('09:00');
-    setTimeAmPm('ص');
+    const requestedType = initialSessionType || 'جلسة محكمة';
+    setTime(requestedType === 'جلسة خبراء' ? '10:00' : '09:00');
     setSubject('');
     setHall('');
     setAssignedLawyerId('');
     setDetentionAuthority('النيابة العامة');
     setDetentionDuration(15);
-    setExpertOffice(target?.expertReferral?.expertOffice || 'مكتب خبراء وزارة العدل');
+    setExpertOffice((target?.expertReferral?.expertOffice || '').trim() || 'مكتب خبراء وزارة العدل');
+    const defaultTrack: 'commissioners' | 'court' =
+      target?.type === 'مجلس الدولة' && target?.stateCouncilSessions?.commissioners?.date && !target?.stateCouncilSessions?.court?.date
+        ? 'commissioners'
+        : 'court';
+    setScTrack(defaultTrack);
+    setScVenue(
+      target?.type === 'مجلس الدولة'
+        ? (target?.stateCouncilSessions?.[defaultTrack]?.venue || target?.venueFirstInstance || '')
+        : ''
+    );
 
-    const requestedType = initialSessionType || 'جلسة محكمة';
     applySessionTypeDefaults(requestedType, target);
+    if (target?.type === 'مجلس الدولة' && (requestedType === 'جلسة محكمة' || requestedType === 'جلسة عادية')) {
+      const trackInfo = target.stateCouncilSessions?.[defaultTrack];
+      if (trackInfo?.circuit) setCircuit(trackInfo.circuit);
+    }
   }, [defaultCaseId, isOpen, initialSessionType, allowDetentionWithoutInvestigation]);
 
   // Handle changing session type from dropdown or selection icon
@@ -165,22 +180,35 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
     applySessionTypeDefaults(newType, currentCase);
   };
 
-  // Update court/circuit when selected case changes
+  // Update court/circuit/expert venue when selected case changes
   const handleCaseChange = (caseId: string) => {
     setSelectedCaseId(caseId);
     const target = cases.find(c => c.id === caseId);
     if (target) {
+      if (target.type === 'مجلس الدولة') {
+        const defaultTrack: 'commissioners' | 'court' =
+          target.stateCouncilSessions?.commissioners?.date && !target.stateCouncilSessions?.court?.date
+            ? 'commissioners'
+            : 'court';
+        setScTrack(defaultTrack);
+        setScVenue(target.stateCouncilSessions?.[defaultTrack]?.venue || target.venueFirstInstance || '');
+      } else {
+        setScVenue('');
+      }
       const canSelectDetention = !!target.isInvestigationActive || !!allowDetentionWithoutInvestigation;
       if (!canSelectDetention && sessionType === 'جلسة تجديد حبس') {
-        setSessionType('جلسة محكمة');
-        setIsDetention(false);
-        const eff = getEffectiveStageInfo(target);
-        setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
-        setCircuit(eff.circuit || target.circuit || 'الدائرة المختصة');
+        applySessionTypeDefaults('جلسة محكمة', target);
+      } else if (sessionType === 'جلسة خبراء') {
+        applySessionTypeDefaults('جلسة خبراء', target);
       } else if (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') {
         const eff = getEffectiveStageInfo(target);
         setCourt(eff.court || target.court || 'تحديد المحكمة يدوياً');
-        setCircuit(eff.circuit || target.circuit || 'الدائرة المختصة');
+        setCircuit(
+          (target.type === 'مجلس الدولة' ? target.stateCouncilSessions?.[scTrack]?.circuit : '') ||
+            eff.circuit ||
+            target.circuit ||
+            'الدائرة المختصة'
+        );
       }
     }
   };
@@ -201,27 +229,36 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
       const isCourtSession = sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية' || (!isTargetInvestigationActive && sessionType === 'جلسة تجديد حبس');
       const effectiveIsDetention = isTargetInvestigationActive && !isCourtSession && (sessionType === 'جلسة تجديد حبس' || isDetention);
       const effectiveIsExpert = !isCourtSession && (sessionType === 'جلسة خبراء' || isExpert);
+      const isStateCouncilRegular = isCourtSession && !effectiveIsDetention && !effectiveIsExpert && targetCase.type === 'مجلس الدولة';
 
       // Determine final subject
+      const resolvedReferralOffice = (targetCase.expertReferral?.expertOffice || '').trim();
+      const effectiveExpertVenue = (circuit || '').trim() || resolvedReferralOffice || (expertOffice || '').trim() || 'مقر المباشرة غير محدد';
+      const effectiveExpertOffice = (expertOffice || '').trim() || resolvedReferralOffice || (circuit || '').trim() || 'مكتب خبراء وزارة العدل';
+
       let finalSubject = subject;
       if (!finalSubject) {
         if (effectiveIsDetention) {
           finalSubject = `جلسة تجديد حبس احتياطي (${detentionAuthority})`;
         } else if (effectiveIsExpert) {
-          finalSubject = `جلسة خبراء (${expertOffice})`;
+          finalSubject = `جلسة خبراء (${effectiveExpertVenue})`;
+        } else if (isStateCouncilRegular) {
+          finalSubject = scTrack === 'commissioners'
+            ? 'جلسة نظر الدعوى وتحضيرها أمام هيئة مفوضي الدولة'
+            : 'جلسة مرافعة ونظر الدعوى أمام محكمة مجلس الدولة';
         } else {
           finalSubject = 'جلسة نظر دعوى ومرافعة أمام المحكمة';
         }
       }
 
       // Determine final court text
-      let finalCourt = court;
-      if (court === 'تحديد المحكمة يدوياً' && customCourtBadge) {
+      let finalCourt = effectiveIsExpert ? effectiveExpertOffice : court;
+      if (!effectiveIsExpert && court === 'تحديد المحكمة يدوياً' && customCourtBadge) {
         finalCourt = customCourtBadge;
       }
 
-      // Time formatting
-      const finalTime = `${time} ${timeAmPm}`;
+      // Canonical 24-hour time formatting ("HH:MM")
+      const finalTime = normalizeTimeTo24Hour(time, effectiveIsExpert ? '10:00' : '09:00');
 
       const eff = getEffectiveStageInfo(targetCase);
       const normDate = normalizeHearingDate(date) || date;
@@ -231,6 +268,8 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         ? getDetentionSessionId(targetCase.id, normDate)
         : effectiveIsExpert
         ? `session-expert-${targetCase.id}-${Date.now()}`
+        : isStateCouncilRegular
+        ? `session-sc-${scTrack === 'commissioners' ? 'comm' : 'court'}-manual-${targetCase.id}-${normDate}-${Date.now()}`
         : `session-court-manual-${targetCase.id}-${normDate}-${Date.now()}`;
 
       const newSess: HearingSession = {
@@ -240,14 +279,16 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         caseYear: effectiveIsDetention && targetCase.investigationYear ? targetCase.investigationYear : (eff.caseYear || targetCase.caseYearFirstInstance),
         clientName: targetCase.clientName,
         opponentName: effectiveIsDetention ? (targetCase.investigationAuthority || 'النيابة العامة') : (targetCase.opponent?.name || (targetCase.opponentsList && targetCase.opponentsList[0]?.name) || 'غير محدد'),
-        court: finalCourt || (effectiveIsDetention ? (detentionAuthority || 'النيابة العامة') : (effectiveIsExpert ? (expertOffice || 'مكتب الخبراء') : (targetCase.court || 'المحكمة المختصة'))),
-        circuit: circuit || (effectiveIsDetention ? 'غرفة المشورة / التجديدات' : (effectiveIsExpert ? 'مكتب الخبراء' : (targetCase.circuit || 'الدائرة المختصة'))),
+        court: finalCourt || (effectiveIsDetention ? (detentionAuthority || 'النيابة العامة') : (effectiveIsExpert ? effectiveExpertOffice : (targetCase.court || 'المحكمة المختصة'))),
+        circuit: effectiveIsExpert ? effectiveExpertVenue : (circuit || (effectiveIsDetention ? 'غرفة المشورة / التجديدات' : (targetCase.circuit || 'الدائرة المختصة'))),
         type: targetCase.type,
         date: normDate || date,
         time: finalTime,
         subject: finalSubject,
         status: 'pending',
-        sessionType: isCourtSession ? 'جلسة محكمة' : sessionType, // حفظ نوع الجلسة مع بيانات الجلسة
+        sessionType: isStateCouncilRegular
+          ? (scTrack === 'commissioners' ? 'جلسة هيئة مفوضي الدولة' : 'جلسة المحكمة')
+          : (isCourtSession ? 'جلسة محكمة' : sessionType), // حفظ نوع الجلسة مع بيانات الجلسة
         assignedLawyerId: assignedLawyerId || undefined,
         assignedLawyerName: assignedUser ? assignedUser.fullName : undefined,
         isDetentionRenewal: effectiveIsDetention,
@@ -255,7 +296,11 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
         detentionDurationDays: effectiveIsDetention ? detentionDuration : undefined,
         detentionRenewalId: effectiveIsDetention ? renId : undefined,
         isExpertSession: effectiveIsExpert,
-        expertOffice: effectiveIsExpert ? expertOffice : undefined
+        expertOffice: effectiveIsExpert ? effectiveExpertOffice : undefined,
+        ...(isStateCouncilRegular ? {
+          stateCouncilTrack: scTrack,
+          venue: scVenue.trim() || undefined
+        } : {})
       };
 
       await onAddSession(newSess, {
@@ -534,78 +579,161 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
             {/* تفاصيل جلسة الخبراء (تظهر عند اختيار جلسة خبراء) */}
             {sessionType === 'جلسة خبراء' && (
               <div className="bg-[#0E1D33] border-2 border-indigo-500/40 rounded-2xl p-4 space-y-3 shadow-md animate-fadeIn">
-                <div className="flex items-center gap-2 text-indigo-300 font-black text-xs sm:text-sm">
-                  <UserCheck className="w-4 h-4 text-indigo-400" />
-                  <span>بيانات جلسة الخبراء</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-indigo-300 font-black text-xs sm:text-sm">
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-indigo-400" />
+                    <span>بيانات جلسة الخبراء ومقر المباشرة</span>
+                  </div>
+                  {targetCase?.expertReferral?.expertOffice ? (
+                    <span className="text-[10px] sm:text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2.5 py-0.5 rounded-full font-bold">
+                      مرتبط تلقائياً بمكتب الخبراء المسجل بقرار الإحالة
+                    </span>
+                  ) : (
+                    <span className="text-[10px] sm:text-[11px] bg-amber-500/20 text-amber-300 border border-amber-400/40 px-2.5 py-0.5 rounded-full font-bold">
+                      لا توجد بيانات إحالة — أدخل المقر يدوياً
+                    </span>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-black text-slate-300 mb-1">جهة أو مكتب الخبراء</label>
-                  <input
-                    type="text"
-                    value={expertOffice}
-                    onChange={(e) => setExpertOffice(e.target.value)}
-                    placeholder="مثال: مكتب خبراء شمال القاهرة"
-                    className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs sm:text-sm font-bold text-white placeholder:text-slate-400 outline-none focus:border-amber-400 shadow-inner"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-black text-slate-300 mb-1">جهة / مكتب الخبراء</label>
+                    <input
+                      type="text"
+                      value={expertOffice}
+                      onChange={(e) => {
+                        setExpertOffice(e.target.value);
+                        setCourt(e.target.value);
+                      }}
+                      placeholder="مثال: مكتب خبراء شمال القاهرة"
+                      className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs sm:text-sm font-bold text-white placeholder:text-slate-400 outline-none focus:border-amber-400 shadow-inner"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black text-amber-300 mb-1">مقر المباشرة / مكان الانعقاد</label>
+                    <input
+                      type="text"
+                      value={circuit}
+                      onChange={(e) => setCircuit(e.target.value)}
+                      placeholder={targetCase?.expertReferral?.expertOffice ? 'مرتبط بمكتب الخبراء' : 'أدخل مقر المباشرة يدوياً (مكتب / معاينة...)'}
+                      className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs sm:text-sm font-bold text-white placeholder:text-slate-400 outline-none focus:border-amber-400 shadow-inner"
+                    />
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* 3. المحكمة / الدائرة / القاعة */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* المحكمة */}
-              <div>
-                <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5 flex items-center gap-1">
-                  <Building className="w-3.5 h-3.5 text-amber-400" />
-                  <span>المحكمة</span>
-                </label>
-                <div className="relative w-full">
-                  <CourtSelect
-                    value={court}
-                    onChange={setCourt}
-                    placeholder="تحديد المحكمة يدوياً"
-                    className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white focus:border-amber-400 outline-none shadow-inner text-right"
-                  />
+            {/* 3. المحكمة / الدائرة / القاعة (لجلسات المحكمة والتجديد فقط) */}
+            {sessionType !== 'جلسة خبراء' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* المحكمة */}
+                <div>
+                  <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5 flex items-center gap-1">
+                    <Building className="w-3.5 h-3.5 text-amber-400" />
+                    <span>المحكمة</span>
+                  </label>
+                  <div className="relative w-full">
+                    <CourtSelect
+                      value={court}
+                      onChange={setCourt}
+                      placeholder="تحديد المحكمة يدوياً"
+                      className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white focus:border-amber-400 outline-none shadow-inner text-right"
+                    />
+                  </div>
+                  {court === 'تحديد المحكمة يدوياً' && (
+                    <input
+                      type="text"
+                      value={customCourtBadge}
+                      onChange={(e) => setCustomCourtBadge(e.target.value)}
+                      placeholder="اسم المحكمة أو المأمورية"
+                      className="w-full mt-2 px-3 py-2 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs font-black text-amber-300 text-center focus:border-amber-400 outline-none shadow-inner"
+                    />
+                  )}
                 </div>
-                {court === 'تحديد المحكمة يدوياً' && (
-                  <input
-                    type="text"
-                    value={customCourtBadge}
-                    onChange={(e) => setCustomCourtBadge(e.target.value)}
-                    placeholder="اسم المحكمة أو المأمورية"
-                    className="w-full mt-2 px-3 py-2 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs font-black text-amber-300 text-center focus:border-amber-400 outline-none shadow-inner"
-                  />
-                )}
-              </div>
 
-              {/* الدائرة (يدوياً) */}
-              <div>
-                <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5">الدائرة</label>
-                <div className="relative w-full">
-                  <input
-                    type="text"
-                    value={circuit}
-                    onChange={(e) => setCircuit(e.target.value)}
-                    placeholder="14 مدني"
-                    className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white text-center focus:border-amber-400 outline-none shadow-inner"
-                  />
+                {/* الدائرة (يدوياً) */}
+                <div>
+                  <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5">الدائرة</label>
+                  <div className="relative w-full">
+                    <input
+                      type="text"
+                      value={circuit}
+                      onChange={(e) => setCircuit(e.target.value)}
+                      placeholder="14 مدني"
+                      className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white text-center focus:border-amber-400 outline-none shadow-inner"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              {/* القاعة (اختياري) */}
-              <div>
-                <label className="block text-xs sm:text-sm font-black text-slate-300 mb-1.5">القاعة (اختياري)</label>
-                <div className="relative w-full">
+                {/* القاعة (اختياري) */}
+                <div>
+                  <label className="block text-xs sm:text-sm font-black text-slate-300 mb-1.5">القاعة (اختياري)</label>
+                  <div className="relative w-full">
+                    <input
+                      type="text"
+                      value={hall}
+                      onChange={(e) => setHall(e.target.value)}
+                      placeholder="اختر القاعة"
+                      className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white text-center focus:border-amber-400 outline-none shadow-inner placeholder:text-slate-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* مسار جلسة مجلس الدولة ومقر الانعقاد (حصرياً لقضايا مجلس الدولة عند إضافة جلسة عادية/محكمة) */}
+            {targetCase?.type === 'مجلس الدولة' && (sessionType === 'جلسة محكمة' || sessionType === 'جلسة عادية') && (
+              <div className="bg-[#0E1D33] border-2 border-teal-500/40 rounded-2xl p-4 space-y-3 shadow-md animate-fadeIn">
+                <div className="flex items-center justify-between gap-2 text-teal-300 font-black text-xs sm:text-sm">
+                  <span>بيانات جلسات دعوى مجلس الدولة — تحديد المسار</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScTrack('commissioners');
+                      const info = targetCase.stateCouncilSessions?.commissioners;
+                      if (info?.circuit) setCircuit(info.circuit);
+                      setScVenue(info?.venue || targetCase.venueFirstInstance || '');
+                    }}
+                    className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer flex items-center gap-2.5 ${
+                      scTrack === 'commissioners'
+                        ? 'bg-teal-500/20 border-teal-400 text-teal-100'
+                        : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Scale className="w-4 h-4 text-teal-400 shrink-0" />
+                    <span className="text-xs font-black">١. جلسة هيئة مفوضي الدولة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScTrack('court');
+                      const info = targetCase.stateCouncilSessions?.court;
+                      if (info?.circuit) setCircuit(info.circuit);
+                      setScVenue(info?.venue || targetCase.venueFirstInstance || '');
+                    }}
+                    className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer flex items-center gap-2.5 ${
+                      scTrack === 'court'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                        : 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Gavel className="w-4 h-4 text-sky-400 shrink-0" />
+                    <span className="text-xs font-black">٢. جلسة المحكمة</span>
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-xs font-black text-teal-200 mb-1">مقر الانعقاد (مجلس الدولة)</label>
                   <input
                     type="text"
-                    value={hall}
-                    onChange={(e) => setHall(e.target.value)}
-                    placeholder="اختر القاعة"
-                    className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-2xl text-xs sm:text-sm font-black text-white text-center focus:border-amber-400 outline-none shadow-inner placeholder:text-slate-500"
+                    value={scVenue}
+                    onChange={(e) => setScVenue(e.target.value)}
+                    placeholder="مثال: مجمع محاكم مجلس الدولة بالعباسية / الدقي"
+                    className="w-full px-3 py-2.5 bg-[#0D1A2D] border-2 border-slate-700 rounded-xl text-xs sm:text-sm font-bold text-white placeholder:text-slate-400 outline-none focus:border-teal-400 shadow-inner"
                   />
                 </div>
               </div>
-            </div>
+            )}
 
             {/* 4. تاريخ الجلسة & توقيت الجلسة (الساعة) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -613,7 +741,7 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
               <div>
                 <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5 flex items-center gap-1.5">
                   <Calendar className="w-4 h-4 text-amber-400" />
-                  <span>تاريخ الجلسة</span>
+                  <span>{sessionType === 'جلسة خبراء' ? 'يوم وتاريخ جلسة الخبراء' : 'تاريخ الجلسة'}</span>
                 </label>
                 <div className="relative flex items-center border-2 border-slate-700 bg-[#0D1A2D] rounded-2xl px-3 py-2.5 focus-within:border-amber-400 focus-within:ring-2 focus-within:ring-amber-400/20 transition-all shadow-inner">
                   <input
@@ -628,26 +756,24 @@ export const AddHearingModal: React.FC<AddHearingModalProps> = ({
 
               {/* توقيت الجلسة (الساعة) */}
               <div>
-                <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5 flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-amber-400" />
-                  <span>توقيت الجلسة (الساعة)</span>
+                <label className="block text-xs sm:text-sm font-black text-amber-300 mb-1.5 flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-amber-400" />
+                    <span>{sessionType === 'جلسة خبراء' ? 'ساعة جلسة الخبراء' : 'توقيت الجلسة (الساعة)'}</span>
+                  </span>
+                  {time && (
+                    <span className="text-[11px] font-bold text-amber-200 bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 rounded-lg">
+                      {formatSessionTimeDisplay(time)}
+                    </span>
+                  )}
                 </label>
                 <div className="relative flex items-center border-2 border-slate-700 bg-[#0D1A2D] rounded-2xl px-3 py-2.5 focus-within:border-amber-400 focus-within:ring-2 focus-within:ring-amber-400/20 transition-all shadow-inner">
                   <input
-                    type="text"
-                    value={time}
+                    type="time"
+                    value={normalizeTimeTo24Hour(time, sessionType === 'جلسة خبراء' ? '10:00' : '09:00')}
                     onChange={(e) => setTime(e.target.value)}
-                    placeholder="09:00"
                     className="w-full min-w-0 bg-transparent text-xs sm:text-sm font-mono font-black text-amber-300 outline-none text-center"
                   />
-                  <select
-                    value={timeAmPm}
-                    onChange={(e) => setTimeAmPm(e.target.value)}
-                    className="bg-slate-800 text-amber-300 font-black text-xs px-2 py-1 rounded-lg border border-slate-600 outline-none cursor-pointer shrink-0 mr-1"
-                  >
-                    <option value="ص" className="bg-[#0D1A2D] text-white">ص</option>
-                    <option value="م" className="bg-[#0D1A2D] text-white">م</option>
-                  </select>
                 </div>
               </div>
             </div>
