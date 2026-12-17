@@ -38,25 +38,35 @@ export function isAllowedOrigin(req) {
   const origin = req.headers?.origin;
   if (!origin) return true; // Same-origin server/CLI or non-CORS requests
 
+  const stripDefaultPort = (host) =>
+    String(host || "").trim().toLowerCase().replace(/:(80|443)$/, "");
+
   try {
     const originUrl = new URL(String(origin));
-    const originHost = originUrl.host.toLowerCase();
-    const forwardedHost = String(req.headers?.["x-forwarded-host"] || "")
-      .split(",")[0]
-      .trim()
-      .toLowerCase();
-    const hostHeader = String(req.headers?.host || "")
-      .split(",")[0]
-      .trim()
-      .toLowerCase();
+    const originHost = stripDefaultPort(originUrl.host);
+    const forwardedHost = stripDefaultPort(
+      String(req.headers?.["x-forwarded-host"] || "").split(",")[0]
+    );
+    const hostHeader = stripDefaultPort(
+      String(req.headers?.host || "").split(",")[0]
+    );
 
     if (forwardedHost && originHost === forwardedHost) return true;
     if (hostHeader && originHost === hostHeader) return true;
 
+    const vercelHosts = [
+      process.env.VERCEL_URL,
+      process.env.VERCEL_BRANCH_URL,
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    ]
+      .map((h) => stripDefaultPort(h))
+      .filter(Boolean);
+    if (vercelHosts.includes(originHost)) return true;
+
     const appUrl = String(process.env.APP_URL || "").trim();
     if (appUrl && appUrl !== "MY_APP_URL") {
       try {
-        if (new URL(appUrl).host.toLowerCase() === originHost) return true;
+        if (stripDefaultPort(new URL(appUrl).host) === originHost) return true;
       } catch {
         // ignore invalid APP_URL
       }

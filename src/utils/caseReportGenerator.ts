@@ -53,17 +53,20 @@ export function buildLitigationTimeline(
   // 1. Stage 1: Filing & Registration (قيد الدعوى)
   const openingDate = c.files && c.files.length > 0
     ? [...c.files].sort((a, b) => a.uploadDate.localeCompare(b.uploadDate))[0].uploadDate
-    : `${c.caseYearFirstInstance || '2024'}-01-01`;
+    : `${c.caseYearFirstInstance || c.caseYearSecondInstance || c.cassationYear || '2026'}-01-01`;
+
+  const primaryStageNo = c.caseNumberFirstInstance || c.caseNumberSecondInstance || c.cassationNumber || c.officeFileNo || 'قيد القيد';
+  const primaryStageYear = c.caseNumberFirstInstance ? c.caseYearFirstInstance : (c.caseNumberSecondInstance ? c.caseYearSecondInstance : c.cassationYear);
 
   stages.push({
     stepNumber: stepCounter++,
-    title: `قيد الدعوى برقم (${c.caseNumberFirstInstance} لسنة ${c.caseYearFirstInstance})`,
+    title: `قيد الدعوى برقم (${primaryStageNo}${primaryStageYear ? ` لسنة ${primaryStageYear}` : ''})`,
     date: openingDate,
     status: 'تم',
     badgeColor: 'green',
     icon: '📄',
-    category: 'درجة أولى',
-    description: `تم قيد العريضة وتسجيل ملف القضية أمام محكمة ${c.courtFirstInstance || c.court || 'الابتدائية'} - الدائرة (${c.circuitFirstInstance || c.circuit || 'المختصة'}).`
+    category: c.type === 'مجلس الدولة' ? 'مجلس الدولة' : 'درجة أولى',
+    description: `تم قيد العريضة وتسجيل ملف القضية أمام محكمة ${c.courtFirstInstance || c.court || 'المختصة'} - الدائرة (${c.circuitFirstInstance || c.circuit || 'المختصة'}).`
   });
 
   // 2. Stage 2: Investigation / Detention (التحقيقات وتجديد الحبس - تظهر حصرياً عند تفعيل مرحلة التحقيق)
@@ -293,7 +296,9 @@ export function generateCaseReportHTML(
     return true;
   });
 
-  const reportCode = `R-REP-${c.caseNumberFirstInstance}-${c.caseYearFirstInstance || '2024'}`;
+  const displayCaseNo = effStage.caseNumber || c.caseNumberFirstInstance || c.caseNumberSecondInstance || c.cassationNumber || c.officeFileNo || 'قيد القيد';
+  const displayCaseYear = effStage.caseYear || c.caseYearFirstInstance || c.caseYearSecondInstance || c.cassationYear || '';
+  const reportCode = `R-REP-${c.caseNumberFirstInstance || c.caseNumberSecondInstance || c.cassationNumber || c.officeFileNo || '2026'}-${displayCaseYear || '2026'}`;
   const qrCodeSvg = generateQRCodeSVG(reportCode);
 
   return `
@@ -301,7 +306,7 @@ export function generateCaseReportHTML(
     <html lang="ar" dir="rtl">
       <head>
         <meta charset="utf-8" />
-        <title>تقرير قضائي شامل - قضية رقم ${effStage.caseNumber || c.caseNumberFirstInstance} لسنة ${effStage.caseYear || c.caseYearFirstInstance} - ${effStage.degreeLabel}</title>
+        <title>تقرير قضائي شامل - قضية رقم ${displayCaseNo}${displayCaseYear ? ` لسنة ${displayCaseYear}` : ''} - ${effStage.degreeLabel}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
           
@@ -848,7 +853,7 @@ export function generateCaseReportHTML(
         <!-- PRINT CONTROL BAR (Web only) -->
         <div class="print-bar no-print">
           <div>
-            <strong>معاينة تقرير القضية الشامل</strong> - رقم الملف: ${c.officeFileNo || c.caseNumberFirstInstance}
+            <strong>معاينة تقرير القضية الشامل</strong> - رقم الملف: ${c.officeFileNo || displayCaseNo}
           </div>
           <button class="print-btn" onclick="window.print()">🖨️ طباعة التقرير / حفظ PDF</button>
         </div>
@@ -868,7 +873,7 @@ export function generateCaseReportHTML(
             <div class="header-center">
               <div class="report-main-title">تقرير شامل عن القضية</div>
               <div class="ornament">✧ ⚖ ✧</div>
-              <div class="case-badge-pill">رقم القضية: ${effStage.caseNumber || c.caseNumberFirstInstance} لسنة ${effStage.caseYear || c.caseYearFirstInstance}${c.type === 'جنايات' && c.totalCaseNumber ? ` | الرقم الكلي: ${c.totalCaseNumber}` : ''}${c.administrativeNumber ? ` | الرقم الإداري: ${c.administrativeNumber}${c.administrativeYear ? ` لسنة ${c.administrativeYear}` : ''}` : ''}${c.misdemeanorNumber ? ` | رقم الجنح: ${c.misdemeanorNumber}${c.misdemeanorYear ? ` لسنة ${c.misdemeanorYear}` : ''}` : ''} (${c.type} - ${effStage.degreeLabel})</div>
+              <div class="case-badge-pill">رقم القضية: ${displayCaseNo}${displayCaseYear ? ` لسنة ${displayCaseYear}` : ''}${c.type === 'جنايات' && c.totalCaseNumber ? ` | الرقم الكلي: ${c.totalCaseNumber}` : ''}${c.administrativeNumber ? ` | الرقم الإداري: ${c.administrativeNumber}${c.administrativeYear ? ` لسنة ${c.administrativeYear}` : ''}` : ''}${c.misdemeanorNumber ? ` | رقم الجنح: ${c.misdemeanorNumber}${c.misdemeanorYear ? ` لسنة ${c.misdemeanorYear}` : ''}` : ''} (${c.type} - ${effStage.degreeLabel})</div>
             </div>
 
             <div class="header-left">
@@ -962,7 +967,7 @@ export function generateCaseReportHTML(
                   <div>• <strong>المحامي المسند إليه القضية:</strong> ${assignedLawyer ? assignedLawyer.fullName : 'غير مسند لمحامٍ محدد'}</div>
                   ${assignedLawyer?.phone ? `<div>• <strong>هاتف المحامي:</strong> ${assignedLawyer.phone}</div>` : ''}
                   <div>• <strong>معد التقرير:</strong> ${generatedBy}</div>
-                  <div>• <strong>رقم الملف الداخلي:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.officeFileNo || 'R-' + c.caseNumberFirstInstance}</span></div>
+                  <div>• <strong>رقم الملف الداخلي:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.officeFileNo || (c.caseNumberFirstInstance ? 'R-' + c.caseNumberFirstInstance : 'غير مدون')}</span></div>
                   ${c.type === 'جنايات' && c.totalCaseNumber ? `<div>• <strong>الرقم الكلي (الجنايات):</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.totalCaseNumber}</span></div>` : ''}
                   ${c.administrativeNumber ? `<div>• <strong>الرقم الإداري المرتبط:</strong> <span style="font-family: inherit; font-weight: 800; color: #b45309;">${c.administrativeNumber}${c.administrativeYear ? ` لسنة ${c.administrativeYear}` : ''}</span></div>` : ''}
                   ${c.misdemeanorNumber ? `<div>• <strong>رقم الجنح المرتبط:</strong> <span style="font-family: inherit; font-weight: 800; color: #b91c1c;">${c.misdemeanorNumber}${c.misdemeanorYear ? ` لسنة ${c.misdemeanorYear}` : ''}</span></div>` : ''}
@@ -1013,7 +1018,7 @@ export function generateCaseReportHTML(
                 <div style="font-size: 10px; color: #1e293b; line-height: 1.6; text-align: justify; background: #f8fafc; padding: 8px 10px; border-radius: 6px; border: 1px solid #e2e8f0;">
                   ${c.subject ? `<p style="font-weight: 800; color: #b45309; margin-bottom: 4px;">📌 الموضوع والطلبات: ${c.subject}</p>` : ''}
                   ${c.notes ? `<p style="margin-bottom: 4px;">${c.notes}</p>` : ''}
-                  ${!c.notes && !c.caseNotes?.length ? `<p>دعوى مقيدة برقم (${c.caseNumberFirstInstance} لسنة ${c.caseYearFirstInstance}) أمام محكمة ${c.court} الدائرة ${c.circuit}، دفاعاً عن الموكل (${c.clientName}) في مواجهة الخصم (${c.opponent?.name || 'الطرف الآخر'}).</p>` : ''}
+                  ${!c.notes && !c.caseNotes?.length ? `<p>دعوى مقيدة برقم (${displayCaseNo}${displayCaseYear ? ` لسنة ${displayCaseYear}` : ''}) أمام محكمة ${c.court} الدائرة ${c.circuit}، دفاعاً عن الموكل (${c.clientName}) في مواجهة الخصم (${c.opponent?.name || 'الطرف الآخر'}).</p>` : ''}
                   ${c.caseNotes && c.caseNotes.length > 0 ? `
                     <div style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
                       <strong style="font-size: 9.5px; color: #334155; display: block; margin-bottom: 3px;">💡 ملاحظات ملف القضية:</strong>

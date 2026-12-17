@@ -202,8 +202,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     if (explicitScStage === 'second') {
       return {
         degreeLabel: 'أمام محكمة القضاء الإداري',
-        caseNumber: c.caseNumberSecondInstance || session.caseNumber || c.caseNumberFirstInstance || '',
-        caseYear: c.caseYearSecondInstance || session.caseYear || c.caseYearFirstInstance || '',
+        caseNumber: c.caseNumberSecondInstance || session.caseNumber || '',
+        caseYear: c.caseYearSecondInstance || session.caseYear || '',
         court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtSecondInstance || 'محكمة القضاء الإداري',
         circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitSecondInstance || c.circuit || 'غير محدد',
         isAppeal: true,
@@ -218,8 +218,8 @@ export function getEffectiveStageInfo(c: Case | undefined, session?: HearingSess
     if (explicitScStage === 'supreme') {
       return {
         degreeLabel: 'أمام المحكمة الإدارية العليا',
-        caseNumber: c.cassationNumber || session.caseNumber || c.caseNumberSecondInstance || c.caseNumberFirstInstance || '',
-        caseYear: c.cassationYear || session.caseYear || c.caseYearSecondInstance || c.caseYearFirstInstance || '',
+        caseNumber: c.cassationNumber || session.caseNumber || '',
+        caseYear: c.cassationYear || session.caseYear || '',
         court: (hasExplicitSessionCourt ? sessionCourt : '') || c.courtCassation || 'المحكمة الإدارية العليا',
         circuit: (hasExplicitSessionCircuit ? sessionCircuit : '') || c.circuitCassation || c.circuit || 'دائرة المحكمة الإدارية العليا',
         isAppeal: false,

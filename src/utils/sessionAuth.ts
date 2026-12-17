@@ -34,31 +34,24 @@ export async function verifyCurrentUserPassword(
   let firebaseIdToken = '';
   const fbUser = auth?.currentUser;
   const hasPasswordProvider = !!fbUser?.providerData?.some((p) => p.providerId === 'password');
+  const fbEmail = String(fbUser?.email || '').trim().toLowerCase();
+  const appEmail = String(currentUser.email || '').trim().toLowerCase();
+  const isMatchingFirebaseAccount = Boolean(fbUser && hasPasswordProvider && fbEmail && appEmail && fbEmail === appEmail);
 
-  if (fbUser && hasPasswordProvider && fbUser.email) {
+  if (isMatchingFirebaseAccount && fbUser) {
     try {
-      const credential = EmailAuthProvider.credential(fbUser.email, password.trim());
+      const credential = EmailAuthProvider.credential(fbEmail, password.trim());
       const reauthRes = await reauthenticateWithCredential(fbUser, credential);
       firebaseIdToken = await reauthRes.user.getIdToken(true);
     } catch (err: any) {
       const code = String(err?.code || '');
-      if (
-        code === 'auth/wrong-password' ||
-        code === 'auth/invalid-credential' ||
-        code === 'auth/invalid-login-credentials'
-      ) {
-        return {
-          verified: false,
-          error: 'كلمة المرور غير صحيحة وفق مصادقة Firebase Authentication.',
-        };
-      }
       if (code === 'auth/too-many-requests') {
         return {
           verified: false,
           error: 'تم حظر المحاولات مؤقتاً لكثرة المحاولات الخاطئة. يرجى المحاولة بعد قليل.',
         };
       }
-      // Fall through to server-side verification if provider state mismatched
+      // Fall through to authoritative server verification (app password updates in UsersPanel/reset only update Firestore)
     }
   }
 

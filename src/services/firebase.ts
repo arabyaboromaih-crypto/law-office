@@ -23,17 +23,17 @@ try {
 const metaEnv = (import.meta as any).env || {};
 
 const firebaseConfig = {
-  apiKey: metaEnv.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey || "AIzaSyCrGKfypcRBm4eZC_IQSd47ZpX9tqQz8UA",
-  authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain || "eminent-xylopolist-6gtt6.firebaseapp.com",
-  projectId: metaEnv.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId || "eminent-xylopolist-6gtt6",
-  storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket || "eminent-xylopolist-6gtt6.firebasestorage.app",
-  messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId || "718469005201",
-  appId: metaEnv.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId || "1:718469005201:web:e008c7145624accae3e430"
+  apiKey: firebaseAppletConfig.apiKey || metaEnv.VITE_FIREBASE_API_KEY || "AIzaSyCrGKfypcRBm4eZC_IQSd47ZpX9tqQz8UA",
+  authDomain: firebaseAppletConfig.authDomain || metaEnv.VITE_FIREBASE_AUTH_DOMAIN || "eminent-xylopolist-6gtt6.firebaseapp.com",
+  projectId: firebaseAppletConfig.projectId || metaEnv.VITE_FIREBASE_PROJECT_ID || "eminent-xylopolist-6gtt6",
+  storageBucket: firebaseAppletConfig.storageBucket || metaEnv.VITE_FIREBASE_STORAGE_BUCKET || "eminent-xylopolist-6gtt6.firebasestorage.app",
+  messagingSenderId: firebaseAppletConfig.messagingSenderId || metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || "718469005201",
+  appId: firebaseAppletConfig.appId || metaEnv.VITE_FIREBASE_APP_ID || "1:718469005201:web:e008c7145624accae3e430"
 };
 
 const app = initializeApp(firebaseConfig);
 
-const databaseId = metaEnv.VITE_FIREBASE_FIRESTORE_DATABASE_ID || firebaseAppletConfig.firestoreDatabaseId || "ai-studio-65bf1e76-0213-4258-96d1-c93333c07130";
+const databaseId = firebaseAppletConfig.firestoreDatabaseId || metaEnv.VITE_FIREBASE_FIRESTORE_DATABASE_ID || "ai-studio-65bf1e76-0213-4258-96d1-c93333c07130";
 
 let firestoreInstance;
 

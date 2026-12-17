@@ -1290,16 +1290,16 @@ export function generateExpectedAutoSessionsForCase(c: Case, users: any[] = []):
       {
         stage: 'second',
         stageLabel: 'أمام محكمة القضاء الإداري',
-        caseNumber: c.caseNumberSecondInstance || c.caseNumberFirstInstance || 'غير محدد',
-        caseYear: c.caseYearSecondInstance || c.caseYearFirstInstance || '',
+        caseNumber: c.caseNumberSecondInstance || 'غير محدد',
+        caseYear: c.caseYearSecondInstance || '',
         court: c.courtSecondInstance || 'محكمة القضاء الإداري',
         defaultCircuit: c.circuitSecondInstance || c.circuit || 'غير محدد'
       },
       {
         stage: 'supreme',
         stageLabel: 'أمام المحكمة الإدارية العليا',
-        caseNumber: c.cassationNumber || c.caseNumberSecondInstance || c.caseNumberFirstInstance || 'غير محدد',
-        caseYear: c.cassationYear || c.caseYearSecondInstance || c.caseYearFirstInstance || '',
+        caseNumber: c.cassationNumber || 'غير محدد',
+        caseYear: c.cassationYear || '',
         court: c.courtCassation || 'المحكمة الإدارية العليا',
         defaultCircuit: c.circuitCassation || c.circuit || 'دائرة المحكمة الإدارية العليا'
       }

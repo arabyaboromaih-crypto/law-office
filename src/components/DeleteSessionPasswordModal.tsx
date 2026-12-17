@@ -137,6 +137,8 @@ export const DeleteSessionPasswordModal: React.FC<DeleteSessionPasswordModalProp
             <div className="relative flex items-center">
               <input
                 ref={inputRef}
+                id="delete-session-password"
+                name="delete-session-password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => {
